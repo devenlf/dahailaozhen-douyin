@@ -105,36 +105,36 @@ export class TouchPadCanvas {
 
   private computeLayout() {
     const w = this.viewW, h = this.viewH
-    const s = Math.max(0.26, Math.min(0.46, Math.min(w, h) / 1080))
+    const s = Math.max(0.32, Math.min(0.58, Math.min(w, h) / 840))
     const rightEdge = w - this.safe.right
     const leftEdge = this.safe.left
     const bottomEdge = h - this.safe.bottom
 
-    const fireR = 116 * s
-    const fireRing = 138 * s
-    const fireX = rightEdge - Math.max(fireRing + 8, 228 * s)
-    const fireY = bottomEdge - Math.max(fireRing + 8, 218 * s)
+    const fireR = 114 * s
+    const fireRing = 134 * s
+    const fireX = rightEdge - fireRing - 16 * s
+    const fireY = bottomEdge - fireRing - 14 * s
 
-    const jumpR = 80 * s
-    const grabR = 74 * s
-    const lockR = 60 * s
-    const cannonR = 72 * s
-    const stickBase = 132 * s
+    const jumpR = 74 * s
+    const grabR = 70 * s
+    const lockR = 58 * s
+    const cannonR = 68 * s
+    const stickBase = 136 * s
 
     this.layout = {
       scale: s,
       stick: {
-        x: leftEdge + Math.max(stickBase + 10, 225 * s),
-        y: bottomEdge - Math.max(stickBase + 10, 220 * s),
+        x: leftEdge + stickBase + 16 * s,
+        y: bottomEdge - stickBase - 12 * s,
         base: stickBase,
-        knob: 54 * s,
-        move: 98 * s,
+        knob: 56 * s,
+        move: 96 * s,
       },
-      fire: { x: fireX, y: fireY, r: fireR, ring: fireRing, hitR: fireRing },
-      jump: { x: fireX - 245 * s, y: bottomEdge - Math.max(jumpR + 8, 118 * s), r: jumpR, hitR: jumpR * 1.18 },
-      grab: { x: fireX - 248 * s, y: fireY - 112 * s, r: grabR, hitR: grabR * 1.18 },
-      lock: { x: fireX, y: fireY - 216 * s, r: lockR, hitR: lockR * 1.18 },
-      cannon: { x: fireX - 196 * s, y: fireY - 318 * s, r: cannonR, hitR: cannonR * 1.18 },
+      fire: { x: fireX, y: fireY, r: fireR, ring: fireRing, hitR: fireRing * 1.08 },
+      jump: { x: fireX - 224 * s, y: bottomEdge - jumpR - 14 * s, r: jumpR, hitR: jumpR * 1.2 },
+      grab: { x: fireX - 216 * s, y: fireY - 118 * s, r: grabR, hitR: grabR * 1.2 },
+      lock: { x: fireX + 8 * s, y: fireY - 212 * s, r: lockR, hitR: lockR * 1.22 },
+      cannon: { x: fireX - 160 * s, y: fireY - 270 * s, r: cannonR, hitR: cannonR * 1.2 },
     }
   }
 
@@ -160,6 +160,7 @@ export class TouchPadCanvas {
     }
     this.active = on
     this.canvas.style.display = on ? 'block' : 'none'
+    this.canvas.style.pointerEvents = on ? 'auto' : 'none'
   }
 
   // Returns true if pointer/touch at (x, y) is handled by TouchPad
@@ -194,7 +195,7 @@ export class TouchPadCanvas {
     }
 
     // Left-lower region -> Joystick
-    if (!this.moveTouch && x < this.viewW * 0.46 && y > this.viewH * 0.25) {
+    if (!this.moveTouch && x < this.viewW * 0.42 && y > this.viewH * 0.22) {
       this.moveTouch = { id, startX: x, startY: y, x, y }
       return true
     }

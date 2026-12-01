@@ -90,6 +90,7 @@ export class Boot extends Component {
   private mouseLeft = false
   private mouseRight = false
   private mobileSimMouseDown = false
+  private lastTouchTs = 0
   private lastMouseX = 0
   private lastMouseY = 0
   private lookDeltaX = 0
@@ -874,9 +875,20 @@ export class Boot extends Component {
   }
 
   private isDomInteractiveTarget(target: EventTarget | null): boolean {
-    const el = target as Element | null
+    let node = target as Node | null
+    if (node && node.nodeType === 3) node = node.parentElement
+    const el = node as Element | null
     if (!el || typeof el.closest !== 'function') return false
-    return Boolean(el.closest('button, input, a, .hay-interactive, .hay-panel, .hay-skill-canvas'))
+    return Boolean(el.closest('button, input, a, .hay-interactive, .hay-panel, .hay-skill-canvas, .hay-scene-cover, .hay-scroll'))
+  }
+
+  private toTouchPadPoint(clientX: number, clientY: number): [number, number] {
+    this.domUi.syncViewportIfChanged()
+    const rect = this.domUi.touchPad.canvas.getBoundingClientRect()
+    if (rect.width > 0 && rect.height > 0) {
+      return [clientX - rect.left, clientY - rect.top]
+    }
+    return [clientX, clientY]
   }
 
   private bindDomEvents() {
@@ -980,38 +992,54 @@ export class Boot extends Component {
     }
 
     const onTouchStart = (e: TouchEvent) => {
+      this.lastTouchTs = Date.now()
       if (this.hidden || this.page !== 'playing' || !this.isMobileLayout()) return
       if (this.isDomInteractiveTarget(e.target)) return
       let handled = false
       for (let i = 0; i < e.changedTouches.length; i++) {
         const t = e.changedTouches[i]
-        if (this.domUi.touchPad.pointerDown(t.identifier, t.clientX, t.clientY)) handled = true
+        const [px, py] = this.toTouchPadPoint(t.clientX, t.clientY)
+        if (this.domUi.touchPad.pointerDown(t.identifier, px, py)) handled = true
       }
-      if (handled && e.cancelable) e.preventDefault()
+      if (handled) {
+        if (e.cancelable) e.preventDefault()
+        e.stopPropagation()
+      }
     }
 
     const onTouchMove = (e: TouchEvent) => {
+      this.lastTouchTs = Date.now()
       if (this.hidden || this.page !== 'playing' || !this.isMobileLayout()) return
       for (let i = 0; i < e.changedTouches.length; i++) {
         const t = e.changedTouches[i]
-        this.domUi.touchPad.pointerMove(t.identifier, t.clientX, t.clientY)
+        const [px, py] = this.toTouchPadPoint(t.clientX, t.clientY)
+        this.domUi.touchPad.pointerMove(t.identifier, px, py)
       }
-      if (!this.isDomInteractiveTarget(e.target) && e.cancelable) e.preventDefault()
+      if (!this.isDomInteractiveTarget(e.target)) {
+        if (e.cancelable) e.preventDefault()
+        e.stopPropagation()
+      }
     }
 
     const onTouchEnd = (e: TouchEvent) => {
+      this.lastTouchTs = Date.now()
       for (let i = 0; i < e.changedTouches.length; i++) {
         this.domUi.touchPad.pointerUp(e.changedTouches[i].identifier)
       }
     }
 
     const onMouseDown = (e: MouseEvent) => {
+      if (Date.now() - this.lastTouchTs < 700) return
       if (this.hidden || this.page !== 'playing' || !this.run) return
       if (this.isDomInteractiveTarget(e.target)) return
       if (this.isMobileLayout()) {
         if (e.button === 0) {
+          const [px, py] = this.toTouchPadPoint(e.clientX, e.clientY)
           this.mobileSimMouseDown = true
-          this.domUi.touchPad.pointerDown(-1, e.clientX, e.clientY)
+          if (this.domUi.touchPad.pointerDown(-1, px, py)) {
+            if (e.cancelable) e.preventDefault()
+            e.stopPropagation()
+          }
         }
         return
       }
@@ -1029,10 +1057,12 @@ export class Boot extends Component {
     }
 
     const onMouseMove = (e: MouseEvent) => {
+      if (Date.now() - this.lastTouchTs < 700) return
       if (this.hidden || this.page !== 'playing' || !this.run) return
       if (this.isMobileLayout()) {
         if (this.mobileSimMouseDown) {
-          this.domUi.touchPad.pointerMove(-1, e.clientX, e.clientY)
+          const [px, py] = this.toTouchPadPoint(e.clientX, e.clientY)
+          this.domUi.touchPad.pointerMove(-1, px, py)
         }
         return
       }
@@ -1048,6 +1078,7 @@ export class Boot extends Component {
     }
 
     const onMouseUp = (e: MouseEvent) => {
+      if (Date.now() - this.lastTouchTs < 700) return
       if (this.mobileSimMouseDown && e.button === 0) {
         this.mobileSimMouseDown = false
         this.domUi.touchPad.pointerUp(-1)
@@ -1076,32 +1107,32 @@ export class Boot extends Component {
 
     window.addEventListener('resize', onResize)
     window.addEventListener('orientationchange', onResize)
-    window.addEventListener('keydown', onKeyDown)
-    window.addEventListener('keyup', onKeyUp)
-    window.addEventListener('touchstart', onTouchStart, { passive: false })
-    window.addEventListener('touchmove', onTouchMove, { passive: false })
-    window.addEventListener('touchend', onTouchEnd)
-    window.addEventListener('touchcancel', onTouchEnd)
-    window.addEventListener('mousedown', onMouseDown)
-    window.addEventListener('mousemove', onMouseMove)
-    window.addEventListener('mouseup', onMouseUp)
-    window.addEventListener('wheel', onWheel, { passive: true })
-    window.addEventListener('contextmenu', onContextMenu)
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('keyup', onKeyUp, true)
+    window.addEventListener('touchstart', onTouchStart, { passive: false, capture: true })
+    window.addEventListener('touchmove', onTouchMove, { passive: false, capture: true })
+    window.addEventListener('touchend', onTouchEnd, true)
+    window.addEventListener('touchcancel', onTouchEnd, true)
+    window.addEventListener('mousedown', onMouseDown, true)
+    window.addEventListener('mousemove', onMouseMove, true)
+    window.addEventListener('mouseup', onMouseUp, true)
+    window.addEventListener('wheel', onWheel, { passive: true, capture: true })
+    window.addEventListener('contextmenu', onContextMenu, true)
 
     this.cleanupDomListeners = () => {
       window.removeEventListener('resize', onResize)
       window.removeEventListener('orientationchange', onResize)
-      window.removeEventListener('keydown', onKeyDown)
-      window.removeEventListener('keyup', onKeyUp)
-      window.removeEventListener('touchstart', onTouchStart)
-      window.removeEventListener('touchmove', onTouchMove)
-      window.removeEventListener('touchend', onTouchEnd)
-      window.removeEventListener('touchcancel', onTouchEnd)
-      window.removeEventListener('mousedown', onMouseDown)
-      window.removeEventListener('mousemove', onMouseMove)
-      window.removeEventListener('mouseup', onMouseUp)
-      window.removeEventListener('wheel', onWheel)
-      window.removeEventListener('contextmenu', onContextMenu)
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('keyup', onKeyUp, true)
+      window.removeEventListener('touchstart', onTouchStart, true)
+      window.removeEventListener('touchmove', onTouchMove, true)
+      window.removeEventListener('touchend', onTouchEnd, true)
+      window.removeEventListener('touchcancel', onTouchEnd, true)
+      window.removeEventListener('mousedown', onMouseDown, true)
+      window.removeEventListener('mousemove', onMouseMove, true)
+      window.removeEventListener('mouseup', onMouseUp, true)
+      window.removeEventListener('wheel', onWheel, true)
+      window.removeEventListener('contextmenu', onContextMenu, true)
     }
   }
 

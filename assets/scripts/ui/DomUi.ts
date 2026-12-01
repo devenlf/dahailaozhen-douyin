@@ -552,16 +552,37 @@ export class DomUi {
           bottom: Math.ceil(Math.max(envB, 36)),
           left: Math.ceil(Math.max(envL, 12)),
         }
+    const touchSafe: SafeInsets = isLandscape
+      ? {
+          top: Math.ceil(Math.max(envT, 8)),
+          right: Math.ceil(Math.max(envR, 18)),
+          bottom: Math.ceil(Math.max(envB, 14)),
+          left: Math.ceil(Math.max(envL, 18)),
+        }
+      : {
+          top: Math.ceil(Math.max(envT, 54)),
+          right: Math.ceil(Math.max(envR, 12)),
+          bottom: Math.ceil(Math.max(envB, 24)),
+          left: Math.ceil(Math.max(envL, 12)),
+        }
     this.viewW = w
     this.viewH = h
     this.root.style.setProperty('--safe-t', this.safeInsets.top + 'px')
     this.root.style.setProperty('--safe-r', this.safeInsets.right + 'px')
     this.root.style.setProperty('--safe-b', this.safeInsets.bottom + 'px')
     this.root.style.setProperty('--safe-l', this.safeInsets.left + 'px')
-    this.touchPad.setViewport(w, h, this.safeInsets)
+    this.touchPad.setViewport(w, h, touchSafe)
     this.lastSig = ''
     this.lastHudSig = ''
     return this.safeInsets
+  }
+
+  syncViewportIfChanged() {
+    const w = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 852)
+    const h = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 393)
+    if (w !== this.viewW || h !== this.viewH) {
+      this.measureViewport()
+    }
   }
 
   get safeRect() {
@@ -607,6 +628,7 @@ export class DomUi {
     dt: number
   }) {
     const { page, mobile, settings, notice, adAvailable, adWaiting, saves, endlessSave, endlessRun, run, leaderboard } = state
+    this.syncViewportIfChanged()
     this.page = page
 
     const showCover = page === 'home' || page === 'scenes' || page === 'loading' || page === 'error' || page === 'leaderboard' || page === 'saves'

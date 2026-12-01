@@ -10,24 +10,27 @@
       "type": 1
     }
   ],
-  "icon": "https://sakura-build-v2.233leyuan.com/developer/ai/resource/5400ab637e324b0a933e8886c10d700ceuf.png",
+  "icon": "https://sakura-build-v2.233leyuan.com/developer/ai/resource/ab5018add412498186393e6b23bfe4abipz.png",
   "snapshots": [
-    "https://sakura-build-v2.233leyuan.com/developer/ai/resource/1096b8cfa04a4d56be9855533483f387oyq.jpg",
-    "https://sakura-build-v2.233leyuan.com/developer/ai/resource/24caccf685fa45ea8f1e4f4cbd0c6a31wxl.jpg",
-    "https://sakura-build-v2.233leyuan.com/developer/ai/resource/10ac83f5e21146538d13c1635042b0eckla.jpg",
-    "https://sakura-build-v2.233leyuan.com/developer/ai/resource/47e9ed3865f14dc7b6542f3b64e0c1derpi.jpg",
-    "https://sakura-build-v2.233leyuan.com/developer/ai/resource/dddaf704bfa543eabffe6b9baab52bd6mud.jpg"
+    "https://sakura-build-v2.233leyuan.com/developer/ai/resource/f082e26e5f7e48d3bc3443d02a01dcf8awj.jpg",
+    "https://sakura-build-v2.233leyuan.com/developer/ai/resource/f6f0beb1f02f4d52a12ab90d6f5eb2achhc.jpg",
+    "https://sakura-build-v2.233leyuan.com/developer/ai/resource/22996c51213647fc80fa9ac7211cdd92epp.jpg",
+    "https://sakura-build-v2.233leyuan.com/developer/ai/resource/4019862661fd4d5f9afce6765b18e044pex.jpg"
   ],
-  "cover2": "https://sakura-build-v2.233leyuan.com/developer/ai/resource/3a1c43a0f33f42cfb47768140a370432tpe.jpg",
-  "cover": "https://sakura-build-v2.233leyuan.com/developer/ai/resource/aaa082dd8932403396206cd255198bd2awi.jpg",
+  "cover2": "https://sakura-build-v2.233leyuan.com/developer/ai/resource/f78f54995e3d45bbbe5e716fd75cc7f6dmo.jpg",
+  "cover": "https://sakura-build-v2.233leyuan.com/developer/ai/resource/2821925a0c6842039e074b9c13cd37b1mxz.jpg",
+  "video": {
+    "video": "https://sakura-build-v2.233leyuan.com/developer/ai/resource/cc92d030bea24fcba957c289083bf34eafn.mp4",
+    "cover": "https://sakura-build-v2.233leyuan.com/developer/ai/resource/5558b1f16ae347a7b2d50844ed47b8e5eza.jpg"
+  },
   "brief": "从徒手拔草到烈焰横扫，在十亿根干草里找出一根金针！",
   "description": "一座塞满十亿根干草的木谷仓，一根深藏草海的金针。《大海捞针：清草计划》是一款解压爽快的第一人称 3D 清草、开箱与多线升级寻物游戏。\n\n【六大特色场景与七关无尽连闯】\n提供 3 分钟新手教程、十亿根干草经典谷仓、火柴开局的爆爽模式，并开放落日风车农场、百亿根烧草撤离的「脱离草场」、五轮防守竞速的「稻草人围攻」、限时抢修封仓的「分钟救灾挑战」、巨型 Boss「草垛成精了」以及七关连闯的无尽挑战！\n\n【六大技能分支与动物大炮】\n从徒手、火柴、打火机一路升级到喷灯、双持火焰喷射器与终极焚烧器；自由点亮冲锋推草、二段跳与喷气背包、点石成金、电流光环、金属探测器，更能发射机械鼠、破坏鸭与饿饿马大炮钻进草堆自动啃草引爆！\n\n【木箱轮盘气泡与随时存档】\n砸开草堆补给木箱喷涌金币，金光轮转后拾取气泡内的双倍金币、烈焰狂热、鸭群游行等强力道具。各模式与关卡进度独立自动保存，随时打开接着找针。",
-  "updateDescription": "全新升级游戏图标与首页宣传视觉；完整开放经典谷仓、爆爽模式、无尽七关连闯与风车农场、脱离草场、稻草人围攻、分钟救灾、草垛成精六大特色场景，实装六大分支技能树、动物大炮与草堆木箱气泡道具。",
+  "updateDescription": "修复移动端进入局内后触控操作按钮无法响应的问题，放大并优化左下摇杆与右侧「清理/跳跃/拾取/连续/大炮」按键布局与手感，同时更新商店展示图与实机宣传视频。",
   "ageAppropriateInfo": null,
-  "bundleUrl": "https://sakura-build-v2.233leyuan.com/developer/ai/resource/99cd9740765344bb92a75f19170fa284joy.zip",
+  "bundleUrl": "https://sakura-build-v2.233leyuan.com/developer/ai/resource/39a055d0db5d41698ca15ac441ad1afbocz.zip",
   "bundleEntry": "index.html",
   "buildEntry": "index.html",
-  "bundleSize": 3148594,
-  "buildSize": 3148594,
-  "bundleMd5": "512952ad3a87c2c1e8dd9e4d33fa591c"
+  "bundleSize": 3119631,
+  "buildSize": 3119631,
+  "bundleMd5": "1ead14c466ef6bf6542e057977caa3a6"
 }
