@@ -25,12 +25,12 @@
   },
   "brief": "从徒手拔草到烈焰横扫，在十亿根干草里找出一根金针！",
   "description": "一座塞满十亿根干草的木谷仓，一根深藏草海的金针。《大海捞针：清草计划》是一款解压爽快的第一人称 3D 清草、开箱与多线升级寻物游戏。\n\n【六大特色场景与七关无尽连闯】\n提供 3 分钟新手教程、十亿根干草经典谷仓、火柴开局的爆爽模式，并开放落日风车农场、百亿根烧草撤离的「脱离草场」、五轮防守竞速的「稻草人围攻」、限时抢修封仓的「分钟救灾挑战」、巨型 Boss「草垛成精了」以及七关连闯的无尽挑战！\n\n【六大技能分支与动物大炮】\n从徒手、火柴、打火机一路升级到喷灯、双持火焰喷射器与终极焚烧器；自由点亮冲锋推草、二段跳与喷气背包、点石成金、电流光环、金属探测器，更能发射机械鼠、破坏鸭与饿饿马大炮钻进草堆自动啃草引爆！\n\n【木箱轮盘气泡与随时存档】\n砸开草堆补给木箱喷涌金币，金光轮转后拾取气泡内的双倍金币、烈焰狂热、鸭群游行等强力道具。各模式与关卡进度独立自动保存，随时打开接着找针。",
-  "updateDescription": "修复移动端进入局内后触控操作按钮无法响应的问题，放大并优化左下摇杆与右侧「清理/跳跃/拾取/连续/大炮」按键布局与手感，同时更新商店展示图与实机宣传视频。",
+  "updateDescription": "大幅优化手机端使用火柴、喷灯、火焰喷射器与焚烧器持续烧草时的画面流畅度，降低高分屏渲染负载与连续清草卡顿，提升操作响应与整体游玩手感。",
   "ageAppropriateInfo": null,
-  "bundleUrl": "https://sakura-build-v2.233leyuan.com/developer/ai/resource/39a055d0db5d41698ca15ac441ad1afbocz.zip",
+  "bundleUrl": "https://sakura-build-v2.233leyuan.com/developer/ai/resource/fb1d362a62344555a613a257c6f82d0enme.zip",
   "bundleEntry": "index.html",
   "buildEntry": "index.html",
-  "bundleSize": 3119631,
-  "buildSize": 3119631,
-  "bundleMd5": "1ead14c466ef6bf6542e057977caa3a6"
+  "bundleSize": 3120692,
+  "buildSize": 3120692,
+  "bundleMd5": "e89bfbc9bb0ae03749eac5f646e8cdc0"
 }
