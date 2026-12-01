@@ -487,6 +487,11 @@ export class DomUi {
     fuelFill?: HTMLElement
     slotsWrap?: HTMLElement
     tagsLayer?: HTMLElement
+    lastBuffHtml?: string
+    lastModeHtml?: string
+    lastGuideHtml?: string
+    lastTagsHtml?: string
+    lastDetHtml?: string
   } = {}
 
   constructor(private readonly cb: UiCallbacks) {
@@ -1466,28 +1471,33 @@ export class DomUi {
     R.walletText!.textContent = walletStr
     R.walletText!.style.color = mul > 1 ? '#e8c474' : '#f4ebd4'
 
-    // Active buffs
+    // Active buffs (only touch DOM when changed)
     const buffEntries = Object.keys(run.crates.buffs).map(id => {
       const def = SKILL_TREE.buffs[id]
       return `${def?.icon || '✨'} ${def?.name || id} ${Math.ceil(run.crates.buffs[id])}s`
     })
-    R.buffBox!.innerHTML = buffEntries.map(t => `<div class="hay-glass" style="padding:2px 7px;font-size:11px;font-weight:700;color:#e8c474;align-self:flex-start;">${t}</div>`).join('')
+    const buffHtml = buffEntries.map(t => `<div class="hay-glass" style="padding:2px 7px;font-size:11px;font-weight:700;color:#e8c474;align-self:flex-start;">${t}</div>`).join('')
+    if (buffHtml !== R.lastBuffHtml) {
+      R.lastBuffHtml = buffHtml
+      R.buffBox!.innerHTML = buffHtml
+    }
 
-    // Special mode top-left status
+    // Special mode top-left status (only touch DOM when changed)
+    let modeHtml = ''
     if (run.escape) {
       const loc = run.escape.locatorSignal()
-      R.modeBox!.innerHTML = `<div class="hay-glass" style="padding:4px 8px;color:#e8c474;font-weight:700;">零件 ${run.escape.progressText()}${loc ? `<br><span style="color:#cec0a2;font-size:10.5px;">📡 ${loc.label} ${loc.dist.toFixed(1)}m</span>` : ''}</div>`
+      modeHtml = `<div class="hay-glass" style="padding:4px 8px;color:#e8c474;font-weight:700;">零件 ${run.escape.progressText()}${loc ? `<br><span style="color:#cec0a2;font-size:10.5px;">📡 ${loc.label} ${loc.dist.toFixed(1)}m</span>` : ''}</div>`
     } else if (run.siege) {
       const hint = run.siege.needleHint()
-      R.modeBox!.innerHTML = `<div class="hay-glass" style="padding:4px 8px;color:#f4ebd4;"><b>围攻 ${run.siege.wave}/5 轮</b> · 拦截 ${run.siege.intercepted}${hint ? `<br><span style="color:#e8c474;">搜索区：${hint.direction} ${hint.distance.toFixed(0)}m</span>` : ''}</div>`
+      modeHtml = `<div class="hay-glass" style="padding:4px 8px;color:#f4ebd4;"><b>围攻 ${run.siege.wave}/5 轮</b> · 拦截 ${run.siege.intercepted}${hint ? `<br><span style="color:#e8c474;">搜索区：${hint.direction} ${hint.distance.toFixed(0)}m</span>` : ''}</div>`
     } else if (run.disaster) {
       const ds = run.disaster
       const rCfg = DISASTER_DATA.rounds[ds.round - 1]
-      R.modeBox!.innerHTML = `<div class="hay-glass" style="padding:4px 8px;color:#f4ebd4;"><b style="color:#e8c474;">第 ${ds.round}/8 轮 · ${Math.ceil(ds.secondsLeftInRound())}s</b><br><span>${rCfg.name}</span></div>`
+      modeHtml = `<div class="hay-glass" style="padding:4px 8px;color:#f4ebd4;"><b style="color:#e8c474;">第 ${ds.round}/8 轮 · ${Math.ceil(ds.secondsLeftInRound())}s</b><br><span>${rCfg.name}</span></div>`
     } else if (run.monster) {
       const mg = run.monster.guide()
       const mBody = typeof mg.body === 'string' ? mg.body : (mobile ? mg.body.mobile : mg.body.pc)
-      R.modeBox!.innerHTML = `
+      modeHtml = `
         <div class="hay-glass" style="padding:6px 10px;color:#f4ebd4;max-width:260px;">
           <div style="font-size:10.5px;font-weight:700;color:#e8c474;">${esc(mg.badge || '草垛成精了')}</div>
           <div style="font-size:13px;font-weight:800;color:#ffe9b3;margin-top:2px;">${esc(mg.title)}</div>
@@ -1495,8 +1505,10 @@ export class DomUi {
           ${mg.progress !== undefined ? `<div style="height:4px;background:rgba(255,240,210,0.18);border-radius:2px;margin-top:4px;overflow:hidden;"><div style="height:100%;width:${Math.round(Math.min(1, Math.max(0, mg.progress)) * 100)}%;background:#e8c474;"></div></div>` : ''}
         </div>
       `
-    } else {
-      R.modeBox!.innerHTML = ''
+    }
+    if (modeHtml !== R.lastModeHtml) {
+      R.lastModeHtml = modeHtml
+      R.modeBox!.innerHTML = modeHtml
     }
 
     // Status bar top line (clock or Endless countdown)
@@ -1538,8 +1550,12 @@ export class DomUi {
     // M03 Detector
     if (run.detector) {
       const dots = [1, 2, 3, 4].map(i => `<span style="color:${i <= run.detector!.band ? '#96e072' : '#5c5244'};">●</span>`).join(' ')
+      const detHtml = `📡 探测器 ${dots} &nbsp;<span style="color:#e8c474;">${run.detector.dist.toFixed(1)}m</span>`
       R.detPill!.style.display = 'block'
-      R.detPill!.innerHTML = `📡 探测器 ${dots} &nbsp;<span style="color:#e8c474;">${run.detector.dist.toFixed(1)}m</span>`
+      if (detHtml !== R.lastDetHtml) {
+        R.lastDetHtml = detHtml
+        R.detPill!.innerHTML = detHtml
+      }
     } else {
       R.detPill!.style.display = 'none'
     }
@@ -1554,7 +1570,7 @@ export class DomUi {
       const bodyStr = typeof gc.body === 'string' ? gc.body : (mobile ? gc.body.mobile : gc.body.pc)
       const badge = gc.badge || `新手引导 ${gc.index}/${gc.total}`
       R.guideBox!.style.display = 'block'
-      R.guideBox!.innerHTML = `
+      const guideHtml = `
         <div style="display:flex;justify-content:space-between;align-items:center;font-size:10.5px;color:#e8c474;font-weight:700;">
           <span>${esc(badge)}</span>
           ${gc.progressText ? `<span>${esc(gc.progressText)}</span>` : ''}
@@ -1563,6 +1579,10 @@ export class DomUi {
         <div style="font-size:11.5px;color:#cec0a2;margin-top:2px;line-height:1.35;">${esc(bodyStr)}</div>
         ${gc.progress !== undefined ? `<div style="height:4px;background:rgba(255,240,210,0.18);border-radius:2px;margin-top:5px;overflow:hidden;"><div style="height:100%;width:${Math.round(Math.min(1, Math.max(0, gc.progress)) * 100)}%;background:#e8c474;"></div></div>` : ''}
       `
+      if (guideHtml !== R.lastGuideHtml) {
+        R.lastGuideHtml = guideHtml
+        R.guideBox!.innerHTML = guideHtml
+      }
     } else {
       R.guideBox!.style.display = 'none'
     }
@@ -1668,9 +1688,9 @@ export class DomUi {
       })
     }
 
-    // World 3D projected tags (clamped inside safeBox)
+    // World 3D projected tags (clamped inside safeBox; skip DOM rebuild when unchanged)
     const sr = this.safeRect
-    R.tagsLayer!.innerHTML = state.worldTags.map(tag => {
+    const tagsHtml = state.worldTags.map(tag => {
       const lx = Math.max(46, Math.min(sr.w - 46, tag.x - sr.x))
       const ly = Math.max(48, Math.min(sr.h - 52, tag.y - sr.y))
       const bg = tag.tone === 'red' ? 'rgba(140,28,16,0.85)' : tag.tone === 'marker' ? 'rgba(196,142,54,0.92)' : 'rgba(22,14,8,0.74)'
@@ -1678,6 +1698,10 @@ export class DomUi {
       const border = tag.tone === 'marker' ? '#fff0c2' : 'rgba(232,196,116,0.55)'
       return `<div class="hay-wtag" style="left:${Math.round(lx)}px;top:${Math.round(ly)}px;background:${bg};color:${col};border:1px solid ${border};">${esc(tag.text)}${tag.sub ? `<div style="font-size:10px;font-weight:500;color:#cec0a2;">${esc(tag.sub)}</div>` : ''}</div>`
     }).join('')
+    if (tagsHtml !== R.lastTagsHtml) {
+      R.lastTagsHtml = tagsHtml
+      R.tagsLayer!.innerHTML = tagsHtml
+    }
 
     // Mobile TouchPad render
     if (mobile) {

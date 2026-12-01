@@ -164,6 +164,7 @@ export class World {
   private time = 0
   private fovKick = 0
   private pull = 0
+  private mobile = false
   cameraDist = CAMERA_CFG.pullback
   private readonly lookTarget = new Vec3()
 
@@ -480,9 +481,9 @@ export class World {
       switch (e.type) {
         case 'HayRemoved': {
           const isFire = e.fx === 'fire'
-          this.props.burstHay(e.x, e.y, e.z, e.nx || 0, e.ny || 1, e.nz || 0, isFire)
+          this.props.burstHay(e.x, e.y, e.z, e.nx || 0, e.ny || 1, e.nz || 0, isFire, this.mobile)
           if (isFire) {
-            this.stalks.scorch([e.x, e.y, e.z], (e.r || 0.3) + 0.32, this.time)
+            this.stalks.scorch([e.x, e.y, e.z], (e.r || 0.3) + 0.32, this.time, this.mobile)
           } else if (e.fx === 'hand') {
             sfxToPlay.push('hit')
           }
@@ -524,7 +525,7 @@ export class World {
         case 'AnimalBoom':
           sfxToPlay.push('explosion')
           this.burstAnimalBoom(e)
-          this.stalks.scorch([e.x, e.y, e.z], (e.r || 1) + 0.45, this.time)
+          this.stalks.scorch([e.x, e.y, e.z], (e.r || 1) + 0.45, this.time, this.mobile)
           break
         case 'NeedleStateChanged':
           if (e.to === 'exposed') sfxToPlay.push('confirm')
@@ -751,9 +752,10 @@ export class World {
   }
 
   // ==================== Main Frame Draw ====================
-  draw(run: GameSession, time: number, firing = false) {
+  draw(run: GameSession, time: number, firing = false, mobile = false) {
     const dt = Math.min(0.1, Math.max(0, time - this.time))
     this.time = time
+    this.mobile = mobile
     this.syncVenue(run)
 
     // 1. Interpolated first-person camera + collision-aware pullback + sprint FOV kick
@@ -816,7 +818,7 @@ export class World {
     }
 
     // 4. First-person tools, dual-wield, flame jets & debris
-    this.props.draw(run, time, firing, true)
+    this.props.draw(run, time, firing, true, mobile)
 
     // 5. World Coins + Flying Coins
     const coinMdl = this.props.models.get('coin')!
@@ -900,8 +902,8 @@ export class World {
     this.updateSkillFx(run, dt, alpha)
 
     // 9. Hay Surface Nets + Near Straw Stalks
-    if (run.grid.dirty.size) this.rebuildHay(run.grid, [ix, ey, iz])
-    this.stalks.update([ix, ey, iz], ns === 'exposed' ? [run.needle.x, run.needle.y, run.needle.z] : undefined, time)
+    if (run.grid.dirty.size) this.rebuildHay(run.grid, [ix, ey, iz], firing)
+    this.stalks.update([ix, ey, iz], ns === 'exposed' ? [run.needle.x, run.needle.y, run.needle.z] : undefined, time, firing, mobile)
   }
 
   private updateCrateFx(run: GameSession, dt: number, camX: number, camY: number, camZ: number) {
@@ -1264,7 +1266,7 @@ export class World {
     }
   }
 
-  private rebuildHay(grid: GrassGrid, eye: Point3) {
+  private rebuildHay(grid: GrassGrid, eye: Point3, firing = false) {
     const chunk = HAY_CFG.chunkCells
     const dist2 = (id: number) => {
       const [cx, cy, cz] = grid.chunkAxes(id)
@@ -1272,11 +1274,15 @@ export class World {
       return (wx - eye[0]) ** 2 + (wy - eye[1]) ** 2 + (wz - eye[2]) ** 2
     }
     const queue = Array.from(grid.dirty).map(id => ({ id, d: dist2(id) })).sort((a, b) => a.d - b.d)
-    const deadline = Date.now() + 5
+    const budget = this.mobile ? (firing ? 3 : 4) : 5
+    const maxChunks = this.mobile ? (firing ? 1 : 2) : 99
+    const deadline = Date.now() + budget
+    let built = 0
     for (const { id } of queue) {
       this.updateHayChunk(grid, id)
       grid.dirty.delete(id)
-      if (Date.now() >= deadline) break
+      built++
+      if (built >= maxChunks || Date.now() >= deadline) break
     }
   }
 

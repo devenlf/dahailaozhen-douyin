@@ -50,6 +50,7 @@ export class HayStalks {
   private readonly patches = new Map<number, Patch>()
   private readonly marks: Scorch[] = []
   private keepClear?: Point
+  private nextDetailAt = 0
   constructor(private readonly parent: Node, private readonly material: Material, private readonly surfaceMesh: (id: number) => Mesh) {}
 
   surfaceChanged(id: number, surface?: primitives.IDynamicGeometry) {
@@ -91,11 +92,11 @@ export class HayStalks {
     }
   }
 
-  scorch(point: Point, radius: number, time: number) {
-    markHay(this.marks, point, radius, time, this.invalidateColor)
+  scorch(point: Point, radius: number, time: number, mobile = false) {
+    markHay(this.marks, point, radius, time, this.invalidateColor, mobile ? 12 : 18, mobile ? 0.34 : 0.22)
   }
 
-  update(eye: Point, keepClear?: Point, time = 0) {
+  update(eye: Point, keepClear?: Point, time = 0, burning = false, mobile = false) {
     if (keepClear !== this.keepClear) {
       for (const patch of this.patches.values()) {
         if ((keepClear && surfaceDistance(patch.surface, keepClear) < 0.5 ** 2)
@@ -104,26 +105,36 @@ export class HayStalks {
       this.keepClear = keepClear
     }
     ageMarks(this.marks, time, this.invalidateColor)
+    const enterR2 = (mobile ? 4.4 : 6.0) ** 2
+    const exitR2 = (mobile ? 5.2 : 6.8) ** 2
     let nearest: Patch | undefined, best = Infinity
+    let tintTarget: { id: number; patch: Patch } | undefined, bestTint = Infinity
     for (const [id, patch] of this.patches) {
       const d = surfaceDistance(patch.surface, eye)
       // Hysteresis avoids repeated allocation at a chunk boundary.
-      if (d > (patch.renderer ? 6.8 : 6.0) ** 2) {
+      if (d > (patch.renderer ? exitR2 : enterR2)) {
         if (patch.renderer) { this.release(patch); patch.dirty = true }
       } else if (patch.dirty && d < best) {
         nearest = patch
         best = d
       }
-      if (patch.tintDirty) {
-        const mesh = this.surfaceMesh(id)
-        if (mesh) uploadTint(mesh, patch.surface, patch.surfaceTint, this.marks)
-        if (patch.detail && patch.renderer && !patch.dirty) uploadTint(patch.renderer.mesh, patch.detail, patch.detailTint, this.marks)
-        patch.tintDirty = false
+      if (patch.tintDirty && d < bestTint) {
+        tintTarget = { id, patch }
+        bestTint = d
       }
     }
+    if (tintTarget) {
+      const { id, patch } = tintTarget
+      const mesh = this.surfaceMesh(id)
+      if (mesh) uploadTint(mesh, patch.surface, patch.surfaceTint, this.marks)
+      if (patch.detail && patch.renderer && !patch.dirty) uploadTint(patch.renderer.mesh, patch.detail, patch.detailTint, this.marks)
+      patch.tintDirty = false
+    }
     if (!nearest) return
+    if (mobile && time < this.nextDetailAt) return
     nearest.dirty = false
-    const geometry = strandGeometry(nearest.surface, keepClear)
+    this.nextDetailAt = time + (mobile ? (burning ? 0.12 : 0.045) : 0)
+    const geometry = strandGeometry(nearest.surface, keepClear, mobile ? 900 : 2400, mobile ? 62 : 96)
     if (!geometry) {
       this.release(nearest)
       return
@@ -142,7 +153,7 @@ export class HayStalks {
     const count = geometry.positions.length / 3
     if (count > nearest.capacity) {
       const old = renderer.mesh
-      nearest.capacity = Math.ceil(count / 384) * 384
+      nearest.capacity = Math.max(1536, Math.ceil(count / 768) * 768)
       renderer.mesh = utils.MeshUtils.createDynamicMesh(0, draw, undefined, {
         maxSubMeshes: 1, maxSubMeshVertices: nearest.capacity, maxSubMeshIndices: nearest.capacity * 2,
       })
@@ -158,5 +169,6 @@ export class HayStalks {
     this.patches.clear()
     this.marks.length = 0
     this.keepClear = undefined
+    this.nextDetailAt = 0
   }
 }

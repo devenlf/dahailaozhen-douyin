@@ -11,18 +11,25 @@ function mix(h: number): number {
 
 // A folded strip has a bright broad face and dark narrow edge. It reads at grazing
 // angles and costs four triangles per straw with no alpha texture or overdraw.
-const maxStems = 3000
-const stemsPerSquareMetre = 106
+const MAX_STEMS_CAP = 3000
 const strips = [0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4]
 const palette = [
   [0.92, 0.87, 0.71], [0.88, 0.82, 0.64], [0.83, 0.76, 0.57],
   [0.77, 0.68, 0.49], [0.73, 0.64, 0.43], [0.62, 0.53, 0.36],
 ]
+const posScratch = new Float32Array(MAX_STEMS_CAP * 6 * 3)
+const colScratch = new Float32Array(MAX_STEMS_CAP * 6 * 4)
+const idxScratch = new Uint16Array(MAX_STEMS_CAP * 12)
 
-export function strandGeometry(surface: primitives.IDynamicGeometry, keepClear?: Point) {
+export function strandGeometry(
+  surface: primitives.IDynamicGeometry,
+  keepClear?: Point,
+  maxStems = 2400,
+  stemsPerSquareMetre = 96,
+) {
   const p = surface.positions, normal = surface.normals, baseColor = surface.colors
   const triangles = surface.indices16
-  const positions: number[] = [], colors: number[] = [], indices: number[] = []
+  let pLen = 0, cLen = 0, iLen = 0
   let state = 1
   function random() {
     state = Math.imul(state, 1664525) + 1013904223 | 0
@@ -48,7 +55,7 @@ export function strandGeometry(surface: primitives.IDynamicGeometry, keepClear?:
     seeds[t / 3] = state
     candidates += count
   }
-  const limit = Math.min(candidates, maxStems)
+  const limit = Math.min(candidates, Math.min(maxStems, MAX_STEMS_CAP))
   let visited = 0, assigned = 0
   for (let tri = 0; tri < counts.length; tri++) {
     if (!counts[tri]) continue
@@ -90,25 +97,30 @@ export function strandGeometry(surface: primitives.IDynamicGeometry, keepClear?:
       const dy = (by * si + ny * pitch) * length
       const dz = (tz * co + bz * si + nz * pitch) * length
       const wx = (-tx * si + bx * co) * width, wy = by * co * width, wz = (-tz * si + bz * co) * width
-      const offset = positions.length / 3
+      const offset = pLen / 3
       for (let row = 0; row < 3; row++) {
         const side = row === 0 ? -1 : row === 1 ? 0.55 : 1
         const top = lift + (row === 1 ? 0.005 : 0)
         const light = (row === 0 ? 0.91 : row === 1 ? 1.06 : 0.74) * shade
         for (let end = -1; end <= 1; end += 2) {
-          positions.push(x + nx * top + side * wx + end * dx, y + ny * top + side * wy + end * dy,
-            z + nz * top + side * wz + end * dz)
-          colors.push(red * light, green * light, blue * light, 1)
+          posScratch[pLen++] = x + nx * top + side * wx + end * dx
+          posScratch[pLen++] = y + ny * top + side * wy + end * dy
+          posScratch[pLen++] = z + nz * top + side * wz + end * dz
+          colScratch[cLen++] = red * light
+          colScratch[cLen++] = green * light
+          colScratch[cLen++] = blue * light
+          colScratch[cLen++] = 1
         }
       }
-      for (const corner of strips) indices.push(offset + corner)
+      for (let k = 0; k < 12; k++) idxScratch[iLen++] = offset + strips[k]
     }
   }
-  if (!indices.length) return
+  if (!iLen) return
   const { minPos: l, maxPos: h } = surface
   return {
-    positions: Float32Array.from(positions), colors: Float32Array.from(colors),
-    indices16: Uint16Array.from(indices),
+    positions: posScratch.slice(0, pLen),
+    colors: colScratch.slice(0, cLen),
+    indices16: idxScratch.slice(0, iLen),
     minPos: { x: l.x - 0.28, y: l.y - 0.28, z: l.z - 0.28 },
     maxPos: { x: h.x + 0.28, y: h.y + 0.28, z: h.z + 0.28 },
   }

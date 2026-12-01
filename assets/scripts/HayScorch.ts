@@ -15,14 +15,23 @@ export function surfaceDistance(geometry: primitives.IDynamicGeometry, [x, y, z]
   return dx * dx + dy * dy + dz * dz
 }
 
-export function markHay(marks: Scorch[], point: Point, radius: number, time: number, invalidate: (mark: Scorch) => void) {
-  const near = marks.find(mark => Math.abs(radius - mark.radius) < 0.08
-    && mark.point.every((v, i) => Math.abs(v - point[i]) < 0.18))
+export function markHay(
+  marks: Scorch[],
+  point: Point,
+  radius: number,
+  time: number,
+  invalidate: (mark: Scorch) => void,
+  maxMarks = 18,
+  minGap = 0.24,
+) {
+  const rTol = minGap * 0.45
+  const near = marks.find(mark => Math.abs(radius - mark.radius) < rTol
+    && mark.point.every((v, i) => Math.abs(v - point[i]) < minGap))
   if (near) {
     near.time = time
     return
   }
-  if (marks.length === 24) invalidate(marks.shift())
+  while (marks.length >= maxMarks) invalidate(marks.shift()!)
   const mark = { point: [...point] as Point, radius, time, charred: false }
   marks.push(mark)
   invalidate(mark)

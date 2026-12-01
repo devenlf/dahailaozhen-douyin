@@ -232,6 +232,12 @@ export class Boot extends Component {
   }
 
   private fitScreen() {
+    const dpr = Math.max(1, screen.devicePixelRatio || 1)
+    const targetDpr = this.isMobileLayout() ? Math.min(1.35, dpr) : Math.min(1.75, dpr)
+    const scale = Math.min(1, targetDpr / dpr)
+    if (typeof (screen as any).resolutionScale === 'number' && Math.abs((screen as any).resolutionScale - scale) > 0.02) {
+      ;(screen as any).resolutionScale = scale
+    }
     const { width, height } = screen.windowSize
     const policy = width * 540 >= height * 960 ? ResolutionPolicy.FIXED_HEIGHT : ResolutionPolicy.FIXED_WIDTH
     view.setDesignResolutionSize(960, 540, policy)
@@ -1416,7 +1422,7 @@ export class Boot extends Component {
     }
 
     if (run) {
-      this.world.draw(run, this.time, firingNow)
+      this.world.draw(run, this.time, firingNow, mobile)
     }
 
     const guideCard = this.currentGuideCard(dt)

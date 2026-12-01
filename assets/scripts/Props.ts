@@ -357,10 +357,11 @@ export class Props {
     return this.seed / 4294967296
   }
 
-  burstHay(x: number, y: number, z: number, nx: number, ny: number, nz: number, fire: boolean) {
-    const count = fire ? 6 : 10
+  burstHay(x: number, y: number, z: number, nx: number, ny: number, nz: number, fire: boolean, mobile = false) {
+    const count = mobile ? (fire ? 3 : 6) : (fire ? 6 : 10)
+    const cap = mobile ? 48 : 104
     for (let i = 0; i < count; i++) {
-      if (this.chips.length >= 104) this.chips.shift()
+      while (this.chips.length >= cap) this.chips.shift()
       const yaw = this.random() * Math.PI * 2
       const side = this.random() * (fire ? 1.3 : 0.9)
       this.chips.push({
@@ -377,8 +378,8 @@ export class Props {
         kind: fire ? 'fire' : 'hay',
       })
     }
-    if (fire && this.random() < 0.38) {
-      this.puff(x + nx * 0.1, y + 0.12, z + nz * 0.1, 0.55)
+    if (fire && this.random() < (mobile ? 0.22 : 0.38)) {
+      this.puff(x + nx * 0.1, y + 0.12, z + nz * 0.1, mobile ? 0.48 : 0.55, mobile ? 18 : 44)
     }
   }
 
@@ -422,8 +423,8 @@ export class Props {
     }
   }
 
-  puff(x: number, y: number, z: number, size = 0.7) {
-    if (this.smokes.length >= 44) this.smokes.shift()
+  puff(x: number, y: number, z: number, size = 0.7, cap = 44) {
+    while (this.smokes.length >= cap) this.smokes.shift()
     this.smokes.push({
       x: x + (this.random() - 0.5) * 0.18,
       y,
@@ -451,7 +452,7 @@ export class Props {
     this.current = ''
   }
 
-  draw(run: GameSession, time: number, firing: boolean, showViewModels = true) {
+  draw(run: GameSession, time: number, firing: boolean, showViewModels = true, mobile = false) {
     const dt = Math.min(0.12, Math.max(0, time - this.time))
     this.time = time
 
@@ -553,19 +554,22 @@ export class Props {
       const farCocos = new Vec3(ex + fx * toolDef.rangeM, ey + fy * toolDef.rangeM, -(ez + fz * toolDef.rangeM))
       const mainTo = run.aim ? new Vec3(run.aim.x, run.aim.y, -run.aim.z) : farCocos
       const from1 = slot.tip.worldPosition
-      this.emitJet(from1, mainTo, hold.jet.r * scaleR, hold.jet, time, 0)
+      const mainN = mobile ? 10 : 18
+      const subN = mobile ? 8 : 14
+      const puffScale = mobile ? 1.14 : 1.0
+      this.emitJet(from1, mainTo, hold.jet.r * scaleR, hold.jet, time, 0, mainN, puffScale)
 
       if (wantDual && slot.dualTip) {
         const from2 = slot.dualTip.worldPosition
         const to2 = run.aim2
           ? new Vec3(run.aim2.x, run.aim2.y, -run.aim2.z)
           : new Vec3(mainTo.x + (from2.x - from1.x), mainTo.y + (from2.y - from1.y), mainTo.z + (from2.z - from1.z))
-        this.emitJet(from2, to2, hold.jet.r * scaleR, hold.jet, time + 1.7, 2.3)
+        this.emitJet(from2, to2, hold.jet.r * scaleR, hold.jet, time + 1.7, 2.3, subN, puffScale)
       }
 
       for (let sIdx = 0; sIdx < run.sideAims.length; sIdx++) {
         const sa = run.sideAims[sIdx]
-        this.emitJet(from1, new Vec3(sa.x, sa.y, -sa.z), hold.jet.r * 0.58, hold.jet, time + sIdx * 0.9, sIdx + 1)
+        this.emitJet(from1, new Vec3(sa.x, sa.y, -sa.z), hold.jet.r * 0.58, hold.jet, time + sIdx * 0.9, sIdx + 1, subN, puffScale)
       }
     }
 
@@ -613,6 +617,8 @@ export class Props {
     jet: NonNullable<HoldDef['jet']>,
     t: number,
     seed: number,
+    jetCount = 18,
+    puffScale = 1.0,
   ) {
     const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z
     const dist = Math.hypot(dx, dy, dz) || 1
@@ -621,7 +627,7 @@ export class Props {
     const sx = dx * extent, sy = dy * extent, sz = dz * extent
     const [c0, c1, c2] = jet.core
     const [o0, o1, o2] = jet.outer
-    const JET_N = 18
+    const JET_N = jetCount
     for (let i = 0; i < JET_N; i++) {
       const u = ((i + 0.5) / JET_N + t * 2.1 + seed * 0.17) % 1
       const w = 0.5 + 0.5 * Math.sin(t * 35 + i * 2.3 + seed)
@@ -629,7 +635,7 @@ export class Props {
       const px = from.x + sx * u + Math.sin(i * 7.1 + t * 13) * jit
       const py = from.y + sy * u + Math.cos(i * 5.3 + t * 11) * jit + u * u * 0.12
       const pz = from.z + sz * u + Math.sin(i * 3.7 + t * 17) * jit
-      const size = (0.022 + r * (0.12 + 0.88 * u)) * (0.86 + 0.28 * w)
+      const size = (0.022 + r * (0.12 + 0.88 * u)) * (0.86 + 0.28 * w) * puffScale
       let cr: number, cg: number, cb: number
       if (u < 0.25) {
         const k = u / 0.25

@@ -58,6 +58,8 @@ export class TouchPadCanvas {
   private fireOffX = 0
   private fireOffY = 0
   private fireMinUntil = 0
+  private lastDrawSig = ''
+  private iconsReadyCount = 0
 
   pressedJump = false
   pressedInteract = false
@@ -91,6 +93,7 @@ export class TouchPadCanvas {
     ]
     for (const f of files) {
       const img = new Image()
+      img.onload = () => { this.iconsReadyCount++; this.lastDrawSig = '' }
       img.src = './ui/' + f
       this.images.set(f, img)
     }
@@ -300,12 +303,14 @@ export class TouchPadCanvas {
     this.state = st
     if (!this.active) return
 
-    const dpr = Math.min(2.5, window.devicePixelRatio || 1)
+    const dpr = Math.min(1.5, window.devicePixelRatio || 1)
     const pw = Math.round(this.viewW * dpr)
     const ph = Math.round(this.viewH * dpr)
+    let resized = false
     if (this.canvas.width !== pw || this.canvas.height !== ph) {
       this.canvas.width = pw
       this.canvas.height = ph
+      resized = true
     }
 
     const fireBt = this.btnTouches.get('fire')
@@ -316,7 +321,23 @@ export class TouchPadCanvas {
       const k = Math.exp(-dt * 18)
       this.fireOffX *= k
       this.fireOffY *= k
+      if (Math.abs(this.fireOffX) < 0.25) this.fireOffX = 0
+      if (Math.abs(this.fireOffY) < 0.25) this.fireOffY = 0
     }
+
+    const animating =
+      this.lockOn ||
+      Boolean(st.focus) ||
+      st.interactLabel !== null ||
+      this.fireOffX !== 0 ||
+      this.fireOffY !== 0 ||
+      Boolean(st.cannon && !st.cannon.free && st.cannon.charges === 0)
+    const mv = this.moveTouch ? `${Math.round(this.moveTouch.startX)},${Math.round(this.moveTouch.startY)},${Math.round(this.moveTouch.x)},${Math.round(this.moveTouch.y)}` : ''
+    const bt = Array.from(this.btnTouches.keys()).join(',')
+    const cn = st.cannon ? `${st.cannon.charges}/${st.cannon.max}/${st.cannon.free ? 1 : 0}` : ''
+    const drawSig = `${pw}x${ph}|${this.iconsReadyCount}|${st.toolId}|${st.isFireTool ? 1 : 0}|${st.sprint ? 1 : 0}|${mv}|${bt}|${cn}`
+    if (!resized && !animating && drawSig === this.lastDrawSig) return
+    this.lastDrawSig = drawSig
 
     const ctx = this.ctx
     ctx.save()
