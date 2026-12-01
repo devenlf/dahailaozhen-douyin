@@ -1,0 +1,18 @@
+{
+  "https://developer-api.mgsapi.online|new:17993663d6485728d6a777fa3d2fce83ebcb670a571e0b74d6ac8d9e7ac802d6": {
+    "choice": "iaa",
+    "recordedAt": "2026-11-24T11:55:56.280Z"
+  },
+  "https://developer-api.mgsapi.online|new:17993663d6485728d6a777fa3d2fce83ebcb670a571e0b74d6ac8d9e7ac802d6|sensitive-word": {
+    "choice": "not-needed",
+    "recordedAt": "2026-11-24T11:55:56.360Z"
+  },
+  "https://developer-api.mgsapi.online|new:54de4a85e4e8e9f5fe4bbe5412a9a42766acd66e72747a5102cfb53af918d709": {
+    "choice": "iaa",
+    "recordedAt": "2026-11-30T05:46:41.141Z"
+  },
+  "https://developer-api.mgsapi.online|new:54de4a85e4e8e9f5fe4bbe5412a9a42766acd66e72747a5102cfb53af918d709|sensitive-word": {
+    "choice": "not-needed",
+    "recordedAt": "2026-11-30T05:46:41.168Z"
+  }
+}

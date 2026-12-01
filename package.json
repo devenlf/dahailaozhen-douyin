@@ -1,0 +1,20 @@
+{
+  "name": "dahailaozhen",
+  "version": "1.0.0",
+  "private": true,
+  "uuid": "ce6c5c78-4127-4f8c-8146-72a42eeeabaa",
+  "creator": {
+    "version": "3.8.8"
+  },
+  "scripts": {
+    "sync": "node tools/sync.mjs",
+    "test": "node tools/test.mjs && node tools/test-hay.mjs && node tools/test-ads.mjs",
+    "build": "node tools/build.mjs",
+    "check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.12",
+    "meshoptimizer": "1.0.1",
+    "typescript": "~5.9.3"
+  }
+}
