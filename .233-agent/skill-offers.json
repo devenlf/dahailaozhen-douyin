@@ -14,5 +14,13 @@
   "https://developer-api.mgsapi.online|new:54de4a85e4e8e9f5fe4bbe5412a9a42766acd66e72747a5102cfb53af918d709|sensitive-word": {
     "choice": "not-needed",
     "recordedAt": "2026-11-30T05:46:41.168Z"
+  },
+  "https://developer-api.mgsapi.online|game:hCjeHjoYT7vbG1pPcSYw": {
+    "choice": "iaa",
+    "recordedAt": "2026-12-01T01:33:01.813Z"
+  },
+  "https://developer-api.mgsapi.online|game:hCjeHjoYT7vbG1pPcSYw|sensitive-word": {
+    "choice": "not-needed",
+    "recordedAt": "2026-12-01T01:33:01.899Z"
   }
 }

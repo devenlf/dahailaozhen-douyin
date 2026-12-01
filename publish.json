@@ -2,24 +2,31 @@
   "name": "大海捞针：清草计划",
   "packageType": 1024,
   "isLandscape": true,
-  "revenueTypes": [2],
+  "revenueTypes": [
+    2
+  ],
   "properties": [
     {
       "type": 1
     }
   ],
-  "icon": "store-assets/icon-512.png",
+  "icon": "https://sakura-build-v2.233leyuan.com/developer/ai/resource/7369177b60344abb9c9f6112128a9b37att.png",
   "snapshots": [
-    "store-assets/shot-01.jpg",
-    "store-assets/shot-02.jpg",
-    "store-assets/shot-03.jpg",
-    "store-assets/shot-04.jpg",
-    "store-assets/shot-05.jpg"
+    "https://sakura-build-v2.233leyuan.com/developer/ai/resource/1096b8cfa04a4d56be9855533483f387oyq.jpg",
+    "https://sakura-build-v2.233leyuan.com/developer/ai/resource/24caccf685fa45ea8f1e4f4cbd0c6a31wxl.jpg",
+    "https://sakura-build-v2.233leyuan.com/developer/ai/resource/10ac83f5e21146538d13c1635042b0eckla.jpg",
+    "https://sakura-build-v2.233leyuan.com/developer/ai/resource/47e9ed3865f14dc7b6542f3b64e0c1derpi.jpg",
+    "https://sakura-build-v2.233leyuan.com/developer/ai/resource/dddaf704bfa543eabffe6b9baab52bd6mud.jpg"
   ],
-  "cover2": "store-assets/cover2.jpg",
+  "cover2": "https://sakura-build-v2.233leyuan.com/developer/ai/resource/53ed584955d8431eb826342e14e363ccgte.jpg",
   "brief": "从徒手拔草到烈焰横扫，在十亿根干草里找出一根金针！",
   "description": "一座塞满十亿根干草的木谷仓，一根深藏草海的金针。《大海捞针：清草计划》是一款解压爽快的第一人称 3D 清草、开箱与多线升级寻物游戏。\n\n【六大特色场景与七关无尽连闯】\n提供 3 分钟新手教程、十亿根干草经典谷仓、火柴开局的爆爽模式，并开放落日风车农场、百亿根烧草撤离的「脱离草场」、五轮防守竞速的「稻草人围攻」、限时抢修封仓的「分钟救灾挑战」、巨型 Boss「草垛成精了」以及七关连闯的无尽挑战！\n\n【六大技能分支与动物大炮】\n从徒手、火柴、打火机一路升级到喷灯、双持火焰喷射器与终极焚烧器；自由点亮冲锋推草、二段跳与喷气背包、点石成金、电流光环、金属探测器，更能发射机械鼠、破坏鸭与饿饿马大炮钻进草堆自动啃草引爆！\n\n【木箱轮盘气泡与随时存档】\n砸开草堆补给木箱喷涌金币，金光轮转后拾取气泡内的双倍金币、烈焰狂热、鸭群游行等强力道具。各模式与关卡进度独立自动保存，随时打开接着找针。",
   "updateDescription": "完整开放经典谷仓、爆爽模式、无尽七关连闯与风车农场、脱离草场、稻草人围攻、分钟救灾、草垛成精等六大场景，实装六大分支技能树、动物大炮与草堆木箱气泡道具。",
   "ageAppropriateInfo": null,
-  "bundleUrl": ""
+  "bundleUrl": "https://sakura-build-v2.233leyuan.com/developer/ai/resource/99cd9740765344bb92a75f19170fa284joy.zip",
+  "bundleEntry": "index.html",
+  "buildEntry": "index.html",
+  "bundleSize": 3148594,
+  "buildSize": 3148594,
+  "bundleMd5": "512952ad3a87c2c1e8dd9e4d33fa591c"
 }
