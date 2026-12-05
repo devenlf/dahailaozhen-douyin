@@ -1191,6 +1191,23 @@ export class Boot extends Component {
       }
     }
 
+    // 1b. Needle tag (Maker Hud.needleTag): once exposed, or 99% cleared with the needle still
+    // under the last crumbs, mark it on screen; off-screen the goal banner gives the direction.
+    const goal = run.needleGoal()
+    if (goal && goal.kind === 'needle') {
+      const n = run.needle
+      const proj = this.world.projectToScreen(n.x, n.y + 0.45, n.z, vw, vh)
+      if (proj.front && proj.x > 0 && proj.x < vw && proj.y > vh * 0.2 && proj.y < vh * 0.82) {
+        tags.push({
+          key: 'needle',
+          x: proj.x,
+          y: proj.y,
+          text: n.state === 'exposed' ? '金针在这里 · 拾取' : '针在这里 · 清开残草',
+          tone: 'gold',
+        })
+      }
+    }
+
     // 2. Tutorial marker
     if (guideCard?.marker) {
       const m = guideCard.marker

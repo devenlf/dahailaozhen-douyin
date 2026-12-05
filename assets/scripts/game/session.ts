@@ -18,6 +18,17 @@ import {
   type EconomySnapshot, type EffectiveToolDef, type PlayerInput,
 } from './systems'
 
+/** Maker views.needleGoal: where to go next once the needle matters (direction is relative to view). */
+export interface NeedleGoal {
+  kind: 'needle' | 'stand' | null
+  text: string
+  dist?: number
+  dir?: string
+  rel?: number
+}
+
+const GOAL_DIRS = ['前方', '右前方', '右侧', '右后方', '身后', '左后方', '左侧', '左前方']
+
 export interface SessionStats {
   removedTicks: number
   swings: number
@@ -279,6 +290,39 @@ export class GameSession {
 
   timerRunning(): boolean {
     return this.countdown !== null && (this.needle.state === 'buried' || this.needle.state === 'exposed')
+  }
+
+  /**
+   * Port of Maker views.needleGoal. Guides the player once the needle is exposed, once the hay is
+   * 99% cleared while the needle is still buried under the last crumbs, and back to the stand.
+   */
+  needleGoal(): NeedleGoal | null {
+    if (this.disaster) return null
+    const n = this.needle, p = this.player
+    if (this.escape) {
+      const text = this.canPickNeedle ? '拾取金针，带出草场'
+        : n.carried() ? '已找到金针，带它离开草场' : this.escape.objective()
+      return { kind: null, text }
+    }
+    const carrying = n.state === 'picked'
+    if (!carrying && n.state !== 'exposed' && !(n.state === 'buried' && this.clearedPercent() >= 99)) return null
+    const tx = carrying ? this.stand.x : n.x, tz = carrying ? this.stand.z : n.z
+    const dx = tx - p.x, dz = tz - p.z
+    const dist = Math.hypot(dx, dz)
+    const rel = ((((Math.atan2(dx, dz) * 180) / Math.PI - p.yaw + 540) % 360) + 360) % 360 - 180
+    const dir = GOAL_DIRS[Math.floor((((rel + 360) % 360) + 22.5) / 45) % 8]
+    const meters = Math.floor(dist + 0.5)
+    let text: string
+    if (carrying) {
+      text = dist < 2.5 ? '展示台就在这里，把针放上去' : `把针送回入口展示台 · ${dir} ${meters} 米`
+      if (this.countdown) text += '（已停表）'
+    } else if (this.canPickNeedle) {
+      text = '对准金针并拾取，再送回入口展示台'
+    } else {
+      text = `${n.state === 'exposed' ? '寻找已露出的金针' : '草已基本清空，继续找针'} · ${dir} ${meters} 米`
+      if (dist < 2.5) text += ' · 低头查看地面'
+    }
+    return { kind: carrying ? 'stand' : 'needle', text, dist, dir, rel }
   }
 
   applyPerks() {

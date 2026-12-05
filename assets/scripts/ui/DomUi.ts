@@ -1529,19 +1529,16 @@ export class DomUi {
     R.statusStraw!.textContent = `剩余 ${formatNumber(state.shownStraws)}`
     const pct = run.clearedPercent()
     R.progFill!.style.width = `${Math.min(100, pct).toFixed(2)}%`
-    R.progPct!.textContent = `已清 ${Math.min(99.99, pct).toFixed(2)}%`
+    // Never round leftovers up to 100.00%, but do show 100% once the hay is truly gone (Maker views).
+    R.progPct!.textContent = `已清 ${(run.grid.remaining > 0 ? Math.min(99.99, pct) : 100).toFixed(2)}%`
 
     // Goal / Tip banner
     let goal = ''
-    if (run.escape) goal = run.escape.objective()
-    else if (run.disaster) goal = run.disaster.guideText()
+    const needleGoal = run.needleGoal()
+    if (run.disaster) goal = run.disaster.guideText()
     else if (run.siege && run.countdown && run.countdown.elapsed <= run.siege.messageUntil) goal = run.siege.message
-    else if (run.needle.state === 'picked') {
-      const dist = Math.hypot(run.stand.x - run.player.x, run.stand.z - run.player.z)
-      goal = `已拿到金针 · 送回入口展示台（${dist.toFixed(1)}m）`
-    } else if (run.needle.state === 'exposed') {
-      goal = '金针已露出反光 · 靠近拾取！'
-    } else if (run.tutorial && !run.monster) {
+    else if (needleGoal) goal = needleGoal.text
+    else if (run.tutorial && !run.monster) {
       goal = run.tutorial.update(mobile) || ''
     }
     R.goalPill!.style.display = goal ? 'block' : 'none'
