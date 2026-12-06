@@ -170,6 +170,7 @@ export interface EffectiveToolDef {
   dual: boolean
   flameLevel: number
   icon: string
+  mechaSkin?: boolean
 }
 
 export class Tools {
@@ -564,6 +565,7 @@ export interface PlayerInput {
   interactPressed?: boolean
   interactHeld?: boolean
   cannonPressed?: boolean
+  plasmaPressed?: boolean
   pickRadius?: number
 }
 

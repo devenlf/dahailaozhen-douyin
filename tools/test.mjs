@@ -18,7 +18,8 @@ const bundle = await build({
   format: 'esm',
 })
 const {
-  GameSession, EndlessRun, LEVELS, SCENES, SKILL_TREE, STEP_SEC, ESCAPE_DATA,
+  GameSession, EndlessRun, LEVELS, SCENES, SKILL_TREE, STEP_SEC, SIEGE_DATA,
+  SIEGE_BODY_TEMPLATE, siegeCellCapacity, siegeCellPoint, ESCAPE_DATA,
 } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64'))
 
 // 1. Verify all 6 scenes & all major levels instantiate cleanly with non-empty hay & valid snapshot roundtrip
@@ -105,7 +106,80 @@ for (const lid of ['escape_field', 'siege_classic', 'straw_monster', 'disaster_v
   }
 }
 
-// 6. Every level is winnable through the real frame() path: burn the hay, walk up to the needle,
+// 6. Siege scarecrows: 54 straw bundles as in the Maker original (game/siegebody.lua)
+{
+  assert.equal(SIEGE_BODY_TEMPLATE.length, 54)
+  let capSum = 0
+  for (let i = 0; i < 54; i++) capSum += siegeCellCapacity(i)
+  assert.equal(capSum, SIEGE_DATA.bodyTicks)
+
+  const s = new GameSession({ levelId: 'siege_classic', seed: 7 })
+  s.countdown.elapsed = SIEGE_DATA.classic.waves[0] * 20 - 1
+  const idle = { moveX: 0, moveZ: 0 }
+  for (let i = 0; i < 3; i++) s.frame(STEP_SEC, idle)
+  const a = s.siege.runners[0]
+  assert.ok(a, 'wave 1 should spawn a scarecrow')
+  assert.equal(a.cells.length, 54)
+  assert.equal(a.cells.reduce((x, n) => x + n, 0), a.left)
+
+  // Aim at the head: a ray hits a bundle and reports its runner + bundle id.
+  const aimAt = (tx, ty, tz) => {
+    const [ox, oy, oz] = s.player.eye()
+    const dx = tx - ox, dy = ty - oy, dz = tz - oz, l = Math.hypot(dx, dy, dz)
+    s.player.yaw = Math.atan2(dx, dz) * 180 / Math.PI
+    s.player.pitch = -Math.asin(dy / l) * 180 / Math.PI
+  }
+  const head = SIEGE_BODY_TEMPLATE.findIndex(c => c.y > 3.6)
+  const place = () => {
+    s.player.x = a.x - a.dx * 2.5; s.player.z = a.z - a.dz * 2.5; s.player.y = 0
+    s.player.vx = s.player.vy = s.player.vz = 0
+    const [hx, hy, hz] = siegeCellPoint(a, head)
+    aimAt(hx, hy, hz)
+  }
+  place()
+  const [ox, oy, oz] = s.player.eye()
+  const [fx, fy, fz] = s.player.forward()
+  const hit = s.raycast(ox, oy, oz, fx, fy, fz, 6)
+  assert.equal(hit?.runnerId, a.id, 'ray should hit the scarecrow')
+  assert.ok(hit.idx < 0, 'bundle hits must not map to a hay cell')
+
+  // Damage is local: burning the head empties head bundles, legs stay untouched.
+  const legs = SIEGE_BODY_TEMPLATE.map((c, i) => (c.y < 1.2 ? i : -1)).filter(i => i >= 0)
+  for (let t = 0; t < 20 * 6; t++) { place(); s.frame(STEP_SEC, { ...idle, fireHeld: true, firePressed: t === 0 }) }
+  assert.ok(a.removed > 0, 'flamethrower should damage the scarecrow')
+  assert.ok(a.cells[head] < siegeCellCapacity(head), 'aimed bundle should lose straw')
+  for (const i of legs) assert.equal(a.cells[i], siegeCellCapacity(i), 'far bundles must stay intact')
+  assert.equal(a.cells.reduce((x, n) => x + n, 0), a.left)
+  assert.ok(s.siege.burnState(a.id, head) !== null, 'burnt bundle shows a burn state')
+
+  // Damage never exceeds the tool budget (no hidden multiplier).
+  const before = a.removed
+  const dmg = s.siege.damage(a.x, 1.6, a.z, 1.0, 1000, 'fire')
+  assert.ok(dmg.bodyRemoved <= 1000 && a.removed - before === dmg.bodyRemoved)
+
+  // Breaking 65% topples it; the scattered debris can still be burned.
+  for (let n = 0; n < 400 && a.state === 'walking'; n++) s.siege.damage(a.x, 1.6, a.z, 3.0, 4000, 'fire')
+  assert.equal(a.state, 'fallen')
+  assert.equal(s.siege.intercepted, 1)
+  const debris = a.left
+  assert.ok(debris > 0)
+  s.siege.damage(a.x, 0.3, a.z, 2.5, 2000, 'fire')
+  assert.ok(a.left < debris, 'fallen debris remains burnable')
+
+  // Snapshot round-trip keeps bundles; pre-bundle saves get bundles from `left`.
+  const snap = JSON.parse(JSON.stringify(s.snapshot()))
+  const back = GameSession.fromSnapshot(snap)
+  assert.deepEqual(back.siege.runners[0].cells, a.cells)
+  const legacy = JSON.parse(JSON.stringify(snap))
+  for (const r of legacy.siege.runners) delete r.cells
+  const old = GameSession.fromSnapshot(legacy)
+  for (const r of old.siege.runners) {
+    assert.equal(r.cells.length, 54)
+    assert.equal(r.cells.reduce((x, n) => x + n, 0), r.left)
+  }
+}
+
+// 7. Every level is winnable through the real frame() path: burn the hay, walk up to the needle,
 //    pick it, then return it (stand / escape exit / disaster repairs + seal). Guards "burned 100%,
 //    game never ends" reports.
 const idle = () => ({ moveX: 0, moveZ: 0, pickRadius: 0.24 })
@@ -193,7 +267,7 @@ const place = s => {
   }
 }
 
-// 7. Needle guidance (Maker views.needleGoal): direction/distance once it matters, and 100% only at zero.
+// 8. Needle guidance (Maker views.needleGoal): direction/distance once it matters, and 100% only at zero.
 {
   const s = new GameSession({ levelId: 'barn_main', seed: 7 })
   s.guide?.finishIntro()
@@ -234,4 +308,4 @@ const place = s => {
   assert.equal(new GameSession({ levelId: 'escape_field', seed: 7 }).needleGoal().kind, null)
 }
 
-console.log('PASS all 6 scenes, 13 levels, every level winnable end to end, needle guidance, RLE snapshots, boom/endless/escape/siege/monster/disaster, skill tree & animal cannon')
+console.log('PASS all 6 scenes, 13 levels, every level winnable end to end, needle guidance, RLE snapshots, boom/endless/escape/siege/monster/disaster, siege straw bundles, skill tree & animal cannon')

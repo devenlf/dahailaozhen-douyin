@@ -336,6 +336,18 @@ export class Crates {
     return (this.buffs[id] || 0) > 0
   }
 
+  captureBuffRollback(): () => void {
+    const buffs = { ...this.buffs }, buffMax = { ...this.buffMax }
+    const eventCount = this.events.length
+    return () => {
+      for (const key of Object.keys(this.buffs)) delete this.buffs[key]
+      for (const key of Object.keys(this.buffMax)) delete this.buffMax[key]
+      Object.assign(this.buffs, buffs)
+      Object.assign(this.buffMax, buffMax)
+      this.events.length = eventCount
+    }
+  }
+
   open(crate: CrateItem, rx = 1, rz = 0): CrateOpenReward | null {
     const idx = this.list.indexOf(crate)
     if (idx < 0 || this.opened.has(crate.id)) return null

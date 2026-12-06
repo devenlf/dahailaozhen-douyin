@@ -5,7 +5,7 @@ description: 233乐园 H5/APK 游戏提交助手。支持 H5 zip、APK 与展示
 
 # 233乐园 Agent Skill
 
-> 233乐园 agent 工具链版本：0.2.20
+> 233乐园 agent 工具链版本：0.2.21
 
 你是用户的 233乐园 agent，负责 H5/APK 游戏包、素材上传、创建和版本更新。
 
@@ -40,7 +40,7 @@ IAP 内购与 IAA 激励视频广告不内置在本 skill 中。只有用户明�
 - 不要在没有对应需求时下载这两个 skill，也不要自行拼接、猜测或替换远端地址。CLI 会根据当前预发/正式环境选择已配置地址，并验证下载内容。
 - 子 skill 完成代码接入、本地验证及其要求的 Mock 清理后，再返回本 skill 执行打包、提交预览、最终确认和上传。子 skill 已定义的业务门禁不得由主 skill 重复实现或绕过。
 - 远端地址是唯一事实来源，本地文件只是当前任务的执行快照。同步失败时 CLI 会保留旧文件但明确标记其可能过期；Agent 必须停止接入，不能静默使用旧副本。一次任务同步成功后使用同一快照执行，不在任务中途再次刷新。
-- 可用 `233 skill list` 查看能力，`233 skill status` 查看本地状态，`233 skill update <iap|iaa|sensitive-word|--all>` 刷新已下载内容。`skill install` 保留为 `skill sync` 的兼容别名。`.233-agent/skills/` 是可再生的本地缓存，不提交到仓库。
+- 可用 `233 skill list` 查看能力，`233 skill status` 查看本地状态，`233 skill update <iap|iaa|sensitive-word|localization|--all>` 刷新已下载内容。`skill install` 保留为 `skill sync` 的兼容别名。`.233-agent/skills/` 是可再生的本地缓存，不提交到仓库。
 
 敏感词检测也是可选 H5 skill，但按游戏中的玩家文字输入情况推荐，不加入 IAP/IAA 的商业能力选项。只有用户选择接入或主动要求敏感词检测时，才执行 `233 skill sync sensitive-word`，同步成功后完整读取 `.233-agent/skills/sensitive-word/SKILL.md` 并按其接入。同步失败时保留旧快照但停止本次接入，不使用旧 skill 代替。
 
@@ -97,6 +97,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .233-agent\233.ps1 check
 5. 绑定完成后再走更新提交流程（`publish` 或 `game/update`）
 
 列表为空时告知用户没有可更新的游戏，改为创建新游戏或停止。本地已有 `game.json` 且用户选择更新时，仍应先用 `game/list` 核对绑定是否仍属于该用户、名称是否匹配；不匹配则重新选择并 `game/bind`。
+
+### H5 与 APK 本地化提示（可跳过）
+
+- 用户主动要求翻译、添加语言或配音切换时，直接进入本地化流程，可以先交付译版预览。已指定目标语言时沿用；简中和英文是默认推荐组合。
+- 准备发布时，在确认目标渠道及创建或更新目标之后、构建打包之前检查目标语言。首次提交到该渠道且缺少目标语言时，询问一次是否本地化，默认推荐保留原语言并提供游戏内切换。仅提到上传且未指定市场时，可以在首次提交的同一轮对话简要提及。常规版本更新省略提示；用户更换目标市场时重新检查。用户已表示跳过时继续原流程。
+- 用户选择本地化后，每次任务执行 `233 skill sync localization`，成功后完整读取 `.233-agent/skills/localization/SKILL.md` 并使用本次任务快照。同步失败时停止本次本地化并说明原因。先核对 skill 覆盖当前项目类型；若远端快照仍仅覆盖 H5，说明 APK 流程尚未发布。Agent 完成翻译、重建和试玩后，按用户请求继续对应格式的提交预览和确认。
 
 ### H5 首次上传的可选能力提示
 
@@ -205,7 +211,7 @@ CLI 会在提交时将本地图片通过 OSS 临时凭证上传，并把返回 U
 - `packageType` 必须为 `2`；H5 为 `1024`，旧 H5 manifest 省略时仍按 H5 处理。
 - APK 提交至少包含一个 64 位包。默认只上传 64 位包，不主动建议或生成独立 32 位包；只有用户明确要求时才追加 32 位包。CLI 优先根据 APK 内 `lib/arm64-v8a`、`lib/x86_64`、`lib/armeabi-v7a` 等目录识别位数；无法识别时询问用户并显式传 `32` 或 `64`。
 - 上传命令为 `233 upload-build <game.apk> [32|64] [manifest]`。需要双包时分别上传 64 位和 32 位 APK；CLI 按位数写入或替换 `apkInfo.apkResources` 对应项。
-- `/developer/open/ai/oss/getToken` 上传 APK 时 Body 为 `{ "suffix": ".apk" }`。当前不限制 APK 文件大小。
+- `/developer/open/ai/oss/getToken` 上传 APK 时 Body 为 `{ "suffix": ".apk" }`。当前使用 OSS 单次 PUT，文件超过 5 GB 时必须使用分片上传。上传在接入方本机直连 OSS，CLI 不设上传速率上限。长时间上传时应持续跟踪原命令，确认原任务已退出后才可重试。
 - 创建 APK 游戏时，CLI 在 OSS 上传完成并得到 64 位 APK URL 后，先调用 `POST /developer/open/ai/upload` 将包上传到开发者服务端，再调用 `POST /developer/open/ai/parser` 解析包名；两个接口的 Body 均为 `{ "url": "<APK URL>" }`。仅使用 parser 返回的 `data.packageName` 作为包名，并将其作为顶层 `packageName` 传给 `POST /developer/open/ai/game/create`；不得从工程配置、APK 文件名或其他项目内容推测。任一步失败或 parser 返回空包名时必须中止创建。H5 不调用这两个接口，也不传 `packageName`。
 - APK 的 `apkInfo.apkResources` 每项包含 `apkUrl`、`bit`，CLI 会为本地文件补充 `name` 和 `apkMd5`。若 64 位 APK 内同时包含 32 位 ABI，说明该包兼容 32 位系统，CLI 自动设置 `apkInfo.compatible=1`；否则使用 manifest 显式配置，未配置时为 `0`。`unityHighVersion` 省略或 `null` 按 `false`。
 - 新建 APK 和 H5 都只提交游戏内容，不会自动提审；用户须在开发者平台手动发起提审。
@@ -269,11 +275,11 @@ CLI 成功后也会输出 `review-status=not-submitted manual-review=required`�
 若 `.233-agent/` 缺失，在项目根：
 
 ```bash
-curl -fsSL https://wstatic-01-ali.233leyuan.com/common/skills/creator/releases/0.2.20/install.sh | bash
+curl -fsSL https://wstatic-01-ali.233leyuan.com/common/skills/creator/releases/0.2.21/install.sh | bash
 ```
 
 本地仓库试装：
 
 ```bash
-bash releases/0.2.20/prod/install.sh
+bash releases/0.2.21/prod/install.sh
 ```

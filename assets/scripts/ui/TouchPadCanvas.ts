@@ -3,6 +3,7 @@ import { TOOLS } from '../game/config'
 export interface TouchPadState {
   toolId: string
   isFireTool: boolean
+  isBlueFlame?: boolean
   interactLabel: string | null
   sprint: boolean
   focus?: 'move' | 'fire' | 'shop' | 'use' | 'cannon'
@@ -12,6 +13,11 @@ export interface TouchPadState {
     frac: number
     wait: number
     free: boolean
+  } | null
+  plasma?: {
+    ready: boolean
+    wait: number
+    frac: number
   } | null
 }
 
@@ -64,6 +70,7 @@ export class TouchPadCanvas {
   pressedJump = false
   pressedInteract = false
   pressedCannon = false
+  pressedPlasma = false
   pressedFire = false
   lookDeltaX = 0
   lookDeltaY = 0
@@ -76,6 +83,7 @@ export class TouchPadCanvas {
     grab: DiscGeom
     lock: DiscGeom
     cannon: DiscGeom
+    plasma: DiscGeom
   }
 
   constructor() {
@@ -89,7 +97,7 @@ export class TouchPadCanvas {
   private preloadIcons() {
     const files = [
       ...TOOLS.map(t => t.icon),
-      'icon_mech_mouse.png', 'ui_jump.png', 'ui_grab.png', 'ui_loop.png',
+      'icon_incinerator_blue.png', 'icon_mech_mouse.png', 'ui_jump.png', 'ui_grab.png', 'ui_loop.png',
     ]
     for (const f of files) {
       const img = new Image()
@@ -119,9 +127,10 @@ export class TouchPadCanvas {
     const fireY = bottomEdge - fireRing - 14 * s
 
     const jumpR = 74 * s
-    const grabR = 70 * s
-    const lockR = 58 * s
-    const cannonR = 68 * s
+    const grabR = 68 * s
+    const lockR = 54 * s
+    const cannonR = 66 * s
+    const plasmaR = 64 * s
     const stickBase = 136 * s
 
     this.layout = {
@@ -134,11 +143,16 @@ export class TouchPadCanvas {
         move: 96 * s,
       },
       fire: { x: fireX, y: fireY, r: fireR, ring: fireRing, hitR: fireRing * 1.08 },
-      jump: { x: fireX - 224 * s, y: bottomEdge - jumpR - 14 * s, r: jumpR, hitR: jumpR * 1.2 },
-      grab: { x: fireX - 216 * s, y: fireY - 118 * s, r: grabR, hitR: grabR * 1.2 },
-      lock: { x: fireX + 8 * s, y: fireY - 212 * s, r: lockR, hitR: lockR * 1.22 },
-      cannon: { x: fireX - 160 * s, y: fireY - 270 * s, r: cannonR, hitR: cannonR * 1.2 },
+      jump: { x: fireX - 224 * s, y: bottomEdge - jumpR - 14 * s, r: jumpR, hitR: jumpR * 1.18 },
+      grab: { x: fireX - 216 * s, y: fireY - 108 * s, r: grabR, hitR: grabR * 1.18 },
+      lock: { x: fireX + 28 * s, y: fireY - 206 * s, r: lockR, hitR: lockR * 1.18 },
+      cannon: { x: fireX - 242 * s, y: fireY - 252 * s, r: cannonR, hitR: cannonR * 1.18 },
+      plasma: { x: fireX - 102 * s, y: fireY - 218 * s, r: plasmaR, hitR: plasmaR * 1.18 },
     }
+  }
+
+  getButtonLayout() {
+    return this.layout
   }
 
   resetTouches() {
@@ -151,6 +165,7 @@ export class TouchPadCanvas {
     this.pressedJump = false
     this.pressedInteract = false
     this.pressedCannon = false
+    this.pressedPlasma = false
     this.pressedFire = false
     this.lookDeltaX = 0
     this.lookDeltaY = 0
@@ -166,35 +181,77 @@ export class TouchPadCanvas {
     this.canvas.style.pointerEvents = on ? 'auto' : 'none'
   }
 
+  private pickButton(x: number, y: number): string | null {
+    const L = this.layout
+    const candidates: [string, number, number, number, number][] = [
+      ['fire', L.fire.x, L.fire.y, L.fire.ring, L.fire.hitR],
+      ['jump', L.jump.x, L.jump.y, L.jump.r, L.jump.hitR],
+      ['grab', L.grab.x, L.grab.y, L.grab.r, L.grab.hitR],
+      ['lock', L.lock.x, L.lock.y, L.lock.r, L.lock.hitR],
+    ]
+    if (this.state.plasma) {
+      candidates.push(['plasma', L.plasma.x, L.plasma.y, L.plasma.r, L.plasma.hitR])
+    }
+    if (this.state.cannon !== null) {
+      candidates.push(['cannon', L.cannon.x, L.cannon.y, L.cannon.r, L.cannon.hitR])
+    }
+
+    // Pass 1: Taps inside a button's visible boundary always prioritize that button
+    let bestVisKey: string | null = null
+    let bestVisNorm = Infinity
+    for (let i = 0; i < candidates.length; i++) {
+      const [key, cx, cy, visR] = candidates[i]
+      if (this.btnTouches.has(key)) continue
+      const dist = Math.hypot(x - cx, y - cy)
+      if (dist <= visR) {
+        const norm = dist / Math.max(1, visR)
+        if (norm < bestVisNorm) {
+          bestVisNorm = norm
+          bestVisKey = key
+        }
+      }
+    }
+    if (bestVisKey) return bestVisKey
+
+    // Pass 2: Expanded touch halo (visR < dist <= hitR) resolves by nearest visible boundary
+    let bestHaloKey: string | null = null
+    let bestEdgeDist = Infinity
+    for (let i = 0; i < candidates.length; i++) {
+      const [key, cx, cy, visR, hitR] = candidates[i]
+      if (this.btnTouches.has(key)) continue
+      const dist = Math.hypot(x - cx, y - cy)
+      if (dist <= hitR) {
+        const edgeDist = dist - visR
+        if (edgeDist < bestEdgeDist) {
+          bestEdgeDist = edgeDist
+          bestHaloKey = key
+        }
+      }
+    }
+    return bestHaloKey
+  }
+
   // Returns true if pointer/touch at (x, y) is handled by TouchPad
   pointerDown(id: number, x: number, y: number): boolean {
     if (!this.active) return false
-    const L = this.layout
-    const buttons: [string, DiscGeom, boolean][] = [
-      ['fire', L.fire, true],
-      ['jump', L.jump, true],
-      ['grab', L.grab, true],
-      ['lock', L.lock, true],
-      ['cannon', L.cannon, this.state.cannon !== null],
-    ]
-    for (const [key, g, enabled] of buttons) {
-      if (!enabled || this.btnTouches.has(key)) continue
-      if ((x - g.x) ** 2 + (y - g.y) ** 2 <= g.hitR * g.hitR) {
-        this.btnTouches.set(key, { id, x, y, ox: 0, oy: 0, dist: 0 })
-        this.lookTouches.set(id, { x, y })
-        if (this.primaryLookId === null) this.primaryLookId = id
-        if (key === 'fire') {
-          this.pressedFire = true
-          this.fireMinUntil = this.time + 0.15
-        } else if (key === 'jump') {
-          this.pressedJump = true
-        } else if (key === 'grab') {
-          this.pressedInteract = true
-        } else if (key === 'cannon') {
-          this.pressedCannon = true
-        }
-        return true
+    const key = this.pickButton(x, y)
+    if (key) {
+      this.btnTouches.set(key, { id, x, y, ox: 0, oy: 0, dist: 0 })
+      this.lookTouches.set(id, { x, y })
+      if (this.primaryLookId === null) this.primaryLookId = id
+      if (key === 'fire') {
+        this.pressedFire = true
+        this.fireMinUntil = this.time + 0.15
+      } else if (key === 'jump') {
+        this.pressedJump = true
+      } else if (key === 'grab') {
+        this.pressedInteract = true
+      } else if (key === 'plasma') {
+        this.pressedPlasma = true
+      } else if (key === 'cannon') {
+        this.pressedCannon = true
       }
+      return true
     }
 
     // Left-lower region -> Joystick
@@ -285,6 +342,7 @@ export class TouchPadCanvas {
       jump: this.pressedJump,
       interact: this.pressedInteract,
       cannon: this.pressedCannon,
+      plasma: this.pressedPlasma,
       fire: this.pressedFire,
       lookX: this.lookDeltaX,
       lookY: this.lookDeltaY,
@@ -292,6 +350,7 @@ export class TouchPadCanvas {
     this.pressedJump = false
     this.pressedInteract = false
     this.pressedCannon = false
+    this.pressedPlasma = false
     this.pressedFire = false
     this.lookDeltaX = 0
     this.lookDeltaY = 0
@@ -325,18 +384,23 @@ export class TouchPadCanvas {
       if (Math.abs(this.fireOffY) < 0.25) this.fireOffY = 0
     }
 
-    const animating =
+    const pulseActive =
       this.lockOn ||
       Boolean(st.focus) ||
-      st.interactLabel !== null ||
-      this.fireOffX !== 0 ||
-      this.fireOffY !== 0 ||
-      Boolean(st.cannon && !st.cannon.free && st.cannon.charges === 0)
+      st.interactLabel !== null
+    const smoothSpring = this.fireOffX !== 0 || this.fireOffY !== 0
+    const cdActive =
+      Boolean(st.cannon && !st.cannon.free && st.cannon.charges === 0) ||
+      Boolean(st.plasma && !st.plasma.ready)
+    // Quantize pulse/cooldown rings at 15Hz so mobile GPU doesn't clear & redraw full-screen 2D canvas at 60Hz when idle
+    const animTick = smoothSpring ? -1 : (pulseActive || cdActive ? Math.floor(this.time * 15) : 0)
     const mv = this.moveTouch ? `${Math.round(this.moveTouch.startX)},${Math.round(this.moveTouch.startY)},${Math.round(this.moveTouch.x)},${Math.round(this.moveTouch.y)}` : ''
-    const bt = Array.from(this.btnTouches.keys()).join(',')
+    let bt = ''
+    for (const k of this.btnTouches.keys()) bt += k + ','
     const cn = st.cannon ? `${st.cannon.charges}/${st.cannon.max}/${st.cannon.free ? 1 : 0}` : ''
-    const drawSig = `${pw}x${ph}|${this.iconsReadyCount}|${st.toolId}|${st.isFireTool ? 1 : 0}|${st.sprint ? 1 : 0}|${mv}|${bt}|${cn}`
-    if (!resized && !animating && drawSig === this.lastDrawSig) return
+    const pl = st.plasma ? `${st.plasma.ready ? 1 : 0}:${st.plasma.wait}` : ''
+    const drawSig = `${pw}x${ph}|${this.iconsReadyCount}|${st.toolId}|${st.isFireTool ? 1 : 0}|${st.isBlueFlame ? 1 : 0}|${st.sprint ? 1 : 0}|${st.interactLabel || ''}|${st.focus || ''}|${this.lockOn ? 1 : 0}|${animTick}|${mv}|${bt}|${cn}|${pl}`
+    if (!resized && animTick >= 0 && drawSig === this.lastDrawSig) return
     this.lastDrawSig = drawSig
 
     const ctx = this.ctx
@@ -349,6 +413,7 @@ export class TouchPadCanvas {
     this.drawSmall(ctx, 'jump', this.layout.jump, 'ui_jump.png', '跳跃', false, 1)
     this.drawSmall(ctx, 'grab', this.layout.grab, 'ui_grab.png', st.interactLabel || '拾取', st.interactLabel !== null, st.interactLabel ? 1 : 0.65, 'use')
     this.drawSmall(ctx, 'lock', this.layout.lock, 'ui_loop.png', '连续', this.lockOn, 1)
+    if (st.plasma) this.drawPlasma(ctx, st.plasma)
     if (st.cannon) this.drawCannon(ctx, st.cannon)
 
     ctx.restore()
@@ -432,7 +497,14 @@ export class TouchPadCanvas {
 
     if (pressed) {
       const glow = ctx.createRadialGradient(f.x, f.y, R * 0.85, f.x, f.y, R + 18 * s)
-      glow.addColorStop(0, this.state.isFireTool ? 'rgba(255,140,50,0.52)' : 'rgba(255,220,140,0.38)')
+      glow.addColorStop(
+        0,
+        this.state.isBlueFlame
+          ? 'rgba(56,214,255,0.62)'
+          : this.state.isFireTool
+          ? 'rgba(255,140,50,0.52)'
+          : 'rgba(255,220,140,0.38)',
+      )
       glow.addColorStop(1, 'rgba(0,0,0,0)')
       ctx.beginPath()
       ctx.arc(f.x, f.y, R + 18 * s, 0, Math.PI * 2)
@@ -448,20 +520,28 @@ export class TouchPadCanvas {
     ctx.arc(f.x, f.y, R, 0, Math.PI * 2)
     ctx.fillStyle = ringGrad
     ctx.fill()
-    ctx.strokeStyle = held ? 'rgba(255,222,150,0.96)' : 'rgba(226,192,124,0.78)'
+    ctx.strokeStyle = this.state.isBlueFlame
+      ? (held ? 'rgba(148,242,255,0.98)' : 'rgba(68,204,255,0.86)')
+      : (held ? 'rgba(255,222,150,0.96)' : 'rgba(226,192,124,0.78)')
     ctx.lineWidth = (held ? 4.5 : 3.5) * s
     ctx.stroke()
 
-    const topCol = this.state.isFireTool
+    const topCol = this.state.isBlueFlame
+      ? (pressed ? 'rgba(38,136,228,0.96)' : 'rgba(28,88,168,0.92)')
+      : this.state.isFireTool
       ? (pressed ? 'rgba(214,108,44,0.95)' : 'rgba(168,78,36,0.90)')
       : (pressed ? 'rgba(150,108,60,0.95)' : 'rgba(112,78,44,0.90)')
-    const botCol = this.state.isFireTool
+    const botCol = this.state.isBlueFlame
+      ? (pressed ? 'rgba(16,56,118,0.96)' : 'rgba(14,38,84,0.92)')
+      : this.state.isFireTool
       ? (pressed ? 'rgba(120,48,20,0.95)' : 'rgba(86,34,16,0.90)')
       : (pressed ? 'rgba(82,54,28,0.95)' : 'rgba(54,35,19,0.90)')
     const kx = f.x + this.fireOffX, ky = f.y + this.fireOffY
-    this.drawDisc(ctx, kx, ky, r, topCol, botCol, pressed ? '#ffde96' : '#ecc882', 4.5 * s)
+    this.drawDisc(ctx, kx, ky, r, topCol, botCol, this.state.isBlueFlame ? '#86ebff' : pressed ? '#ffde96' : '#ecc882', 4.5 * s)
 
-    const toolIcon = TOOLS.find(t => t.id === this.state.toolId)?.icon || 'icon_hand.png'
+    const toolIcon = this.state.isBlueFlame
+      ? 'icon_incinerator_blue.png'
+      : TOOLS.find(t => t.id === this.state.toolId)?.icon || 'icon_hand.png'
     this.drawIcon(ctx, toolIcon, kx, ky - r * 0.16, r * 1.06, 1)
     this.drawLabel(ctx, '清理', kx, ky + r * 0.56, Math.max(11, r * 0.30))
 
@@ -515,6 +595,61 @@ export class TouchPadCanvas {
     this.drawIcon(ctx, iconFile, g.x, g.y - r * 0.17, r * 0.72, 1)
     this.drawLabel(ctx, label, g.x, g.y + r * 0.55, Math.max(10, r * 0.36))
     ctx.restore()
+  }
+
+  private drawPlasma(ctx: CanvasRenderingContext2D, pl: NonNullable<TouchPadState['plasma']>) {
+    const g = this.layout.plasma
+    const s = this.layout.scale
+    const pressed = this.btnTouches.has('plasma')
+    const r = g.r * (pressed ? 0.92 : 1)
+    const ready = pl.ready
+
+    if (ready) {
+      const pulse = 0.5 + 0.5 * Math.sin(this.time * 5.5)
+      const hGrad = ctx.createRadialGradient(g.x, g.y, r * 0.85, g.x, g.y, r + (14 + 6 * pulse) * s)
+      hGrad.addColorStop(0, `rgba(64,224,255,${(0.42 + 0.25 * pulse).toFixed(2)})`)
+      hGrad.addColorStop(1, 'rgba(0,0,0,0)')
+      ctx.beginPath()
+      ctx.arc(g.x, g.y, r + (14 + 6 * pulse) * s, 0, Math.PI * 2)
+      ctx.fillStyle = hGrad
+      ctx.fill()
+    }
+
+    this.drawDisc(
+      ctx, g.x, g.y, r,
+      ready ? 'rgba(24,112,208,0.94)' : 'rgba(18,36,58,0.88)',
+      ready ? 'rgba(12,48,104,0.94)' : 'rgba(10,20,34,0.90)',
+      ready ? '#8cf0ff' : 'rgba(92,158,196,0.68)',
+      3.5 * s,
+    )
+
+    // Glowing plasma orb icon
+    const cy = g.y - r * 0.12
+    const orbR = r * 0.34
+    const orbGrad = ctx.createRadialGradient(g.x, cy, 1, g.x, cy, orbR * 1.3)
+    orbGrad.addColorStop(0, ready ? '#ffffff' : 'rgba(180,230,255,0.55)')
+    orbGrad.addColorStop(0.55, ready ? '#64e4ff' : 'rgba(72,168,214,0.45)')
+    orbGrad.addColorStop(1, 'rgba(20,120,255,0)')
+    ctx.beginPath()
+    ctx.arc(g.x, cy, orbR * 1.3, 0, Math.PI * 2)
+    ctx.fillStyle = orbGrad
+    ctx.fill()
+    ctx.beginPath()
+    ctx.ellipse(g.x, cy, orbR * 1.25, orbR * 0.52, this.time * (ready ? 2.6 : 0.6), 0, Math.PI * 2)
+    ctx.strokeStyle = ready ? 'rgba(180,248,255,0.9)' : 'rgba(120,190,225,0.4)'
+    ctx.lineWidth = 1.8 * s
+    ctx.stroke()
+
+    if (!ready) {
+      ctx.beginPath()
+      ctx.moveTo(g.x, g.y)
+      ctx.arc(g.x, g.y, r - 4 * s, -Math.PI / 2, -Math.PI / 2 + (1 - Math.max(0, Math.min(1, pl.frac))) * Math.PI * 2)
+      ctx.closePath()
+      ctx.fillStyle = 'rgba(0,8,20,0.56)'
+      ctx.fill()
+      this.drawLabel(ctx, `${pl.wait}s`, g.x, g.y - r * 0.06, r * 0.42, '#a8efff')
+    }
+    this.drawLabel(ctx, '等离子', g.x, g.y + r * 0.56, Math.max(10, r * 0.34), ready ? '#dffaff' : '#9cc8dc')
   }
 
   private drawCannon(ctx: CanvasRenderingContext2D, cn: NonNullable<TouchPadState['cannon']>) {

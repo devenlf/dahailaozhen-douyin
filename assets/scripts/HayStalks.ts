@@ -96,7 +96,7 @@ export class HayStalks {
     markHay(this.marks, point, radius, time, this.invalidateColor, mobile ? 12 : 18, mobile ? 0.34 : 0.22)
   }
 
-  update(eye: Point, keepClear?: Point, time = 0, burning = false, mobile = false) {
+  update(eye: Point, keepClear?: Point, time = 0, burning = false, mobile = false, lowQuality = false) {
     if (keepClear !== this.keepClear) {
       for (const patch of this.patches.values()) {
         if ((keepClear && surfaceDistance(patch.surface, keepClear) < 0.5 ** 2)
@@ -105,8 +105,8 @@ export class HayStalks {
       this.keepClear = keepClear
     }
     ageMarks(this.marks, time, this.invalidateColor)
-    const enterR2 = (mobile ? 4.4 : 6.0) ** 2
-    const exitR2 = (mobile ? 5.2 : 6.8) ** 2
+    const enterR2 = (lowQuality ? (mobile ? 3.4 : 4.6) : mobile ? 4.4 : 6.0) ** 2
+    const exitR2 = (lowQuality ? (mobile ? 4.2 : 5.4) : mobile ? 5.2 : 6.8) ** 2
     let nearest: Patch | undefined, best = Infinity
     let tintTarget: { id: number; patch: Patch } | undefined, bestTint = Infinity
     for (const [id, patch] of this.patches) {
@@ -131,10 +131,17 @@ export class HayStalks {
       patch.tintDirty = false
     }
     if (!nearest) return
-    if (mobile && time < this.nextDetailAt) return
+    if (time < this.nextDetailAt) return
     nearest.dirty = false
-    this.nextDetailAt = time + (mobile ? (burning ? 0.12 : 0.045) : 0)
-    const geometry = strandGeometry(nearest.surface, keepClear, mobile ? 900 : 2400, mobile ? 62 : 96)
+    const detailCd = lowQuality
+      ? (burning ? 0.16 : 0.075)
+      : mobile
+      ? (burning ? 0.12 : 0.048)
+      : (burning ? 0.055 : 0.022)
+    this.nextDetailAt = time + detailCd
+    const maxStems = lowQuality ? (mobile ? 480 : 960) : mobile ? 900 : 2100
+    const densityStems = lowQuality ? (mobile ? 46 : 64) : mobile ? 62 : 92
+    const geometry = strandGeometry(nearest.surface, keepClear, maxStems, densityStems)
     if (!geometry) {
       this.release(nearest)
       return

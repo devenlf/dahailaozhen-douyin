@@ -47,27 +47,50 @@ export function ageMarks(marks: Scorch[], time: number, invalidate: (mark: Scorc
   }
 }
 
+const locX = new Float32Array(32)
+const locY = new Float32Array(32)
+const locZ = new Float32Array(32)
+const locInvR2 = new Float32Array(32)
+const locR = new Float32Array(32)
+const locG = new Float32Array(32)
+const locB = new Float32Array(32)
+
 // Apply the same spatial field to both the textured base and every individual stem
 // vertex. A long straw crossing the rim can have a brown root and a pale tip.
 export function scorchedColors(geometry: primitives.IDynamicGeometry, marks: Scorch[], reuse?: Float32Array) {
-  const local = marks.filter(mark => surfaceDistance(geometry, mark.point) < mark.radius * mark.radius)
   const base = geometry.colors
-  if (!local.length) return base
+  let localCount = 0
+  for (let m = 0; m < marks.length && localCount < 32; m++) {
+    const mark = marks[m]
+    const r2 = mark.radius * mark.radius
+    if (surfaceDistance(geometry, mark.point) >= r2) continue
+    locX[localCount] = mark.point[0]
+    locY[localCount] = mark.point[1]
+    locZ[localCount] = mark.point[2]
+    locInvR2[localCount] = 1 / r2
+    locR[localCount] = mark.charred ? 0.57 : 0.32
+    locG[localCount] = mark.charred ? 0.62 : 0.47
+    locB[localCount] = mark.charred ? 0.66 : 0.55
+    localCount++
+  }
+  if (!localCount) return base
   const result = reuse?.length === base.length ? reuse : new Float32Array(base.length)
   result.set(base)
   const p = geometry.positions
   for (let i = 0, j = 0; i < p.length; i += 3, j += 4) {
     let red = 1, green = 1, blue = 1
-    for (const mark of local) {
-      const dx = p[i] - mark.point[0], dy = p[i + 1] - mark.point[1], dz = p[i + 2] + mark.point[2]
-      const t = 1 - (dx * dx + dy * dy + dz * dz) / (mark.radius * mark.radius)
+    const px = p[i], py = p[i + 1], pz = p[i + 2]
+    for (let m = 0; m < localCount; m++) {
+      const dx = px - locX[m], dy = py - locY[m], dz = pz + locZ[m]
+      const t = 1 - (dx * dx + dy * dy + dz * dz) * locInvR2[m]
       if (t <= 0) continue
       const strength = t * t * (3 - 2 * t)
-      // Warm ochre during the flame, dark umber as it cools. These are scalar
-      // reductions of the original grain colours, so the fibres keep their local contrast.
-      red = Math.min(red, 1 - strength * (mark.charred ? 0.57 : 0.32))
-      green = Math.min(green, 1 - strength * (mark.charred ? 0.62 : 0.47))
-      blue = Math.min(blue, 1 - strength * (mark.charred ? 0.66 : 0.55))
+      const nr = 1 - strength * locR[m]
+      const ng = 1 - strength * locG[m]
+      const nb = 1 - strength * locB[m]
+      if (nr < red) red = nr
+      if (ng < green) green = ng
+      if (nb < blue) blue = nb
     }
     result[j] *= red
     result[j + 1] *= green

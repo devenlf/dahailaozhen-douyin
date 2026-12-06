@@ -5,6 +5,7 @@ export type AdPlacement =
   | 'escape-supply'
   | 'endless-revive'
   | 'disaster-aid'
+  | 'mecha-trial'
 
 export type RewardedAdResult = 'completed' | 'dismissed' | 'unavailable' | 'failed'
 
@@ -14,6 +15,7 @@ export const boomFirepower: AdPlacement = 'boom-firepower'
 export const escapeSupply: AdPlacement = 'escape-supply'
 export const endlessRevive: AdPlacement = 'endless-revive'
 export const disasterAid: AdPlacement = 'disaster-aid'
+export const mechaTrial: AdPlacement = 'mecha-trial'
 
 export const ACTIVE_PLACEMENTS: readonly AdPlacement[] = [
   coinSupport,
@@ -22,6 +24,7 @@ export const ACTIVE_PLACEMENTS: readonly AdPlacement[] = [
   escapeSupply,
   endlessRevive,
   disasterAid,
+  mechaTrial,
 ]
 
 const REWARD_VIDEO = 1
@@ -188,6 +191,9 @@ function validateAdRewardQuantity(rewardCode: AdPlacement, quantity: number) {
   }
   if (rewardCode === endlessRevive && quantity !== 60 && quantity !== 45) {
     throw Error('Invalid endless revive duration')
+  }
+  if (rewardCode === mechaTrial && quantity !== 60) {
+    throw Error('Invalid mecha trial duration')
   }
 }
 

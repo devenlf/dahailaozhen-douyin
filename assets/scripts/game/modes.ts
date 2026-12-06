@@ -599,8 +599,10 @@ export class EndlessRun {
       index: this.index, attempt: this.attempt, status: this.status,
       times: { ...this.times }, cleared: this.cleared,
       reviveUsed: this.reviveUsed, practice: this.practice,
-      strawsDone: this.strawsDone, checkpoint: this.checkpoint,
-      bonus: this.bonus, adCoins: { ...this.adCoins },
+      strawsDone: this.strawsDone,
+      checkpoint: this.checkpoint ? { ...this.checkpoint, levels: { ...this.checkpoint.levels } } : null,
+      bonus: this.bonus ? { ...this.bonus } : null,
+      adCoins: { ...this.adCoins },
     }
   }
 
@@ -806,6 +808,7 @@ export class EscapeController {
           this.s.grid.remaining = Math.max(0, this.s.grid.remaining - removed)
           this.s.grid.markDirtyBox(g.i0, ymin, zmin, g.i1, ymax, zmax)
           this.s.stats.removedTicks += removed
+          this.s.stats.fireTicks = (this.s.stats.fireTicks || 0) + removed
         }
         this.active[id] = progress + 1
       }
@@ -976,6 +979,114 @@ export interface SiegeRunner {
   slow: number
   age: number
   scorchAt: number
+  // Remaining straw per bundle (SIEGE_BODY_TEMPLATE order); always sums to `left`.
+  cells: number[]
+}
+
+// ---------------- Siege straw body (1:1 with Maker game/siegebody.lua) ----------------
+// The body is made of small, independently destructible straw bundles. Logic and
+// rendering share the same positions/sizes, so a hit removes exactly what the player sees.
+//   front:      [head]
+//        [arm][chest][arm]
+//             [leg][leg]
+export const SIEGE_BODY_TEMPLATE: { x: number; y: number; z: number }[] = []
+for (let y = 0; y <= 8; y++) for (let x = -4; x <= 4; x++) for (let z = -1; z <= 1; z++) {
+  const body = (y >= 3 && y <= 6 && Math.abs(x) <= 1)
+    || (y >= 7 && Math.abs(x) <= 1 && z === 0)
+    || (y === 5 && Math.abs(x) <= 4 && z === 0)
+    || (y <= 2 && Math.abs(x) === 1 && z === 0)
+  if (body) SIEGE_BODY_TEMPLATE.push({ x: x * 0.45, y: (y + 0.5) * 0.45, z: z * 0.45 })
+}
+
+/** Ray id for a straw bundle hit; negative so the hay grid never treats it as a cell. */
+export function siegeCellRayId(runnerId: number, cell: number): number {
+  return -(runnerId * 1000 + cell + 1)
+}
+
+export function siegeCellCapacity(cell: number, total = SIEGE_DATA.bodyTicks): number {
+  const n = SIEGE_BODY_TEMPLATE.length
+  return Math.floor(((cell + 1) * total) / n) - Math.floor((cell * total) / n)
+}
+
+/** Spread `left` over the bundles proportionally (new runners and pre-bundle saves). */
+export function siegeCellsFromLeft(left: number, total = SIEGE_DATA.bodyTicks): number[] {
+  const n = SIEGE_BODY_TEMPLATE.length
+  const amount = Math.max(0, Math.min(total, Math.floor(left)))
+  const cells: number[] = []
+  let sum = 0
+  for (let i = 0; i < n; i++) {
+    const v = Math.floor((siegeCellCapacity(i, total) * amount) / total)
+    cells.push(v)
+    sum += v
+  }
+  for (let i = 0; i < n && sum < amount; i++) {
+    const add = Math.min(siegeCellCapacity(i, total) - cells[i], amount - sum)
+    cells[i] += add
+    sum += add
+  }
+  return cells
+}
+
+/** World-space centre of bundle `cell` (logic coordinates, +z forward). */
+export function siegeCellPoint(a: SiegeRunner, cell: number): [number, number, number] {
+  const c = SIEGE_BODY_TEMPLATE[cell]
+  const k = cell + 1
+  if (a.state === 'fallen') {
+    // Broken bodies scatter on the ground and can still be burned.
+    const angle = k * 2.399963
+    const r = 0.4 + (k % 13) * 0.13
+    return [a.x + Math.cos(angle) * r, 0.16 + (k % 3) * 0.09, a.z + Math.sin(angle) * r]
+  }
+  const swing = Math.sin(a.age * 5) * (c.x < 0 ? -1 : 1)
+  const z = c.z + (c.y < 1.4 ? swing * 0.14 : 0)
+  const y = c.y + (Math.abs(c.x) > 1 ? swing * 0.08 : 0)
+  return [a.x + c.x * a.dz + z * a.dx, y, a.z - c.x * a.dx + z * a.dz]
+}
+
+/** Full bundle size; shrinks with the cube root of what is left. */
+export function siegeCellSize(a: SiegeRunner, cell: number): [number, number, number] {
+  const ratio = Math.cbrt(Math.max(0, a.cells[cell]) / Math.max(1, siegeCellCapacity(cell)))
+  return [0.6 * ratio, a.state === 'fallen' ? 0.22 * ratio : 0.6 * ratio, 0.6 * ratio]
+}
+
+/** Ray versus axis-aligned box (centre + half extents), including rays starting inside. */
+export function siegeBoxRay(
+  ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, range: number,
+  x: number, y: number, z: number, hx: number, hy: number, hz: number,
+): number | null {
+  let lo = 0, hi = range
+  const o = [ox - x, oy - y, oz - z], d = [dx, dy, dz], h = [hx, hy, hz]
+  for (let a = 0; a < 3; a++) {
+    if (Math.abs(d[a]) < 1e-9) {
+      if (Math.abs(o[a]) > h[a]) return null
+    } else {
+      const p = (-h[a] - o[a]) / d[a], q = (h[a] - o[a]) / d[a]
+      lo = Math.max(lo, Math.min(p, q))
+      hi = Math.min(hi, Math.max(p, q))
+    }
+    if (lo > hi) return null
+  }
+  return lo
+}
+
+export interface SiegeBurnMark { time: number; charred: boolean }
+export const SIEGE_BURN = { burnSec: 0.55, charSec: 0.65 }
+
+/** Render-only burn state: 'burning' then 'char', then the mark expires. Never deals damage. */
+export function siegeBurnPhase(age: number, charred: boolean): 'burning' | 'char' | null {
+  if (age >= SIEGE_BURN.burnSec + SIEGE_BURN.charSec) return null
+  if (charred || age >= SIEGE_BURN.burnSec) return 'char'
+  return 'burning'
+}
+
+function normalizeRunner(r: any): SiegeRunner {
+  const a = { ...r } as SiegeRunner
+  a.left = Math.max(0, Math.min(SIEGE_DATA.bodyTicks, Math.floor(a.left || 0)))
+  const ok = Array.isArray(r.cells) && r.cells.length === SIEGE_BODY_TEMPLATE.length &&
+    r.cells.reduce((sum: number, n: number) => sum + (Number(n) || 0), 0) === a.left
+  a.cells = ok ? r.cells.map((n: number) => Math.max(0, Math.floor(n))) : siegeCellsFromLeft(a.left)
+  if (typeof a.scorchAt !== 'number') a.scorchAt = -10
+  return a
 }
 
 export class SiegeController {
@@ -988,6 +1099,8 @@ export class SiegeController {
   rewardCarry = 0
   message = '五轮来袭 · 破坏65%散架 · 每只撞入都会移针'
   messageUntil = 120
+  // Render-only burn marks per runner/bundle; not saved and never deal damage.
+  readonly scorch = new Map<number, Map<number, SiegeBurnMark>>()
   private readonly rng: RNG
 
   constructor(private readonly s: GameSession, restore = false) {
@@ -1031,58 +1144,108 @@ export class SiegeController {
         slow: 0,
         age: 0,
         scorchAt: -10,
+        cells: siegeCellsFromLeft(SIEGE_DATA.bodyTicks),
       })
     })
     this.notice(`第${w}/5轮 · ${form.length}只稻草人来袭！`)
   }
 
-  ray(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, range: number, ground: RayHit | null): RayHit | null {
-    let best = ground
-    let maxT = best ? Math.min(range, best.t) : range
-    for (const a of this.runners) {
-      if (a.state === 'merged') continue
-      const h = a.state === 'fallen' ? 1.1 : 3.4
-      const r = a.state === 'fallen' ? 1.5 : 1.15
-      const cy = h * 0.5
-      const lx = a.x - ox, ly = cy - oy, lz = a.z - oz
-      const tc = lx * dx + ly * dy + lz * dz
-      if (tc < 0 || tc > maxT + r) continue
-      const px = ox + dx * tc, py = oy + dy * tc, pz = oz + dz * tc
-      if (py >= 0 && py <= h && (px - a.x) ** 2 + (pz - a.z) ** 2 <= r * r) {
-        const t = Math.max(0, tc - r * 0.6)
-        if (t < maxT) {
-          maxT = t
-          const [i, j, k] = this.s.grid.cellOf(px, py, pz)
-          best = { i, j, k, idx: -1, x: px, y: py, z: pz, nx: -dx, ny: 0, nz: -dz, t, runnerId: a.id }
-        }
-      }
+  private bodyRay(a: SiegeRunner, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, range: number): RayHit | null {
+    if (a.state === 'merged' || a.left <= 0) return null
+    if (siegeBoxRay(ox, oy, oz, dx, dy, dz, range, a.x, 2, a.z, 2.5, 2.5, 2.5) === null) return null
+    let bestT = Infinity, bestCell = -1
+    for (let i = 0; i < a.cells.length; i++) {
+      if (a.cells[i] <= 0) continue
+      const [x, y, z] = siegeCellPoint(a, i)
+      const [sx, sy, sz] = siegeCellSize(a, i)
+      const t = siegeBoxRay(ox, oy, oz, dx, dy, dz, range, x, y, z, sx / 2, sy / 2, sz / 2)
+      if (t !== null && t < bestT) { bestT = t; bestCell = i }
     }
-    return best
+    if (bestCell < 0) return null
+    const hx = ox + dx * bestT, hy = oy + dy * bestT, hz = oz + dz * bestT
+    const [i, j, k] = this.s.grid.cellOf(hx, hy, hz)
+    return { i, j, k, idx: siegeCellRayId(a.id, bestCell), x: hx, y: hy, z: hz, nx: -dx, ny: -dy, nz: -dz, t: bestT, runnerId: a.id }
   }
 
-  damage(x: number, y: number, z: number, r: number, budget: number, src: string): { bodyRemoved: number; bodyReward: number; leftBudget: number } {
+  ray(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, range: number, ground: RayHit | null): RayHit | null {
+    let hit = ground
+    for (const a of this.runners) {
+      const h = this.bodyRay(a, ox, oy, oz, dx, dy, dz, hit ? Math.min(range, hit.t) : range)
+      if (h && (!hit || h.t < hit.t)) hit = h
+    }
+    // Fences/supports between the player and the target block the shot.
+    if (hit && hit.runnerId !== undefined) {
+      for (const b of this.s.grid.supportBoxes) {
+        const t = siegeBoxRay(ox, oy, oz, dx, dy, dz, hit.t,
+          (b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2,
+          (b[3] - b[0]) / 2, (b[4] - b[1]) / 2, (b[5] - b[2]) / 2)
+        if (t !== null) return null
+      }
+    }
+    return hit
+  }
+
+  private touchScorch(runnerId: number, cell: number) {
+    let marks = this.scorch.get(runnerId)
+    if (!marks) { marks = new Map(); this.scorch.set(runnerId, marks) }
+    const now = this.s.playTime
+    const mark = marks.get(cell)
+    const was = mark ? siegeBurnPhase(now - mark.time, mark.charred) : null
+    marks.set(cell, { time: now, charred: was === 'char' })
+  }
+
+  /** Burn state for rendering a bundle, or null when fresh. Expired marks are dropped. */
+  burnState(runnerId: number, cell: number): 'burning' | 'char' | null {
+    const marks = this.scorch.get(runnerId)
+    const mark = marks?.get(cell)
+    if (!mark) return null
+    const phase = siegeBurnPhase(this.s.playTime - mark.time, mark.charred)
+    if (phase === 'char') mark.charred = true
+    if (!phase) marks!.delete(cell)
+    return phase
+  }
+
+  // Body bundles, fallen debris and the main pile share the tool's real budget: only the
+  // straw inside the blast radius (or the exact bundle that was aimed at) is removed.
+  damage(x: number, y: number, z: number, r: number, budget: number, src: string, fallback?: number): { bodyRemoved: number; bodyReward: number; leftBudget: number } {
     let left = budget
     let removed = 0
     for (const a of this.runners) {
       if (left <= 0) break
-      if (a.state === 'merged') continue
-      const h = a.state === 'fallen' ? 1.2 : 3.5
-      if (y > h + r || (a.x - x) ** 2 + (a.z - z) ** 2 > (r + 1.6) ** 2) continue
-      const take = Math.min(a.left, Math.floor(left * 1.4))
-      if (take > 0) {
+      if (a.state === 'merged' || a.left <= 0) continue
+      if ((a.x - x) ** 2 + (a.z - z) ** 2 >= (r + 3) ** 2) continue
+      const cands: { id: number; d: number }[] = []
+      for (let i = 0; i < a.cells.length; i++) {
+        if (a.cells[i] <= 0) continue
+        const [cx, cy, cz] = siegeCellPoint(a, i)
+        const [sx, sy, sz] = siegeCellSize(a, i)
+        const d = Math.max(0, Math.abs(x - cx) - sx / 2) ** 2 + Math.max(0, Math.abs(y - cy) - sy / 2) ** 2 + Math.max(0, Math.abs(z - cz) - sz / 2) ** 2
+        if (d <= r * r || fallback === siegeCellRayId(a.id, i)) cands.push({ id: i, d })
+      }
+      cands.sort((p, q) => p.d - q.d || p.id - q.id)
+      let hit = 0, capacity = Math.floor(left)
+      for (const c of cands) {
+        if (capacity <= 0) break
+        const take = Math.min(a.cells[c.id], capacity)
+        a.cells[c.id] -= take
         a.left -= take
         a.removed += take
         removed += take
-        left = Math.max(0, left - take)
-        if (src === 'fire' || src === 'aura' || src === 'blast') a.scorchAt = this.s.playTime
-        if (a.state === 'walking') {
-          if (this.s.eco.level('S02') > 0) a.slow = SIEGE_DATA.slowSeconds
-          if (a.removed >= SIEGE_DATA.breakTicks) {
-            a.state = 'fallen'
-            a.slow = 0
-            this.intercepted += 1
-            this.notice(`拦截成功！第${a.id}只已散架 · 已标记针的搜索区`)
-          }
+        hit += take
+        capacity -= take
+        if (take > 0 && (src === 'fire' || src === 'aura' || src === 'blast')) {
+          this.touchScorch(a.id, c.id)
+          a.scorchAt = this.s.playTime
+        }
+      }
+      left = Math.max(0, left - hit)
+      if (hit > 0 && a.state === 'walking') {
+        if (this.s.eco.level('S02') > 0) a.slow = SIEGE_DATA.slowSeconds
+        if (a.removed >= SIEGE_DATA.breakTicks) {
+          a.state = 'fallen'
+          a.slow = 0
+          this.intercepted += 1
+          this.notice(`拦截成功！第${a.id}只已散架 · 已标记针的搜索区`)
         }
       }
     }
@@ -1119,6 +1282,8 @@ export class SiegeController {
     const deposit = a.left
     a.delivered = deposit
     a.left = 0
+    a.cells = a.cells.map(() => 0)
+    this.scorch.delete(a.id)
     this.impacts += 1
     // Deposit straw around impact border
     const g = this.s.grid
@@ -1205,8 +1370,8 @@ export class SiegeController {
   snapshot() {
     return {
       wave: this.wave, warned: this.warned, intercepted: this.intercepted,
-      impacts: this.impacts, moves: this.moves,
-      runners: this.runners.map(r => ({ ...r })),
+      impacts: this.impacts, moves: this.moves, rewardCarry: this.rewardCarry,
+      runners: this.runners.map(r => ({ ...r, cells: r.cells.slice() })),
     }
   }
 
@@ -1217,7 +1382,10 @@ export class SiegeController {
     this.intercepted = snap.intercepted || 0
     this.impacts = snap.impacts || 0
     this.moves = snap.moves || 0
-    this.runners = (snap.runners || []).map((r: any) => ({ ...r }))
+    this.rewardCarry = snap.rewardCarry || 0
+    // Saves from before the straw-bundle body only stored `left`; spread it over the bundles.
+    this.runners = (snap.runners || []).map(normalizeRunner)
+    this.scorch.clear()
   }
 }
 
@@ -1233,6 +1401,7 @@ export class MonsterController {
   fireCharge = 0
   fireMiss = 0
   target: { x: number; y: number; z: number } | null = null
+  private bodyScanTimer = 0
   private readonly rng: RNG
 
   constructor(private readonly s: GameSession) {
@@ -1293,19 +1462,25 @@ export class MonsterController {
 
   update(dt: number) {
     this.clock += dt
-    // Estimate body ratio from upper cells around monster center
+    // Estimate body ratio from upper cells around monster center (throttled to 4Hz instead of 60Hz)
     const g = this.s.grid
-    let bodySum = 0
-    const [i0, j0, k0] = g.cellOf(0.5, 2.5, -4.5)
-    const [i1, j1, k1] = g.cellOf(7.5, 12.0, 4.5)
-    for (let k = Math.max(0, k0); k <= Math.min(g.nz - 1, k1); k++) {
-      for (let j = Math.max(0, j0); j <= Math.min(g.ny - 1, j1); j++) {
-        for (let i = Math.max(0, i0); i <= Math.min(g.nx - 1, i1); i++) {
-          bodySum += g.D[g.idx(i, j, k)]
+    this.bodyScanTimer -= dt
+    if (this.bodyScanTimer <= 0) {
+      this.bodyScanTimer = 0.25
+      let bodySum = 0
+      const [i0, j0, k0] = g.cellOf(0.5, 2.5, -4.5)
+      const [i1, j1, k1] = g.cellOf(7.5, 12.0, 4.5)
+      const kHi = Math.min(g.nz - 1, k1), jHi = Math.min(g.ny - 1, j1), iHi = Math.min(g.nx - 1, i1)
+      for (let k = Math.max(0, k0); k <= kHi; k++) {
+        for (let j = Math.max(0, j0); j <= jHi; j++) {
+          const rowBase = g.nx * (j + g.ny * k)
+          for (let i = Math.max(0, i0); i <= iHi; i++) {
+            bodySum += g.D[rowBase + i]
+          }
         }
       }
+      this.bodyRatio = Math.min(1, bodySum / Math.max(1, g.initialTicks * 0.35))
     }
-    this.bodyRatio = Math.min(1, bodySum / Math.max(1, g.initialTicks * 0.35))
 
     const n = this.s.needle
     if (n.state === 'picked' || n.state === 'placed' || this.bodyRatio <= MONSTER_DATA.stopRatio) {
@@ -1821,92 +1996,5 @@ export class DisasterController {
     this.aidRush = snap.aidRush || 0
     this.result = snap.result || null
     this.syncSkills()
-  }
-}
-
-// ==================== Local Leaderboard (No Free-Text Input -> 100% Sensitive-Word Compliant) ====================
-export type LeaderboardBoardId = 'classic' | 'endless' | 'siege_classic' | 'siege_boom'
-
-export interface LeaderboardEntry {
-  rank: number
-  player: string
-  scoreText: string
-  detailText: string
-  ms: number
-  stages?: number
-  at: string
-}
-
-const LB_KEY = 'needle-haystack.v2.leaderboard'
-
-export class LeaderboardStore {
-  data: Record<LeaderboardBoardId, LeaderboardEntry[]> = {
-    classic: [],
-    endless: [],
-    siege_classic: [],
-    siege_boom: [],
-  }
-
-  constructor() {
-    this.load()
-  }
-
-  load() {
-    try {
-      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(LB_KEY) : null
-      if (!raw) return
-      const parsed = JSON.parse(raw)
-      for (const k of ['classic', 'endless', 'siege_classic', 'siege_boom'] as LeaderboardBoardId[]) {
-        if (Array.isArray(parsed?.[k])) this.data[k] = parsed[k]
-      }
-    } catch {
-      // ignore corrupted storage
-    }
-  }
-
-  save() {
-    try {
-      if (typeof localStorage !== 'undefined') localStorage.setItem(LB_KEY, JSON.stringify(this.data))
-    } catch {
-      // ignore
-    }
-  }
-
-  recordTime(board: 'classic' | 'siege_classic' | 'siege_boom', ms: number, detailText: string) {
-    const now = new Date()
-    const stamp = `${now.getMonth() + 1}/${now.getDate()} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
-    const list = this.data[board]
-    list.push({
-      rank: 1,
-      player: '本机玩家',
-      scoreText: formatMs(ms),
-      detailText,
-      ms,
-      at: stamp,
-    })
-    list.sort((a, b) => a.ms - b.ms)
-    if (list.length > 10) list.length = 10
-    list.forEach((e, i) => { e.rank = i + 1 })
-    this.save()
-  }
-
-  recordEndless(stages: number, ms: number) {
-    if (stages <= 0) return
-    const now = new Date()
-    const stamp = `${now.getMonth() + 1}/${now.getDate()} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
-    const list = this.data.endless
-    list.push({
-      rank: 1,
-      player: '本机玩家',
-      scoreText: `${stages} 关 · ${formatClock(Math.round(ms / 1000))}`,
-      detailText: stages >= 7 ? '全通七关' : `止步第 ${stages + 1} 关`,
-      ms,
-      stages,
-      at: stamp,
-    })
-    list.sort((a, b) => (b.stages || 0) - (a.stages || 0) || a.ms - b.ms)
-    if (list.length > 10) list.length = 10
-    list.forEach((e, i) => { e.rank = i + 1 })
-    this.save()
   }
 }

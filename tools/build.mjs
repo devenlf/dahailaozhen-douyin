@@ -3,6 +3,7 @@ import { copyFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/pro
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { transform } from 'esbuild'
+import { baiduBootstrap } from './analytics-bootstrap.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const scene = JSON.parse(await readFile(join(root, 'assets/scene/Main.scene.meta'), 'utf8')).uuid
@@ -63,10 +64,17 @@ for (const platform of targets) {
       (_match, prefix) => (prefix.includes('viewport-fit=cover') ? `${prefix}"` : `${prefix},viewport-fit=cover"`),
     )
     const safeCss = '<style id="233-safe-style">html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#1f261f;}</style>'
-    const sdk = '<script id="233-reward-sdk" src="https://cdn.233xyx.com/h5ad/metah5ad_v1.min.js"></script>'
+    const sdk = '<script id="233-reward-sdk" async src="https://cdn.233xyx.com/h5ad/metah5ad_v1.min.js"></script>'
+    const iapSdk = '<script id="233-iap-sdk" type="module" src="https://wstatic-01-ali.233leyuan.com/common/h5API/mta-h5-api.js"></script>'
+    const baiduTongjiId = (process.env.BAIDU_TONGJI_ID ?? '68e2b499270de2c40bdc036265d8d687').trim()
+    const baiduSdk = baiduTongjiId
+      ? `<script id="baidu-tongji-sdk">${baiduBootstrap(baiduTongjiId)}</script>`
+      : ''
     const additions = [
       ...(!html.includes('id="233-safe-style"') ? [`  ${safeCss}`] : []),
+      ...(baiduSdk && !html.includes('id="baidu-tongji-sdk"') ? [`  ${baiduSdk}`] : []),
       ...(!html.includes('id="233-reward-sdk"') ? [`  ${sdk}`] : []),
+      ...(!html.includes('id="233-iap-sdk"') ? [`  ${iapSdk}`] : []),
     ]
     if (additions.length) {
       html = html.replace('</head>', `${additions.join('\n')}\n</head>`)

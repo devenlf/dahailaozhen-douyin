@@ -5,6 +5,7 @@ import {
 import {
   DISASTER_DATA, ESCAPE_DATA, MONSTER_DATA, SIEGE_DATA, WINDMILL_FARM,
 } from './game/config'
+import { SIEGE_BODY_TEMPLATE, siegeCellPoint, siegeCellSize } from './game/modes'
 import type { GameSession } from './game/session'
 
 export interface SharedSceneTextures {
@@ -34,6 +35,98 @@ function attachMesh(parent: Node, name: string, mesh: Mesh, mat: Material): Mesh
   r.mesh = mesh
   r.setSharedMaterial(mat, 0)
   return r
+}
+
+// Straw bundle tints (Maker SiegeStraw fresh / Burn.burning / Burn.char, scaled for unlit).
+const STRAW_FRESH: readonly [number, number, number] = [0.93, 0.83, 0.6]
+const STRAW_BURNING: readonly [number, number, number] = [1, 0.52, 0.24]
+const STRAW_CHAR: readonly [number, number, number] = [0.3, 0.23, 0.19]
+// Box faces in Cocos space, CCW outward; each entry is 4 corners as [x?, y?, z?] picks (0 = min, 1 = max) + shade.
+const STRAW_FACES: { c: number[][]; shade: number }[] = [
+  { c: [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 1, 1]], shade: 0.82 },
+  { c: [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]], shade: 0.7 },
+  { c: [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]], shade: 1 },
+  { c: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]], shade: 0.55 },
+  { c: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], shade: 0.9 },
+  { c: [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]], shade: 0.76 },
+]
+const STRAW_UV = [0, 1, 1, 1, 1, 0, 0, 0]
+
+// All scarecrow straw bundles rebuilt each frame into one dynamic mesh (single draw call).
+class StrawBodyBatch {
+  readonly mat: Material
+  readonly mesh: Mesh
+  private readonly pos: Float32Array
+  private readonly uv: Float32Array
+  private readonly color: Float32Array
+  private readonly idx: Uint16Array
+  private readonly renderer: MeshRenderer
+  private count = 0
+
+  constructor(parent: Node, tex: Texture2D, private readonly capacity: number) {
+    const verts = capacity * 24
+    this.pos = new Float32Array(verts * 3)
+    this.uv = new Float32Array(verts * 2)
+    this.color = new Float32Array(verts * 4)
+    this.idx = new Uint16Array(capacity * 36)
+    for (let b = 0; b < capacity; b++) {
+      for (let f = 0; f < 6; f++) {
+        const v0 = b * 24 + f * 4
+        this.uv.set(STRAW_UV, v0 * 2)
+        this.idx.set([v0, v0 + 1, v0 + 2, v0, v0 + 2, v0 + 3], b * 36 + f * 6)
+      }
+    }
+    this.mat = makeUnlitMat(0xffffff, tex, true)
+    this.mesh = utils.MeshUtils.createDynamicMesh(
+      0,
+      {
+        positions: this.pos, uvs: this.uv, colors: this.color, indices16: this.idx,
+        minPos: new Vec3(-120, -24, -120), maxPos: new Vec3(120, 64, 120),
+      },
+      undefined,
+      { maxSubMeshes: 1, maxSubMeshVertices: verts, maxSubMeshIndices: capacity * 36 },
+    )
+    this.renderer = attachMesh(parent, 'ScarecrowStraw', this.mesh, this.mat)
+    this.renderer.node.active = false
+  }
+
+  begin() {
+    this.count = 0
+  }
+
+  box(x: number, y: number, z: number, sx: number, sy: number, sz: number, tint: readonly [number, number, number]) {
+    if (this.count >= this.capacity) return
+    const lo = [x - sx / 2, y - sy / 2, z - sz / 2]
+    const hi = [x + sx / 2, y + sy / 2, z + sz / 2]
+    let v = this.count * 24
+    for (const face of STRAW_FACES) {
+      for (const c of face.c) {
+        const p = v * 3, o = v * 4
+        this.pos[p] = c[0] ? hi[0] : lo[0]
+        this.pos[p + 1] = c[1] ? hi[1] : lo[1]
+        this.pos[p + 2] = c[2] ? hi[2] : lo[2]
+        this.color[o] = tint[0] * face.shade
+        this.color[o + 1] = tint[1] * face.shade
+        this.color[o + 2] = tint[2] * face.shade
+        this.color[o + 3] = 1
+        v++
+      }
+    }
+    this.count++
+  }
+
+  end() {
+    this.renderer.node.active = this.count > 0
+    if (!this.count) return
+    this.mesh.updateSubMesh(0, {
+      positions: this.pos.subarray(0, this.count * 72),
+      uvs: this.uv.subarray(0, this.count * 48),
+      colors: this.color.subarray(0, this.count * 96),
+      indices16: this.idx.subarray(0, this.count * 36),
+    })
+    // Push the new draw count to the input assembler; otherwise stale bundles keep drawing.
+    this.renderer.onGeometryChanged()
+  }
 }
 
 interface BatchStream {
@@ -707,27 +800,40 @@ export function createSiegeStage(parent: Node, tex: SharedSceneTextures): VenueS
   }
   b.finish()
 
-  // Reusable scarecrow runner mesh
-  const runnerNode = new Node('TempRunner')
-  const runnerBatch = new MeshBatch(runnerNode, mats, ownedMeshes)
-  runnerBatch.cylinder('hay', [0, 0, 0], [0, 2.3, 0], 0.65, 0.85, 10, 1.5)
-  runnerBatch.beam('hay', [-1.35, 1.85, 0], [1.35, 1.85, 0], 0.32, 0.32)
-  runnerBatch.cylinder('hay', [0, 2.3, 0], [0, 3.05, 0], 0.48, 0.42, 10, 1)
-  runnerBatch.cylinder('wood', [0, 3.02, 0], [0, 3.14, 0], 0.95, 0.95, 12, 1)
-  runnerBatch.cylinder('red', [0, 3.14, 0], [0, 3.55, 0], 0.52, 0.36, 10, 1)
-  // Collect meshes from temp runner into a prototype
-  const bodyMesh = utils.MeshUtils.createMesh(primitives.cylinder(0.65, 0.8, 2.5, { radialSegments: 10 }))
-  const armMesh = utils.MeshUtils.createMesh(primitives.box({ width: 2.6, height: 0.34, length: 0.34 }))
-  const headMesh = utils.MeshUtils.createMesh(primitives.sphere(0.46, { segments: 10 }))
-  const hatMesh = utils.MeshUtils.createMesh(primitives.cylinder(0.15, 0.98, 0.55, { radialSegments: 12 }))
+  // Scarecrows are 54 straw bundles each (Maker SiegeView/SiegeStraw): every bundle shrinks as
+  // it loses straw, glows while burning, chars, and disappears when empty. All bundles of all
+  // runners go into one dynamic mesh so mobile pays a single draw call.
+  const straw = new StrawBodyBatch(root, tex.straw, 15 * SIEGE_BODY_TEMPLATE.length)
+  ownedMats.push(straw.mat)
+  ownedMeshes.push(straw.mesh)
+  const unitBox = utils.MeshUtils.createMesh(primitives.box({ width: 1, height: 1, length: 1 }))
   const ringMesh = utils.MeshUtils.createMesh(primitives.torus(2.6, 0.06, { radialSegments: 8, tubularSegments: 28 }))
-  ownedMeshes.push(bodyMesh, armMesh, headMesh, hatMesh, ringMesh)
-  runnerNode.destroy()
+  ownedMeshes.push(unitBox, ringMesh)
 
-  const scorchMat = makeUnlitMat(0x5c361a, tex.straw, false)
-  ownedMats.push(scorchMat)
+  // Face (eyes + straw hat) follows the runner while it still stands and is under 50% broken.
+  const faces = new Map<number, Node>()
+  const faceOf = (id: number): Node => {
+    let f = faces.get(id)
+    if (f) return f
+    f = new Node('ScarecrowFace_' + id)
+    f.parent = root
+    const part = (name: string, mat: Material, x: number, y: number, z: number, sx: number, sy: number, sz: number) => {
+      const n = attachMesh(f!, name, unitBox, mat).node
+      n.setPosition(x, y, -z)
+      n.setScale(sx, sy, sz)
+    }
+    // Original eyes sit at z .25, just inside the .6 head bundle; push them out so they show.
+    part('EyeL', mats.darkSolid, -0.22, 3.54, 0.32, 0.12, 0.16, 0.07)
+    part('EyeR', mats.darkSolid, 0.22, 3.54, 0.32, 0.12, 0.16, 0.07)
+    part('Hat', mats.haySolid, 0, 4.02, 0, 1.65, 0.15, 1.1)
+    part('HatCrown', mats.redSolid, 0, 4.24, 0, 0.9, 0.34, 0.7)
+    faces.set(id, f)
+    return f
+  }
+  // Short topple animation from standing pose to scattered debris (0.7 s, as in the original).
+  const falls = new Map<number, { at: number; from: Float32Array | null }>()
+  const standing = new Set<number>()
 
-  const runnerViews = new Map<number, { root: Node; body: MeshRenderer; arms: MeshRenderer }>()
   const hintRing = attachMesh(root, 'SearchHintRing', ringMesh, mats.gold).node
   hintRing.active = false
 
@@ -736,43 +842,58 @@ export function createSiegeStage(parent: Node, tex: SharedSceneTextures): VenueS
     update(run, time) {
       const sg = run.siege
       if (!sg) return
+      straw.begin()
+      const shownFaces = new Set<number>()
       for (const r of sg.runners) {
-        let v = runnerViews.get(r.id)
-        if (!v) {
-          const rn = new Node('Scarecrow_' + r.id)
-          rn.parent = root
-          const body = attachMesh(rn, 'Torso', bodyMesh, mats.haySolid)
-          body.node.setPosition(0, 1.25, 0)
-          const arms = attachMesh(rn, 'Arms', armMesh, mats.haySolid)
-          arms.node.setPosition(0, 1.95, 0)
-          const head = attachMesh(rn, 'Head', headMesh, mats.haySolid).node
-          head.setPosition(0, 2.8, 0)
-          const hat = attachMesh(rn, 'Hat', hatMesh, mats.redSolid).node
-          hat.setPosition(0, 3.25, 0)
-          for (const sx of [-0.16, 0.16]) {
-            const eye = attachMesh(head, 'Eye', headMesh, mats.signal).node
-            eye.setPosition(sx, 0.06, -0.40)
-            eye.setScale(0.16, 0.16, 0.12)
-          }
-          v = { root: rn, body, arms }
-          runnerViews.set(r.id, v)
+        const visible = r.state !== 'merged' && r.left > 0
+        if (visible && r.state === 'walking' && r.removed < SIEGE_DATA.bodyTicks * 0.5) {
+          const f = faceOf(r.id)
+          if (!f.active) f.active = true
+          f.setPosition(r.x, 0, -r.z)
+          f.setRotationFromEuler(0, (Math.atan2(-r.dx, r.dz) * 180) / Math.PI, 0)
+          shownFaces.add(r.id)
         }
-        v.root.active = r.state !== 'merged' && r.left > 0
-        if (!v.root.active) continue
-        v.root.setPosition(r.x, 0, -r.z)
-        const yaw = (Math.atan2(r.dx, r.dz) * 180) / Math.PI
-        const hpRatio = Math.max(0.25, r.left / SIEGE_DATA.bodyTicks)
-        const hot = run.playTime - r.scorchAt < 0.45
-        v.body.setSharedMaterial(hot ? scorchMat : mats.haySolid, 0)
-        if (r.state === 'fallen') {
-          v.root.setRotationFromEuler(82, -yaw, 0)
-          v.root.setScale(1, hpRatio, 1)
-        } else {
-          const waddle = Math.sin(time * 7 + r.id) * 6
-          v.root.setRotationFromEuler(0, -yaw, waddle)
-          v.root.setScale(0.85 + 0.15 * hpRatio, 0.75 + 0.25 * hpRatio, 0.85 + 0.15 * hpRatio)
+        if (r.state === 'walking') standing.add(r.id)
+        if (!visible) continue
+
+        let fall = falls.get(r.id)
+        if (r.state === 'fallen' && !fall) {
+          // Topple only if we watched it stand; restored/already-fallen debris just lies there.
+          let from: Float32Array | null = null
+          if (standing.has(r.id)) {
+            from = new Float32Array(r.cells.length * 3)
+            const pose = { ...r, state: 'walking' as const }
+            for (let i = 0; i < r.cells.length; i++) {
+              const p = siegeCellPoint(pose, i)
+              from[i * 3] = p[0]; from[i * 3 + 1] = p[1]; from[i * 3 + 2] = p[2]
+            }
+          }
+          fall = { at: run.playTime, from }
+          falls.set(r.id, fall)
+        } else if (r.state !== 'fallen' && fall) {
+          falls.delete(r.id)
+          fall = undefined
+        }
+        const from = fall?.from
+        const f = from ? Math.min(1, Math.max(0, (run.playTime - fall!.at) / 0.7)) : 1
+
+        for (let i = 0; i < r.cells.length; i++) {
+          if (r.cells[i] <= 0) continue
+          let [x, y, z] = siegeCellPoint(r, i)
+          if (from && f < 1) {
+            const fx = from[i * 3], fy = from[i * 3 + 1], fz = from[i * 3 + 2]
+            x = fx + (x - fx) * f
+            y = fy + (y - fy) * f + Math.sin(f * Math.PI) * 0.65
+            z = fz + (z - fz) * f
+          }
+          const [sx, sy, sz] = siegeCellSize(r, i)
+          const burn = sg.burnState(r.id, i)
+          straw.box(x, y, -z, sx, sy, sz, burn === 'burning' ? STRAW_BURNING : burn === 'char' ? STRAW_CHAR : STRAW_FRESH)
         }
       }
+      straw.end()
+      for (const [id, f] of faces) if (!shownFaces.has(id) && f.active) f.active = false
+      if (sg.runners.length === 0) { standing.clear(); falls.clear() }
 
       const hint = sg.needleHint()
       hintRing.active = Boolean(hint)

@@ -23,6 +23,12 @@ const density = new Uint8Array(side * plane)
 const surface = new Float32Array(cubeCount * 7)
 const projectionIndex = new Int32Array(cubeCount * 3)
 const values = new Uint8Array(8)
+const posOut = new Float32Array(cubeCount * 9)
+const nrmOut = new Float32Array(cubeCount * 9)
+const colOut = new Float32Array(cubeCount * 12)
+const uvOut = new Float32Array(cubeCount * 6)
+const idxOut = new Uint16Array(chunk * chunk * chunk * 18)
+const c1 = 1, c2 = side, c3 = side + 1, c4 = plane, c5 = plane + 1, c6 = plane + side, c7 = plane + side + 1
 
 export function grassGeometry(grid: GrassGrid, id: number): primitives.IDynamicGeometry | undefined {
   const i0 = (id % grid.chunksX) * chunk
@@ -44,10 +50,20 @@ export function grassGeometry(grid: GrassGrid, id: number): primitives.IDynamicG
   for (let z = 0; z < cubes; z++) for (let y = 0; y < cubes; y++) for (let x = 0; x < cubes; x++) {
     const base = (z + 1) * plane + (y + 1) * side + x + 1
     const inside = density[base] > solid
-    if (corners.every(off => (density[base + off] > solid) === inside)) continue
+    if (
+      (density[base + c1] > solid) === inside &&
+      (density[base + c2] > solid) === inside &&
+      (density[base + c3] > solid) === inside &&
+      (density[base + c4] > solid) === inside &&
+      (density[base + c5] > solid) === inside &&
+      (density[base + c6] > solid) === inside &&
+      (density[base + c7] > solid) === inside
+    ) continue
     for (let n = 0; n < 8; n++) values[n] = density[base + corners[n]]
     let vx = 0, vy = 0, vz = 0, crossings = 0
-    for (const [a, b] of edges) {
+    for (let e = 0; e < 12; e++) {
+      const pair = edges[e]
+      const a = pair[0], b = pair[1]
       if ((values[a] > solid) === (values[b] > solid)) continue
       const t = (solid - values[a]) / (values[b] - values[a])
       vx += (a & 1) + ((a ^ b) === 1 ? t : 0)
@@ -56,8 +72,8 @@ export function grassGeometry(grid: GrassGrid, id: number): primitives.IDynamicG
       crossings++
     }
     let gx = 0, gy = 0, gz = 0
-    for (const off of corners) {
-      const k = base + off
+    for (let n = 0; n < 8; n++) {
+      const k = base + corners[n]
       gx += density[k - 1] - density[k + 1]
       gy += density[k - side] - density[k + side]
       gz += density[k - plane] - density[k + plane]
@@ -66,7 +82,7 @@ export function grassGeometry(grid: GrassGrid, id: number): primitives.IDynamicG
     if (length) { gx /= length; gy /= length; gz /= length }
     else gy = 1
     let fill = 0
-    for (const off of cavityOffsets) fill += density[base + off]
+    for (let n = 0; n < cavityOffsets.length; n++) fill += density[base + cavityOffsets[n]]
     const cavity = Math.max(-0.15, Math.min(1, fill / (32 * full) - 1))
     const p = (x + y * cubes + z * cubePlane) * 7
     surface[p] = x0 + (i0 + x - 0.5 + vx / crossings) * cell
@@ -80,25 +96,32 @@ export function grassGeometry(grid: GrassGrid, id: number): primitives.IDynamicG
   }
 
   projectionIndex.fill(-1)
-  const positions: number[] = [], normals: number[] = [], uvs: number[] = [], colors: number[] = [], indices: number[] = []
+  let pLen = 0, cLen = 0, uLen = 0, iLen = 0
   const minPos = { x: Infinity, y: Infinity, z: Infinity }
   const maxPos = { x: -Infinity, y: -Infinity, z: -Infinity }
   function vertex(cube: number, axis: number) {
     const key = cube * 3 + axis
-    if (projectionIndex[key] >= 0) return projectionIndex[key]
-    const index = positions.length / 3
+    const existing = projectionIndex[key]
+    if (existing >= 0) return existing
+    const index = pLen / 3
     projectionIndex[key] = index
     const p = cube * 7
     const x = surface[p], y = surface[p + 1], z = surface[p + 2], shade = surface[p + 6]
-    positions.push(x, y, z)
-    normals.push(surface[p + 3], surface[p + 4], surface[p + 5])
-    colors.push(shade, shade ** 1.25 * 0.99, shade ** 1.5 * 0.97, 1)
-    if (axis === 1) uvs.push(x / 1.5, -z / 1.5)
-    else if (axis === 0) uvs.push(-z / 1.5 + 0.37, y / 1.5 + 0.11)
-    else uvs.push(x / 1.5 + 0.71, y / 1.5 + 0.53)
-    minPos.x = Math.min(minPos.x, x); maxPos.x = Math.max(maxPos.x, x)
-    minPos.y = Math.min(minPos.y, y); maxPos.y = Math.max(maxPos.y, y)
-    minPos.z = Math.min(minPos.z, z); maxPos.z = Math.max(maxPos.z, z)
+    posOut[pLen] = x; posOut[pLen + 1] = y; posOut[pLen + 2] = z
+    nrmOut[pLen] = surface[p + 3]; nrmOut[pLen + 1] = surface[p + 4]; nrmOut[pLen + 2] = surface[p + 5]
+    pLen += 3
+    colOut[cLen] = shade
+    colOut[cLen + 1] = shade ** 1.25 * 0.99
+    colOut[cLen + 2] = shade ** 1.5 * 0.97
+    colOut[cLen + 3] = 1
+    cLen += 4
+    if (axis === 1) { uvOut[uLen] = x / 1.5; uvOut[uLen + 1] = -z / 1.5 }
+    else if (axis === 0) { uvOut[uLen] = -z / 1.5 + 0.37; uvOut[uLen + 1] = y / 1.5 + 0.11 }
+    else { uvOut[uLen] = x / 1.5 + 0.71; uvOut[uLen + 1] = y / 1.5 + 0.53 }
+    uLen += 2
+    if (x < minPos.x) minPos.x = x; if (x > maxPos.x) maxPos.x = x
+    if (y < minPos.y) minPos.y = y; if (y > maxPos.y) maxPos.y = y
+    if (z < minPos.z) minPos.z = z; if (z > maxPos.z) maxPos.z = z
     return index
   }
   function triangle(a: number, b: number, c: number) {
@@ -107,7 +130,10 @@ export function grassGeometry(grid: GrassGrid, id: number): primitives.IDynamicG
     const vx = surface[r] - surface[p], vy = surface[r + 1] - surface[p + 1], vz = surface[r + 2] - surface[p + 2]
     const ax = Math.abs(uy * vz - uz * vy), ay = Math.abs(uz * vx - ux * vz), az = Math.abs(ux * vy - uy * vx)
     const axis = ay >= ax && ay >= az ? 1 : ax >= az ? 0 : 2
-    indices.push(vertex(a, axis), vertex(b, axis), vertex(c, axis))
+    idxOut[iLen] = vertex(a, axis)
+    idxOut[iLen + 1] = vertex(b, axis)
+    idxOut[iLen + 2] = vertex(c, axis)
+    iLen += 3
   }
   function quad(a: number, b: number, c: number, d: number, inside: boolean) {
     if (inside) { triangle(a, c, b); triangle(a, d, c) }
@@ -121,9 +147,14 @@ export function grassGeometry(grid: GrassGrid, id: number): primitives.IDynamicG
     if ((density[base + side] > solid) !== inside) quad(p - cubePlane - 1, p - 1, p, p - cubePlane, inside)
     if ((density[base + plane] > solid) !== inside) quad(p - cubes - 1, p - cubes, p, p - 1, inside)
   }
-  if (!indices.length) return
+  if (!iLen) return
   return {
-    positions: Float32Array.from(positions), normals: Float32Array.from(normals), colors: Float32Array.from(colors),
-    uvs: Float32Array.from(uvs), indices16: Uint16Array.from(indices), minPos, maxPos,
+    positions: posOut.slice(0, pLen),
+    normals: nrmOut.slice(0, pLen),
+    colors: colOut.slice(0, cLen),
+    uvs: uvOut.slice(0, uLen),
+    indices16: idxOut.slice(0, iLen),
+    minPos,
+    maxPos,
   }
 }

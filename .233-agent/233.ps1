@@ -11,7 +11,7 @@ $RefreshPath = Join-Path $AuthDir "refresh-token"
 $TokenMetaPath = Join-Path $AuthDir "token-meta.json"
 $Manifest = if ($env:ARK_MANIFEST) { $env:ARK_MANIFEST } else { "publish.json" }
 $ProjectFile = if ($env:ARK_PROJECT_FILE) { $env:ARK_PROJECT_FILE } else { Join-Path $ProjectStateDir "game.json" }
-$Version = "0.2.20"
+$Version = "0.2.21"
 $RuntimeVersionFile = Join-Path $SelfDir "VERSION"
 $DefaultBase = "https://developer-api.mgsapi.online"
 $Base = $DefaultBase
@@ -22,6 +22,7 @@ $WorksUrl = "https://portal.ark.online/#/publish/works"
 $IapSkillUrl = "https://wstatic-01-ali.233leyuan.com/common/skills/iap/skill.md"
 $IaaSkillUrl = "https://wstatic-01-ali.233leyuan.com/common/skills/iaa/skill.md"
 $SensitiveWordSkillUrl = "https://wstatic-01-ali.233leyuan.com/common/skills/sensitive-word/skill.md"
+$LocalizationSkillUrl = "https://wstatic-01-ali.233leyuan.com/common/skills/localization/skill.md"
 
 if (Test-Path $EnvPath) {
   Get-Content $EnvPath | ForEach-Object {
@@ -32,6 +33,7 @@ if (Test-Path $EnvPath) {
     if ($_ -match "^ARK_IAP_SKILL_URL=(.*)$") { $script:IapSkillUrl = $Matches[1].Trim() }
     if ($_ -match "^ARK_IAA_SKILL_URL=(.*)$") { $script:IaaSkillUrl = $Matches[1].Trim() }
     if ($_ -match "^ARK_SENSITIVE_WORD_SKILL_URL=(.*)$") { $script:SensitiveWordSkillUrl = $Matches[1].Trim() }
+    if ($_ -match "^ARK_LOCALIZATION_SKILL_URL=(.*)$") { $script:LocalizationSkillUrl = $Matches[1].Trim() }
   }
 }
 
@@ -52,9 +54,9 @@ function Show-Usage {
   Write-Host "233 sync-project                Re-write project-level agent registrations."
   Write-Host "233 install-project             Install/update project-local CLI and skill."
   Write-Host "233 skill list                 List optional H5 integration skills."
-  Write-Host "233 skill sync <iap|iaa|sensitive-word> Fetch the latest H5 skill."
-  Write-Host "233 skill install <iap|iaa|sensitive-word> Alias of skill sync."
-  Write-Host "233 skill update <iap|iaa|sensitive-word|--all> Refresh installed skills."
+  Write-Host "233 skill sync <iap|iaa|sensitive-word|localization> Fetch the latest optional skill."
+  Write-Host "233 skill install <iap|iaa|sensitive-word|localization> Alias of skill sync."
+  Write-Host "233 skill update <iap|iaa|sensitive-word|localization|--all> Refresh installed skills."
   Write-Host "233 game/iap-config           Show IAP identifiers after the H5 game is created and bound."
   Write-Host "233 skill status               Show installed optional skills."
   Write-Host "233 skill offer status <new|bound> Check if this game needs the capability offer."
@@ -211,13 +213,14 @@ function Get-OptionalSkillCatalog {
     @{ key = 'iap'; name = '233 H5 内购'; skillName = '233-h5-iap-integration'; url = $IapSkillUrl }
     @{ key = 'iaa'; name = '233 H5 激励视频广告'; skillName = '233-h5-iaa-integration'; url = $IaaSkillUrl }
     @{ key = 'sensitive-word'; name = 'H5 敏感词检测'; skillName = 'h5-sensitive-word-integration'; url = $SensitiveWordSkillUrl }
+    @{ key = 'localization'; name = 'H5 / APK 游戏本地化'; skillName = 'localization'; url = $LocalizationSkillUrl }
   )
 }
 
 function Get-OptionalSkill {
   param([Parameter(Mandatory = $true)][string]$Key)
   $Skill = @(Get-OptionalSkillCatalog | Where-Object { $_.key -eq $Key.ToLowerInvariant() })
-  if ($Skill.Count -ne 1) { throw "Unknown optional skill: $Key. Expected iap, iaa, or sensitive-word." }
+  if ($Skill.Count -ne 1) { throw "Unknown optional skill: $Key. Expected iap, iaa, sensitive-word, or localization." }
   return $Skill[0]
 }
 
@@ -237,8 +240,8 @@ function Test-OptionalSkillDocument {
 
 function Install-OptionalSkill {
   param([Parameter(Mandatory = $true)][string]$Key)
-  if ((Get-GameProjectType) -ne 'h5') { throw 'Optional H5 skills are only available for H5 projects.' }
   $Skill = Get-OptionalSkill $Key
+  if ($Skill.key -ne 'localization' -and (Get-GameProjectType) -ne 'h5') { throw 'Optional H5 skills are only available for H5 projects.' }
   if ([string]::IsNullOrWhiteSpace([string]$Skill.url)) { throw "Optional skill URL is not configured: $($Skill.key)" }
   $Destination = Get-OptionalSkillPath $Skill.key
   $Directory = Split-Path -Parent $Destination
@@ -247,12 +250,18 @@ function Install-OptionalSkill {
   try {
     Invoke-WebRequest -UseBasicParsing -Uri $Skill.url -OutFile $Temporary -ErrorAction Stop
     Test-OptionalSkillDocument $Temporary $Skill
+    $Hasher = [System.Security.Cryptography.SHA256]::Create()
+    try {
+      $Hash = [BitConverter]::ToString($Hasher.ComputeHash([IO.File]::ReadAllBytes($Temporary))).Replace('-', '').ToLowerInvariant()
+    } finally {
+      $Hasher.Dispose()
+    }
     Move-Item -Force -LiteralPath $Temporary -Destination $Destination
     $Metadata = [ordered]@{
       key = $Skill.key
       name = $Skill.skillName
       sourceUrl = $Skill.url
-      sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $Destination).Hash.ToLowerInvariant()
+      sha256 = $Hash
       downloadedAt = [DateTimeOffset]::UtcNow.ToString('o')
     }
     $Metadata | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $Directory 'metadata.json')
@@ -293,11 +302,11 @@ function Invoke-OptionalSkillCommand {
     'list' { Show-OptionalSkills }
     'status' { Show-OptionalSkills -StatusOnly }
     { $_ -in @('sync', 'install') } {
-      if ($Arguments.Count -ne 2) { throw 'Usage: 233 skill sync <iap|iaa|sensitive-word>' }
+      if ($Arguments.Count -ne 2) { throw 'Usage: 233 skill sync <iap|iaa|sensitive-word|localization>' }
       Install-OptionalSkill $Arguments[1]
     }
     'update' {
-      if ($Arguments.Count -ne 2) { throw 'Usage: 233 skill update <iap|iaa|sensitive-word|--all>' }
+      if ($Arguments.Count -ne 2) { throw 'Usage: 233 skill update <iap|iaa|sensitive-word|localization|--all>' }
       if ($Arguments[1] -eq '--all') {
         $Installed = @(Get-OptionalSkillCatalog | Where-Object { Test-Path -LiteralPath (Get-OptionalSkillPath $_.key) -PathType Leaf })
         if ($Installed.Count -eq 0) { Write-Host 'skill-update=no-installed-skills'; return }
@@ -504,6 +513,7 @@ function Install-ProjectToolchain {
     "ARK_IAP_SKILL_URL=$IapSkillUrl"
     "ARK_IAA_SKILL_URL=$IaaSkillUrl"
     "ARK_SENSITIVE_WORD_SKILL_URL=$SensitiveWordSkillUrl"
+    "ARK_LOCALIZATION_SKILL_URL=$LocalizationSkillUrl"
   ) | Set-Content -Encoding UTF8 (Join-Path $ProjectRoot 'publish.env')
   Set-Content -Encoding ASCII (Join-Path $ProjectRoot '233.cmd') -Value @('@echo off', 'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0233.ps1" %*')
   $PowerShellExe = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } elseif (Get-Command powershell -ErrorAction SilentlyContinue) { 'powershell' } else { throw 'PowerShell is required to validate the installed project toolchain.' }
@@ -801,6 +811,7 @@ function Get-OssAssetUrl {
   param([string]$Path)
   if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { throw "image file not found: $Path" }
   $FullPath = (Resolve-Path -LiteralPath $Path).Path
+  Assert-OssPutSize (Get-Item -LiteralPath $FullPath).Length
   $Creds = Get-OssUploadCredentials -Suffix (Get-OssFileSuffix $FullPath)
   Invoke-OssPutWithSts -File $FullPath -Creds $Creds
   $Url = [string]$Creds.url
@@ -1377,8 +1388,15 @@ function New-OssV1Authorization {
   return "OSS ${AccessKeyId}:$Signature"
 }
 
+function Assert-OssPutSize {
+  param([long]$Bytes)
+  if ($Bytes -gt 5000000000) { throw 'File exceeds the OSS single-upload limit (5 GB). Multipart upload is required.' }
+}
+
 function Invoke-OssPutWithSts {
   param([string]$File, [object]$Creds)
+  $Bytes = (Get-Item -LiteralPath $File).Length
+  Assert-OssPutSize $Bytes
   $CurlCommand = if ($env:OS -eq 'Windows_NT') { 'curl.exe' } else { 'curl' }
   if (!(Get-Command $CurlCommand -ErrorAction SilentlyContinue)) { throw "$CurlCommand is required for OSS upload." }
   $Bucket = [string]$Creds.bucket
@@ -1393,7 +1411,8 @@ function Invoke-OssPutWithSts {
   Write-Host "oss-put-url=$PutUrl"
   # Windows curl (Schannel) often fails OSS TLS with CERT_E_REVOCATION_FAILURE;
   # --ssl-no-revoke skips CRL/OCSP while still verifying the certificate chain.
-  $CurlArgs = @('-fsS', '-X', 'PUT', '-T', $File)
+  $CurlArgs = @('-f', '-X', 'PUT', '-T', $File)
+  if ([IO.Path]::GetExtension($File) -ne '.apk') { $CurlArgs = @('-sS') + $CurlArgs }
   if ($env:OS -eq 'Windows_NT') { $CurlArgs = @('--ssl-no-revoke') + $CurlArgs }
   $CurlArgs += @(
     '-H', "Date: $Date"
@@ -1402,8 +1421,10 @@ function Invoke-OssPutWithSts {
     '-H', "Authorization: $Auth"
     $PutUrl
   )
+  $Timer = [Diagnostics.Stopwatch]::StartNew()
   & $CurlCommand @CurlArgs
-  if ($LASTEXITCODE -ne 0) { throw "OSS upload failed" }
+  if ($LASTEXITCODE -ne 0) { throw "OSS upload failed (curl exit code $LASTEXITCODE)" }
+  Write-Host "oss-upload=ok bytes=$Bytes elapsed-ms=$($Timer.ElapsedMilliseconds)"
 }
 
 function Write-SafeOssReceipt {
@@ -1461,6 +1482,12 @@ function Invoke-UploadBuild {
     Test-BundleZip $FullPath $false | Out-Null
     Assert-H5CompatibilityReview $CompatibilityReviewed
   } elseif ($Extension -ne '.apk') { throw 'build package must be .zip or .apk' }
+  Assert-OssPutSize (Get-Item -LiteralPath $FullPath).Length
+  if ($Extension -eq '.apk') {
+    $Abis = Get-ApkAbis $FullPath
+    $Bit = if ($ApkBit) { $ApkBit } else { if ($Abis.Has64) { 64 } elseif ($Abis.Has32) { 32 } else { 0 } }
+    if ($Bit -notin @(32, 64)) { throw 'Unable to detect APK bitness; pass 32 or 64 after the APK path.' }
+  }
   Need-Token
   $Creds = Get-OssUploadCredentials -Suffix $Extension
   Invoke-OssPutWithSts -File $FullPath -Creds $Creds
@@ -1471,9 +1498,6 @@ function Invoke-UploadBuild {
     else {
       if (!(Test-Path $File)) { Write-DefaultManifest }
       $Data = Get-Content $File -Raw | ConvertFrom-Json
-      $Abis = Get-ApkAbis $FullPath
-      $Bit = if ($ApkBit) { $ApkBit } else { if ($Abis.Has64) { 64 } elseif ($Abis.Has32) { 32 } else { 0 } }
-      if ($Bit -notin @(32, 64)) { throw 'Unable to detect APK bitness; pass 32 or 64 after the APK path.' }
       $Url = [string]$Creds.url
       if ([string]::IsNullOrWhiteSpace($Url) -and $Creds.domain -and $Creds.key) { $Url = "$(if ($Creds.protocol) { $Creds.protocol } else { 'https://' })$($Creds.domain)/$(([string]$Creds.key).TrimStart('/'))" }
       $Resources = @($Data.apkInfo.apkResources | Where-Object { [int]$_.bit -ne $Bit })

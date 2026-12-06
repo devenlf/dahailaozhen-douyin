@@ -1,15 +1,25 @@
 import {
-  _decorator, Component, Game, ResolutionPolicy, game, screen, sys, view,
+  _decorator, Component, Game, ResolutionPolicy, director, game, screen, sys, view,
 } from 'cc'
 import {
   boomFirepower, boomSupply, coinSupport, disabledAds, disasterAid, endlessRevive, escapeSupply,
-  loadRewardedAds, newAdRewardRequest, persistAdReward,
+  hasGrantedAdReward, loadRewardedAds, mechaTrial, newAdRewardRequest, persistAdReward,
   type AdPlacement, type AdRewardRequest, type DurableAdState, type RewardedAds,
 } from './Ads'
 import {
-  BOOM_CFG, CAMERA_CFG, ENDLESS_CFG, HAY_CFG, LEVELS, SCENES, SKILL_TREE, TOOLS,
+  GameFunnel, trackAd, trackAdFreeClaim, trackAssetsError, trackAssetsLoaded, trackEndlessFinish, trackEndlessStageClear,
+  trackClearTime, trackIap, trackLevelClear, trackLevelStart, trackLevelTimeup, trackMechaSkinToggle, trackNeedleExposed, trackPage, trackSkillBuy,
+} from './Analytics'
+import {
+  AD_FREE_PRODUCT, H5IapClient, MECHA_SKIN_PRODUCT, type IapPayOutcome, type IapProduct,
+} from './Iap'
+import {
+  BOOM_CFG, CAMERA_CFG, DISASTER_DATA, ENDLESS_CFG, HAY_CFG, LEVELS, SCENES, SKILL_TREE, TOOLS,
 } from './game/config'
-import { EndlessRun, LeaderboardStore, type GuideCardView } from './game/modes'
+import { EndlessRun, type GuideCardView } from './game/modes'
+import {
+  LEGACY_LEADERBOARD_KEY, ProfileStore, recordModeOf, RunTracker, TITLE_BY_ID, type ClearOutcome,
+} from './game/profile'
 import { GameSession } from './game/session'
 import type { PlayerInput } from './game/systems'
 import { Sfx, type SfxName } from './Sfx'
@@ -50,6 +60,7 @@ const DEFAULT_SETTINGS: GameSettings = {
   cameraDistance: CAMERA_CFG.pullback,
   layout: 'auto',
   renderMode: 'standard',
+  mechaSkin: true,
 }
 
 @_decorator.ccclass('NeedleGame')
@@ -57,11 +68,33 @@ export class Boot extends Component {
   private world!: World
   private sfx!: Sfx
   private domUi!: DomUi
-  private readonly leaderboard = new LeaderboardStore()
+  // Local "my records" + titles (replaces the old local leaderboard; 233 H5 has no cloud ranking).
+  private readonly profile = new ProfileStore({
+    getItem: key => sys.localStorage.getItem(key),
+    setItem: (key, value) => sys.localStorage.setItem(key, value),
+  })
+  private readonly runTracker = new RunTracker(this.profile)
+  private profileNextSaveAt = 0
+  private profileSaveFails = 0
+  private lastClear: (ClearOutcome & { runId: string }) | null = null
+  private readonly pendingTitles: string[] = []
+  private nextTitleToastAt = 0
+  private readonly funnel = new GameFunnel()
+  private iapFlowAttempt = 0
+  private iapFlowStartedAt = 0
+  private iapFlowSource: UiPage = 'home'
+  private readonly iapFlowResults = new Set<string>()
+  private readonly iapFlowOrderContext = new Map<string, { startedAt: number; source: UiPage }>()
 
   private ads: RewardedAds = disabledAds
   private activeReward: AdRewardRequest | null = null
   private adLedger: DurableAdState = {}
+  private readonly iap = new H5IapClient(sys.localStorage, outcome => this.onIapChange(outcome))
+  private iapPending = false
+  private iapNotice = ''
+  private iapNoticeUid = ''
+  private iapAuthRefreshQueued = false
+  private paidAwaitingAccount: IapPayOutcome | null = null
 
   private settings: GameSettings = { ...DEFAULT_SETTINGS }
   private readonly saves: Record<string, any> = {}
@@ -99,10 +132,12 @@ export class Boot extends Component {
   private pressedFire = false
   private pressedInteract = false
   private pressedCannon = false
+  private pressedPlasma = false
 
   private cleanupDomListeners: (() => void) | null = null
 
   start() {
+    this.funnel.start(sys.localStorage)
     this.fitScreen()
     this.loadPersistentState()
 
@@ -128,10 +163,20 @@ export class Boot extends Component {
       onOpenLeaderboard: () => this.changePage('leaderboard', ''),
       onOpenSaves: () => this.changePage('saves', ''),
       onDeleteSave: slotKey => this.deleteSaveSlot(slotKey),
+      onEquipTitle: id => {
+        if (this.profile.equip(id)) this.saveProfile()
+        this.domUi.invalidate()
+      },
+      onMarkTitlesSeen: ids => {
+        this.profile.markSeen(ids)
+        this.saveProfile()
+      },
+      onStartRecordMode: modeId => this.startRecordMode(modeId),
 
       onFinishIntro: () => {
         if (this.run?.guide) {
           this.run.guide.finishIntro()
+          this.run.wantSave = true
           this.saveCurrent()
         }
         this.changePage('playing', '')
@@ -141,6 +186,7 @@ export class Boot extends Component {
       onReturnEntrance: () => {
         if (!this.run) return
         this.run.player.returnToEntrance()
+        this.run.wantSave = true
         this.saveCurrent()
         this.showToast('已返回安全点')
         this.changePage('playing', '')
@@ -154,6 +200,7 @@ export class Boot extends Component {
         const target = this.restartTarget
         this.restartTarget = null
         if (!target) return
+        this.funnel.leaveRun('restart')
         if (target.endless || target.levelId === 'endless') {
           this.startEndless(true)
         } else {
@@ -177,6 +224,9 @@ export class Boot extends Component {
           this.domUi.invalidate()
         }
       },
+      onFirePlasma: () => {
+        this.pressedPlasma = true
+      },
 
       onOpenBonusModal: () => this.openBonusModal(),
       onCloseOverlay: () => this.changePage(this.overlayReturn, ''),
@@ -185,11 +235,18 @@ export class Boot extends Component {
       onWatchFirepower: buffId => { void this.watchFirepower(buffId) },
       onWatchEndlessRevive: () => { void this.watchEndlessRevive() },
       onWatchDisasterAid: offerId => { void this.watchDisasterAid(offerId) },
+      onWatchMechaTrial: () => { void this.watchMechaTrial() },
       onCancelAdWait: () => this.cancelActiveAd(),
+      onBuyAdFree: () => { void this.buyAdFreePass() },
+      onBuyMechaSkin: () => { void this.buyMechaSkin() },
+      onToggleMechaSkin: enabled => this.toggleMechaSkin(enabled),
+      onRetryIapInit: () => { void this.refreshIap(true) },
+      onCloseAdFreeDialog: () => this.closeAdFreeDialog(),
 
       onEndlessBeginStage: () => {
         if (!this.endlessRun) return
         this.endlessRun.begin()
+        if (this.run) this.run.wantSave = true
         this.saveEndless()
         this.changePage('playing', '')
       },
@@ -199,6 +256,7 @@ export class Boot extends Component {
       onContinuePostClear: () => {
         if (!this.run) return
         this.run.continueAfterClear()
+        this.run.wantSave = true
         this.saveCurrent()
         this.changePage('playing', '')
       },
@@ -213,16 +271,20 @@ export class Boot extends Component {
     })
 
     this.bindDomEvents()
+    view?.on?.('canvas-resize', this.onEngineCanvasResize, this)
     game.on(Game.EVENT_HIDE, this.onHide, this)
     game.on(Game.EVENT_SHOW, this.onShow, this)
 
     this.refreshAds()
+    void this.refreshIap()
     void this.loadAssets()
   }
 
   onDestroy() {
+    this.funnel.pageHide()
     this.activeReward = null
     this.ads.cancel?.()
+    view?.off?.('canvas-resize', this.onEngineCanvasResize, this)
     game.off(Game.EVENT_HIDE, this.onHide, this)
     game.off(Game.EVENT_SHOW, this.onShow, this)
     this.cleanupDomListeners?.()
@@ -231,16 +293,61 @@ export class Boot extends Component {
     this.domUi?.dispose()
   }
 
+  private inFitScreen = false
+
+  private onEngineCanvasResize() {
+    this.fitScreen()
+  }
+
   private fitScreen() {
-    const dpr = Math.max(1, screen.devicePixelRatio || 1)
-    const targetDpr = this.isMobileLayout() ? Math.min(1.35, dpr) : Math.min(1.75, dpr)
-    const scale = Math.min(1, targetDpr / dpr)
-    if (typeof (screen as any).resolutionScale === 'number' && Math.abs((screen as any).resolutionScale - scale) > 0.02) {
-      ;(screen as any).resolutionScale = scale
+    if (this.inFitScreen) return
+    const ws = screen.windowSize
+    if (!ws || !ws.width || !ws.height) return
+    this.inFitScreen = true
+    try {
+      const dpr = Math.max(1, screen.devicePixelRatio || (typeof window !== 'undefined' ? window.devicePixelRatio : 1) || 1)
+      const lowMode = this.settings.renderMode === 'low' || this.autoLowQuality
+      const renderScale = lowMode
+        ? (dpr > 1.05 ? Math.min(0.65, 1.0 / dpr) : 0.75)
+        : Math.min(1, 2.0 / dpr)
+
+      const { width, height } = ws
+      const policy = width * 540 >= height * 960 ? ResolutionPolicy.FIXED_HEIGHT : ResolutionPolicy.FIXED_WIDTH
+      view.setDesignResolutionSize(960, 540, policy)
+
+      // Cocos 3.8.8 commented out screen.resolutionScale and Forward/Builtin pipelines without PostProcess
+      // render directly to camera.window.framebuffer at swapchain size. Resize director.root (mainWindow +
+      // swapchain + Camera) after setDesignResolutionSize while keeping GameCanvas CSS stretched to 100%.
+      const renderW = Math.max(2, Math.round(width * renderScale))
+      const renderH = Math.max(2, Math.round(height * renderScale))
+      const canvas = (game as { canvas?: HTMLCanvasElement | null }).canvas
+      const root = director?.root as {
+        resize?: (w: number, h: number) => void
+        mainWindow?: { width: number; height: number }
+        pipeline?: { shadingScale?: number }
+      } | null
+      if (
+        root?.resize &&
+        (root.mainWindow?.width !== renderW ||
+          root.mainWindow?.height !== renderH ||
+          (canvas && (canvas.width !== renderW || canvas.height !== renderH)))
+      ) {
+        root.resize(renderW, renderH)
+      }
+      if (root?.pipeline && typeof root.pipeline.shadingScale === 'number' && root.pipeline.shadingScale !== 1) {
+        root.pipeline.shadingScale = 1
+      }
+      if (canvas) {
+        if (canvas.width !== renderW) canvas.width = renderW
+        if (canvas.height !== renderH) canvas.height = renderH
+        if (canvas.style) {
+          canvas.style.width = '100%'
+          canvas.style.height = '100%'
+        }
+      }
+    } finally {
+      this.inFitScreen = false
     }
-    const { width, height } = screen.windowSize
-    const policy = width * 540 >= height * 960 ? ResolutionPolicy.FIXED_HEIGHT : ResolutionPolicy.FIXED_WIDTH
-    view.setDesignResolutionSize(960, 540, policy)
   }
 
   private isMobileLayout(): boolean {
@@ -256,8 +363,31 @@ export class Boot extends Component {
     return false
   }
 
+  private autoLowQuality = false
+  private slowFrameAcc = 0
+  private slowFrameCount = 0
+  private lastAutoSaveAt = -10
+  private wantSaveSince = -1
+  private autoSaveFailCount = 0
+  // Run whose clear (leaderboard/analytics/save) was already recorded; guards the result self-heal.
+  private resultHandledFor: GameSession | null = null
+  private readonly loggedFrameErrors = new Set<string>()
+  private autoSaveRetryAt = -1
+  private readonly emptyWorldTags: WorldProjectedTag[] = []
+
+  private resetAutoSaveState() {
+    this.wantSaveSince = -1
+    this.autoSaveFailCount = 0
+    this.autoSaveRetryAt = -1
+  }
+
   private applySettingsToRuntime() {
-    if (this.world) this.world.cameraDist = this.settings.cameraDistance
+    if (this.settings.renderMode === 'low') this.autoLowQuality = false
+    if (this.world) {
+      this.world.cameraDist = this.settings.cameraDistance
+      this.world.lowQuality = this.settings.renderMode === 'low' || this.autoLowQuality
+    }
+    this.fitScreen()
     if (this.sfx) this.sfx.muted = !this.settings.sound
     if (this.run?.tutorial) this.run.tutorial.enabled = this.settings.tutorial
   }
@@ -295,6 +425,109 @@ export class Boot extends Component {
     } catch {
       this.endlessSave = null
     }
+
+    this.initProfile()
+  }
+
+  /** Reload the profile, import the old leaderboard/cleared saves once, and count today as a play day. */
+  private initProfile() {
+    try {
+      this.profile.data = this.profile.load()
+      let legacy: any = null
+      try {
+        const raw = sys.localStorage.getItem(LEGACY_LEADERBOARD_KEY)
+        if (raw) legacy = JSON.parse(raw)
+      } catch {
+        legacy = null
+      }
+      const granted = this.profile.migrate(legacy, this.saves)
+      this.profile.markDay()
+      this.announceTitles([...granted, ...this.profile.checkTitles()])
+      this.saveProfile()
+    } catch (err) {
+      console.error('[HayGame] profile init', err)
+    }
+  }
+
+  /**
+   * Profile writes are small and independent of level saves: at most every 30 s while playing,
+   * right away on clears/unlocks/equip/hide, and backed off (10 s -> 120 s) while storage fails.
+   */
+  private saveProfile(): boolean {
+    const ok = this.profile.save()
+    if (ok) {
+      this.profileSaveFails = 0
+      this.profileNextSaveAt = this.time + 30
+    } else {
+      this.profileSaveFails = Math.min(5, this.profileSaveFails + 1)
+      this.profileNextSaveAt = this.time + Math.min(120, 10 * Math.pow(2, this.profileSaveFails - 1))
+    }
+    return ok
+  }
+
+  private announceTitles(ids: string[]) {
+    for (const id of ids) if (TITLE_BY_ID[id] && !this.pendingTitles.includes(id)) this.pendingTitles.push(id)
+    if (ids.length && this.profileSaveFails === 0) this.profileNextSaveAt = Math.min(this.profileNextSaveAt, this.time + 1)
+  }
+
+  /** Show queued title unlocks one by one (never on the loading screen). */
+  private flushTitleToasts() {
+    if (!this.pendingTitles.length || !this.domUi || this.page === 'loading' || this.page === 'error') return
+    if (this.time < this.nextTitleToastAt) return
+    if (this.pendingTitles.length > 4) {
+      const rest = this.pendingTitles.splice(0)
+      const first = TITLE_BY_ID[rest[0]]
+      if (first) this.domUi.pushTitleToast?.(first.name, first.rarity, `等 ${rest.length} 个称号`, first.icon)
+    } else {
+      const def = TITLE_BY_ID[this.pendingTitles.shift() as string]
+      if (def) this.domUi.pushTitleToast?.(def.name, def.rarity, '', def.icon)
+    }
+    this.nextTitleToastAt = this.time + 1.1
+  }
+
+  private startRecordMode(modeId: string) {
+    if (modeId === 'endless') this.startEndless(false)
+    else if (modeId === 'barn_test') this.startTutorial()
+    else if (LEVELS[modeId]) this.enterLevel(modeId, false)
+  }
+
+  private recordProfileClear(run: GameSession) {
+    const mode = recordModeOf(run.levelId)
+    const suc = run.stats.success
+    if (!mode || !suc) return
+    let sec = suc.playTime
+    if (run.siege) sec = suc.searchTime ?? suc.playTime
+    if (run.disaster?.result) sec = run.disaster.result.ticks / DISASTER_DATA.hz
+    const now = new Date()
+    const pickedAt = run.stats.needlePickedAt
+    const out = this.profile.recordClear({
+      mode,
+      runId: run.runId,
+      ms: Math.round(sec * 1000),
+      at: now.getTime(),
+      hour: now.getHours(),
+      needle: run.needle.state === 'placed',
+      clearedPct: suc.clearedPercent,
+      quickReturnSec: !run.escape && !run.disaster && typeof pickedAt === 'number' ? suc.playTime - pickedAt : null,
+      intercepted: run.siege ? run.siege.intercepted : undefined,
+      failures: run.disaster?.result ? run.disaster.result.failures : undefined,
+      interrupts: run.monster ? this.runTracker.interrupts : undefined,
+      aided: run.chestBonus.count > 0,
+    })
+    trackClearTime(run.levelId, sec, run.chestBonus.count > 0)
+    if (out.recorded) this.lastClear = { ...out, runId: run.runId }
+    this.announceTitles(out.titles)
+    this.saveProfile()
+  }
+
+  private recordProfileEndless() {
+    const er = this.endlessRun
+    if (!er) return
+    const r = er.result()
+    const out = this.profile.recordEndless(er.runId, r.cleared, r.ms, er.reviveUsed, er.ranks())
+    if (out.recorded) this.lastClear = { ...out, runId: er.runId }
+    this.announceTitles(out.titles)
+    this.saveProfile()
   }
 
   private persistSettings() {
@@ -302,6 +535,188 @@ export class Boot extends Component {
       sys.localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings))
     } catch {
       // ignore storage quota errors
+    }
+  }
+
+  private hasAdFreePass(): boolean {
+    return !this.iapAuthRefreshQueued && this.iap.hasAdFreePass
+  }
+
+  private hasMechaSkin(): boolean {
+    return !this.iapAuthRefreshQueued && this.iap.hasMechaSkin
+  }
+
+  private isMechaSkinEnabled(): boolean {
+    return this.hasMechaSkin() && (this.settings.mechaSkin ?? true)
+  }
+
+  private syncRunMecha(autoEquipOnUnlock = false) {
+    if (!this.run) return
+    this.run.syncPermanentMecha(this.isMechaSkinEnabled(), autoEquipOnUnlock)
+  }
+
+  private toggleMechaSkin(enabled: boolean) {
+    this.settings = { ...this.settings, mechaSkin: enabled }
+    this.persistSettings()
+    trackMechaSkinToggle(enabled)
+    this.syncRunMecha(enabled)
+    this.saveCurrent()
+    this.showToast(enabled ? '已切换为「超载蓝焰 · 焚烧器」' : '已切换为原版焚烧器外观', 2.5)
+    this.domUi?.invalidate()
+  }
+
+  private async refreshIap(showFeedback = false, forceLogin = false) {
+    this.iapAuthRefreshQueued = false
+    const status = await this.iap.ensureReady(forceLogin || showFeedback)
+    if (!this.isValid) return
+    this.syncRunMecha(false)
+    if (status !== 'ready' && this.paidAwaitingAccount) this.showIapOutcome(this.paidAwaitingAccount)
+    if (showFeedback && !this.paidAwaitingAccount) {
+      if (status === 'ready') {
+        this.iapNotice = this.hasAdFreePass()
+          ? '当前账号的永久免广告卡（含超载蓝焰皮肤）已开通。'
+          : this.hasMechaSkin()
+          ? `当前账号已解锁「超载蓝焰」，也可随时开通 ${AD_FREE_PRODUCT.priceText} 永久免广告卡。`
+          : '233 支付环境已就绪，可正常购买。'
+      }
+      else if (status === 'login_failed') this.iapNotice = '233 账号登录失败，请重新打开游戏后再试。'
+      else this.iapNotice = '当前环境暂不支持购买，请在 233 乐园 App 内使用。'
+    }
+    this.domUi?.invalidate()
+    return status
+  }
+
+  private onIapChange(outcome?: IapPayOutcome) {
+    if (outcome) this.recordIapOutcome(outcome)
+    if (!this.isValid) return
+    if (this.iapNoticeUid !== this.iap.uid) {
+      this.clearIapFeedback()
+      this.iapNoticeUid = this.iap.uid
+    }
+    this.syncRunMecha(false)
+    if (this.paidAwaitingAccount && this.iap.readyStatus === 'ready') {
+      const paid = this.paidAwaitingAccount
+      this.paidAwaitingAccount = null
+      const ownedNow = paid.productCode === MECHA_SKIN_PRODUCT.productCode ? this.hasMechaSkin() : this.hasAdFreePass()
+      if (paid.uid === this.iap.uid && ownedNow) this.showIapOutcome(paid)
+    }
+    if (outcome && !this.iapAuthRefreshQueued &&
+      (outcome.uid === this.iap.uid || (outcome.kind === 'success' && !this.iap.uid))) this.showIapOutcome(outcome)
+    this.domUi?.invalidate()
+  }
+
+  private clearIapFeedback() {
+    if (this.notice === this.iapNotice) this.notice = ''
+    if (
+      this.toastText === '永久免广告卡已开通，所有激励奖励免看直接领！' ||
+      this.toastText === '永久免广告卡已开通，并获赠「超载蓝焰」超级武器！' ||
+      this.toastText === '「超载蓝焰 · 焚烧器」已永久解锁并装备！' ||
+      this.toastText === '支付已成功，账号同步暂未完成，请重试连接。'
+    ) {
+      this.toastUntil = 0
+    }
+    this.iapNotice = ''
+  }
+
+  private showIapOutcome(outcome: IapPayOutcome) {
+    this.recordIapOutcome(outcome)
+    if (outcome.kind !== 'success' && this.paidAwaitingAccount && !this.iap.uid) {
+      this.showIapOutcome(this.paidAwaitingAccount)
+      return
+    }
+    if (outcome.kind === 'success' && !this.iap.uid) {
+      this.paidAwaitingAccount = outcome
+      this.iapNotice = '支付已成功，权益已保存在本设备，账号同步暂未完成。请点「重试连接」或重新进入游戏查看已开通权益，无需再次购买。'
+      this.notice = this.iapNotice
+      this.showToast('支付已成功，账号同步暂未完成，请重试连接。', 6)
+      this.domUi?.invalidate()
+      return
+    }
+    if (outcome.uid && outcome.uid !== this.iap.uid) return
+    this.iapNotice = outcome.message
+    this.notice = outcome.message
+    if (outcome.kind === 'success') {
+      this.paidAwaitingAccount = null
+      if (this.settings.mechaSkin === false) {
+        this.settings = { ...this.settings, mechaSkin: true }
+        this.persistSettings()
+      }
+      this.syncRunMecha(true)
+      this.saveCurrent()
+      this.sfx?.play('confirm')
+      const toast =
+        outcome.productCode === MECHA_SKIN_PRODUCT.productCode
+          ? '「超载蓝焰 · 焚烧器」已永久解锁并装备！'
+          : '永久免广告卡已开通，并获赠「超载蓝焰」超级武器！'
+      this.showToast(toast, 4.0)
+    }
+    this.domUi?.invalidate()
+  }
+
+  private closeAdFreeDialog() {
+    if (!this.iapPending && this.iap.recovery === 'none' && !this.paidAwaitingAccount) {
+      this.clearIapFeedback()
+      this.domUi?.invalidate()
+    }
+  }
+
+  private async buyAdFreePass() {
+    await this.buyIapProduct(AD_FREE_PRODUCT)
+  }
+
+  private async buyMechaSkin() {
+    await this.buyIapProduct(MECHA_SKIN_PRODUCT)
+  }
+
+  private async buyIapProduct(product: IapProduct) {
+    if (this.iapPending || this.activeReward) {
+      this.funnel.purchase('busy', this.page)
+      return
+    }
+
+    this.iapFlowAttempt++
+    this.iapFlowStartedAt = Date.now()
+    this.iapFlowSource = this.page
+    this.funnel.purchase('attempt', this.iapFlowSource)
+    this.iapPending = true
+    this.iapNotice = ''
+    this.notice = ''
+    this.clearInputs()
+    this.domUi?.invalidate()
+    trackIap('request', product.productCode, product.price)
+
+    try {
+      const outcome = await this.iap.purchase(product)
+      this.recordIapOutcome(outcome)
+      // Do not lose a host account switch that happened while the native panel was open.
+      if (this.iapAuthRefreshQueued) await this.refreshIap(false, true)
+      if (!this.isValid) return
+      this.showIapOutcome(outcome)
+    } finally {
+      this.iapPending = false
+      if (this.isValid) this.domUi?.invalidate()
+    }
+  }
+
+  private recordIapOutcome(outcome: IapPayOutcome) {
+    // Order IDs remain in memory for deduplication only; they are never sent to analytics.
+    const key = `${outcome.cpOrderId || `attempt_${this.iapFlowAttempt}`}:${outcome.kind}`
+    if (this.iapFlowResults.has(key)) return
+    if (this.iapFlowResults.size >= 64) this.iapFlowResults.delete(this.iapFlowResults.values().next().value!)
+    this.iapFlowResults.add(key)
+    let context = { startedAt: this.iapFlowStartedAt, source: this.iapFlowSource }
+    if (outcome.cpOrderId) {
+      const original = this.iapFlowOrderContext.get(outcome.cpOrderId)
+      if (original) context = original
+      else {
+        if (this.iapFlowOrderContext.size >= 64) this.iapFlowOrderContext.delete(this.iapFlowOrderContext.keys().next().value!)
+        this.iapFlowOrderContext.set(outcome.cpOrderId, context)
+      }
+    }
+    const prod = outcome.productCode === MECHA_SKIN_PRODUCT.productCode ? MECHA_SKIN_PRODUCT : AD_FREE_PRODUCT
+    this.funnel.purchase(outcome.kind, context.source, Math.max(0, Date.now() - context.startedAt))
+    if (outcome.kind !== 'busy' && outcome.kind !== 'owned') {
+      trackIap(outcome.kind === 'storage_error' ? 'error' : outcome.kind, prod.productCode, prod.price)
     }
   }
 
@@ -314,15 +729,19 @@ export class Boot extends Component {
   }
 
   private async loadAssets() {
+    const loadStartMs = Date.now()
     this.domUi.render(this.buildUiState(0, null))
     try {
       await Promise.all([this.world.load(), this.sfx.load()])
       if (!this.isValid) return
+      trackAssetsLoaded(Date.now() - loadStartMs)
+      this.funnel.assetsReady(Date.now() - loadStartMs)
       this.world.setMenuPose()
       this.changePage('home', '')
     } catch (err) {
       console.error(err)
       if (!this.isValid) return
+      trackAssetsError()
       this.changePage('error', '场景与模型资源加载失败，请刷新重试。')
     }
   }
@@ -340,16 +759,36 @@ export class Boot extends Component {
     this.pressedFire = false
     this.pressedInteract = false
     this.pressedCannon = false
-    this.domUi?.touchPad.resetTouches()
-    this.sfx?.setFlame(false)
+    this.pressedPlasma = false
+    this.run?.clearPendingInputs()
+    this.domUi?.touchPad?.resetTouches()
+    this.sfx?.setFlame?.(false)
+  }
+
+  private logFrameError(where: string, err: unknown) {
+    const msg = `${where}: ${err instanceof Error ? err.message : String(err)}`
+    if (this.loggedFrameErrors.has(msg)) return
+    this.loggedFrameErrors.add(msg)
+    console.error('[HayGame]', msg, err)
   }
 
   private changePage(next: UiPage, notice = this.notice) {
+    this.funnel.pageChanged(next)
+    if (next === 'playing') this.profile.markDay()
     this.page = next
     this.notice = notice
     this.clearInputs()
+    this.trackVirtualPage(next)
     this.domUi.invalidate()
     this.domUi.render(this.buildUiState(0, this.currentGuideCard(0)))
+  }
+
+  private trackVirtualPage(page: UiPage) {
+    if (page === 'home' || page === 'scenes' || page === 'shop' || page === 'endless' || page === 'leaderboard' || page === 'saves') {
+      trackPage(`/${page}`)
+    } else if (page === 'playing' || page === 'result') {
+      trackPage(`/${page}/${this.run?.levelId || 'unknown'}`)
+    }
   }
 
   private showToast(text: string, duration = 3.0) {
@@ -379,6 +818,7 @@ export class Boot extends Component {
   }
 
   private enterLevel(levelId: string, fresh: boolean) {
+    this.funnel.chooseMode(levelId)
     this.endlessRun = null
     const existing = !fresh ? this.saves[levelId] : null
     let session: GameSession
@@ -401,12 +841,17 @@ export class Boot extends Component {
 
     if (session.tutorial) session.tutorial.enabled = this.settings.tutorial
     this.run = session
+    this.resetAutoSaveState()
+    this.syncRunMecha(false)
     this.shouts.length = 0
     this.toastText = ''
     this.world.reset()
     this.shownStraws = session.displayRemaining()
     this.nextCountRefresh = 0
-    this.saveCurrent()
+    if (!this.saveCurrent() && !restored) session.wantSave = true
+    trackLevelStart(levelId, restored)
+    this.funnel.beginRun(levelId, restored, session.clearedPercent(), session.guide?.done,
+      session.state === 'result' ? 'result' : session.state === 'timeup' ? 'timeup' : 'playing')
 
     if (session.guide?.needsIntro()) {
       this.changePage('intro', '')
@@ -426,13 +871,14 @@ export class Boot extends Component {
 
   // ==================== Endless 7-Stage Flow ====================
   private startEndless(fresh: boolean) {
+    this.funnel.chooseMode('E01')
     if (!fresh && this.endlessSave && this.endlessSave.status !== 'ended' && this.endlessSave.status !== 'complete') {
       try {
         const er = EndlessRun.restore(this.endlessSave)
         let stSession: GameSession | null = null
-        const rawStage = sys.localStorage.getItem(ENDLESS_STAGE_KEY)
-        if (rawStage) {
-          const parsedStage = JSON.parse(rawStage)
+        const rawStage = this.endlessSave.stage ? null : sys.localStorage.getItem(ENDLESS_STAGE_KEY)
+        if (this.endlessSave.stage || rawStage) {
+          const parsedStage = this.endlessSave.stage || JSON.parse(rawStage!)
           if (parsedStage?.levelId === er.levelId()) {
             stSession = GameSession.fromSnapshot(parsedStage)
           }
@@ -448,9 +894,15 @@ export class Boot extends Component {
         stSession.adSource = er
         this.endlessRun = er
         this.run = stSession
+        this.resetAutoSaveState()
+        this.syncRunMecha(false)
         this.world.reset()
         this.shownStraws = stSession.displayRemaining()
         this.nextCountRefresh = 0
+        trackLevelStart(`endless_${er.levelId()}`, true)
+        const restoredState = er.status === 'break' || stSession.state === 'result' ? 'result'
+          : er.status === 'failed' || stSession.state === 'timeup' ? 'timeup' : 'playing'
+        this.funnel.beginRun(stSession.levelId, true, stSession.clearedPercent(), stSession.guide?.done, restoredState)
         this.changePage(er.status === 'playing' ? 'playing' : 'endless', '')
         return
       } catch {
@@ -468,12 +920,16 @@ export class Boot extends Component {
     stSession.adSource = er
     this.endlessRun = er
     this.run = stSession
+    this.resetAutoSaveState()
+    this.syncRunMecha(false)
     this.shouts.length = 0
     this.toastText = ''
     this.world.reset()
     this.shownStraws = stSession.displayRemaining()
     this.nextCountRefresh = 0
-    this.saveEndless()
+    if (!this.saveEndless()) stSession.wantSave = true
+    trackLevelStart(`endless_${er.levelId(1)}`, false)
+    this.funnel.beginRun(stSession.levelId, false)
     this.changePage('endless', '')
   }
 
@@ -490,15 +946,20 @@ export class Boot extends Component {
     })
     nextSession.adSource = this.endlessRun
     this.run = nextSession
+    this.resetAutoSaveState()
+    this.syncRunMecha(false)
     this.world.reset()
     this.shownStraws = nextSession.displayRemaining()
     this.nextCountRefresh = 0
-    this.saveEndless()
+    if (!this.saveEndless()) nextSession.wantSave = true
+    trackLevelStart(`endless_${this.endlessRun.levelId()}`, false)
+    this.funnel.beginRun(nextSession.levelId, false)
     this.changePage('endless', '')
   }
 
   private retryEndlessPractice() {
     if (!this.endlessRun) return
+    this.funnel.leaveRun('restart')
     const carry = this.endlessRun.retryStage()
     const retrySession = new GameSession({
       levelId: this.endlessRun.levelId(),
@@ -508,24 +969,29 @@ export class Boot extends Component {
     })
     retrySession.adSource = this.endlessRun
     this.run = retrySession
+    this.resetAutoSaveState()
+    this.syncRunMecha(false)
     this.world.reset()
     this.shownStraws = retrySession.displayRemaining()
     this.nextCountRefresh = 0
-    this.saveEndless()
+    if (!this.saveEndless()) retrySession.wantSave = true
+    this.funnel.beginRun(retrySession.levelId, false)
+    trackLevelStart(`endless_${retrySession.levelId}`, false)
     this.changePage('endless', '')
   }
 
   private finishEndlessRun() {
+    this.funnel.leaveRun('endless_finish')
     if (this.endlessRun) {
-      if (this.endlessRun.ranks() && this.endlessRun.cleared > 0) {
-        const r = this.endlessRun.result()
-        this.leaderboard.recordEndless(r.cleared, r.ms)
-      }
+      const r = this.endlessRun.result()
+      trackEndlessFinish(r.cleared, r.ms)
+      if (this.endlessRun.cleared > 0) this.recordProfileEndless()
       this.endlessRun.finish()
     }
     this.clearEndlessStorage()
     this.endlessRun = null
     this.run = null
+    this.resetAutoSaveState()
     this.world.reset()
     this.world.setMenuPose()
     this.changePage('home', '')
@@ -563,12 +1029,14 @@ export class Boot extends Component {
   private saveEndless(): boolean {
     if (!this.endlessRun || !this.run) return false
     try {
-      const eSnap = this.endlessRun.snapshot()
-      const sSnap = this.run.snapshot()
+      // Keep the run and its stage in one atomic storage write. Older split saves remain readable.
+      const eSnap = { ...this.endlessRun.snapshot(), stage: this.run.snapshot() }
+      const serialized = JSON.stringify(eSnap)
+      sys.localStorage.setItem(ENDLESS_KEY, serialized)
       this.endlessSave = eSnap
-      sys.localStorage.setItem(ENDLESS_KEY, JSON.stringify(eSnap))
-      sys.localStorage.setItem(ENDLESS_STAGE_KEY, JSON.stringify(sSnap))
       this.run.wantSave = false
+      this.resetAutoSaveState()
+      this.lastAutoSaveAt = this.time
       return true
     } catch {
       return false
@@ -582,9 +1050,12 @@ export class Boot extends Component {
     }
     try {
       const snap = this.run.snapshot()
+      const serialized = JSON.stringify(snap)
+      sys.localStorage.setItem(SAVE_PREFIX + this.run.levelId, serialized)
       this.saves[this.run.levelId] = snap
-      sys.localStorage.setItem(SAVE_PREFIX + this.run.levelId, JSON.stringify(snap))
       this.run.wantSave = false
+      this.resetAutoSaveState()
+      this.lastAutoSaveAt = this.time
       return true
     } catch {
       return false
@@ -605,6 +1076,7 @@ export class Boot extends Component {
   }
 
   private backToHome() {
+    this.funnel.leaveRun('home')
     if (this.endlessRun && this.endlessRun.status === 'complete') {
       this.clearEndlessStorage()
     } else {
@@ -612,6 +1084,7 @@ export class Boot extends Component {
     }
     this.endlessRun = null
     this.run = null
+    this.resetAutoSaveState()
     this.shouts.length = 0
     this.world.reset()
     this.world.setMenuPose()
@@ -655,9 +1128,11 @@ export class Boot extends Component {
       if (isTool) this.run.equip(id)
       this.sfx.play('confirm')
       this.saveCurrent()
+      trackSkillBuy(id, this.run.levelId)
       this.notice = ''
       this.domUi.invalidate()
     } else {
+      this.funnel.shopRejected(res.gap > 0 ? 'insufficient_coins' : 'prerequisite')
       this.notice = res.gap > 0 ? `金币不足，还差 ${res.gap} 金币` : '请先解锁前置节点'
       this.domUi.invalidate()
     }
@@ -679,8 +1154,11 @@ export class Boot extends Component {
   // ==================== 233 IAA Rewarded Video Flows (All 6 Placements) ====================
   private cancelActiveAd() {
     if (!this.activeReward) return
+    const cancelled = this.activeReward
     this.activeReward = null
     this.ads.cancel?.()
+    trackAd('cancel', cancelled.rewardCode, cancelled.quantity)
+    this.funnel.reward('cancelled', cancelled.rewardCode)
     this.notice = '已取消等待激励视频。'
     this.domUi.invalidate()
   }
@@ -693,8 +1171,56 @@ export class Boot extends Component {
     afterSuccessPage?: UiPage,
   ) {
     const run = this.run
-    if (!run || this.activeReward || run.level.tutorial || !this.ads.available(placement)) return
+    if (!run || this.activeReward || this.iapPending || run.level.tutorial) {
+      this.funnel.rewardRejected(!run ? 'no_run' : run.level.tutorial ? 'tutorial' : 'busy', placement)
+      return
+    }
+    const rewardStartedAt = Date.now()
+    this.funnel.reward('attempt', placement)
+    if (this.hasAdFreePass()) {
+      if (!this.saveCurrent()) {
+        this.funnel.rewardRejected('storage', placement)
+        this.notice = '当前无法保存进度，暂不能领取奖励。'
+        this.domUi.invalidate()
+        return
+      }
+      const rollback = run.captureRewardRollback(placement === disasterAid)
+      try {
+        if (!applyToSession(run)) {
+          rollback()
+          this.funnel.rewardRejected('precondition', placement)
+          this.notice = '当前暂不满足领取条件。'
+          this.domUi.invalidate()
+          return
+        }
+        if (!this.saveCurrent()) throw Error('Reward save failed')
+      } catch {
+        rollback()
+        this.funnel.rewardRejected('storage', placement)
+        this.notice = '奖励保存失败，本次未领取，可稍后重试。'
+        this.domUi.invalidate()
+        return
+      }
+      trackAdFreeClaim(placement, quantity)
+      this.funnel.reward('ad_free_granted', placement, Date.now() - rewardStartedAt)
+      this.sfx.play('confirm')
+      const msg = `免广告直接领：${successMsg}`
+      this.showToast(msg, 3.5)
+      this.notice = msg
+      if (afterSuccessPage) {
+        if (run.state === 'shop' && afterSuccessPage === 'playing') run.state = 'playing'
+        this.changePage(afterSuccessPage, '')
+        return
+      }
+      this.domUi.invalidate()
+      return
+    }
+    if (!this.ads.available(placement)) {
+      this.funnel.rewardRejected('unavailable', placement)
+      return
+    }
     if (!this.saveCurrent()) {
+      this.funnel.rewardRejected('storage', placement)
       this.notice = '当前无法保存进度，暂不能领取激励奖励。'
       this.domUi.invalidate()
       return
@@ -704,7 +1230,15 @@ export class Boot extends Component {
     try {
       request = newAdRewardRequest(placement, quantity)
     } catch {
+      this.funnel.rewardRejected('invalid_request', placement)
       this.notice = '激励视频暂时不可用，请稍后再试。'
+      this.domUi.invalidate()
+      return
+    }
+
+    if (hasGrantedAdReward(run.adRewards, request.requestId) || hasGrantedAdReward(this.adLedger, request.requestId)) {
+      this.funnel.rewardRejected('duplicate', placement)
+      this.notice = '该奖励已经领取，无需重复发放。'
       this.domUi.invalidate()
       return
     }
@@ -714,45 +1248,74 @@ export class Boot extends Component {
     this.clearInputs()
     this.notice = ''
     this.domUi.invalidate()
+    trackAd('request', placement, quantity)
 
+    // This means the SDK was called, not that a native impression was verified.
+    this.funnel.reward('sdk_called', placement)
     const outcome = await this.ads.show(request.rewardCode)
-    if (this.activeReward !== request || this.run !== run) return
+    if (this.activeReward !== request || this.run !== run) {
+      this.funnel.rewardRejected('stale', placement)
+      return
+    }
     this.activeReward = null
 
     if (outcome === 'completed') {
+      this.funnel.reward('video_complete', placement, Date.now() - rewardStartedAt)
+      if (hasGrantedAdReward(run.adRewards, request.requestId) || hasGrantedAdReward(this.adLedger, request.requestId)) {
+        this.funnel.rewardRejected('duplicate', placement)
+        this.notice = '该奖励已经领取，无需重复发放。'
+        this.domUi.invalidate()
+        return
+      }
+      let rewardRejection: 'precondition' | 'storage' = 'storage'
+      const rollback = run.captureRewardRollback(placement === disasterAid)
       try {
-        let grantedNow = false
-        const updatedLedger = persistAdReward(
-          this.adLedger,
+        persistAdReward(
+          run.adRewards,
           request,
           () => {
             if (!applyToSession(run)) {
+              rewardRejection = 'precondition'
               throw Error('Reward precondition failed')
             }
-            grantedNow = true
-            if (!this.saveCurrent()) {
-              throw Error('Reward save failed')
-            }
           },
-          nextLedger => {
-            sys.localStorage.setItem(AD_LEDGER_KEY, JSON.stringify(nextLedger))
+          receipt => {
+            // Keep all receipts for this saved run. Trimming the compatibility
+            // global index must not make an older granted request replayable.
+            receipt.grantedAdIds = Array.from(new Set([...(run.adRewards.grantedAdIds || []), request.requestId]))
+            run.adRewards = receipt
+            // The snapshot (or endless envelope) atomically contains both the
+            // reward mutation and its receipt. No second write decides delivery.
+            if (!this.saveCurrent()) throw Error('Reward save failed')
           },
         )
-        this.adLedger = updatedLedger
-        if (grantedNow) {
-          this.sfx.play('confirm')
-          this.showToast(successMsg, 3.5)
-          this.notice = successMsg
-          if (afterSuccessPage) {
-            if (run.state === 'shop' && afterSuccessPage === 'playing') run.state = 'playing'
-            this.changePage(afterSuccessPage, '')
-            return
-          }
-        }
       } catch {
+        rollback()
+        trackAd('fail', placement, quantity)
+        this.funnel.rewardRejected(rewardRejection, placement)
         this.notice = '奖励保存失败，本次奖励未发放。'
+        this.domUi.invalidate()
+        return
+      }
+      // Older versions use a global index. Maintain it best-effort, after the
+      // authoritative snapshot is committed; failure cannot undo a saved grant.
+      try {
+        this.adLedger = persistAdReward(this.adLedger, request, () => {}, () => {})
+        sys.localStorage.setItem(AD_LEDGER_KEY, JSON.stringify(this.adLedger))
+      } catch { /* Per-session receipts remain authoritative across restarts. */ }
+      trackAd('complete', placement, quantity)
+      this.funnel.reward('granted', placement, Date.now() - rewardStartedAt)
+      this.sfx.play('confirm')
+      this.showToast(successMsg, 3.5)
+      this.notice = successMsg
+      if (afterSuccessPage) {
+        if (run.state === 'shop' && afterSuccessPage === 'playing') run.state = 'playing'
+        this.changePage(afterSuccessPage, '')
+        return
       }
     } else {
+      trackAd(outcome === 'dismissed' ? 'dismiss' : 'fail', placement, quantity)
+      this.funnel.reward(outcome === 'dismissed' ? 'dismissed' : 'sdk_failed', placement, Date.now() - rewardStartedAt)
       this.notice = outcome === 'dismissed' ? '激励视频未完整观看，未发放奖励。' : '激励视频暂时不可用，请稍后再试。'
     }
     this.domUi.invalidate()
@@ -762,7 +1325,10 @@ export class Boot extends Component {
     if (!this.run) return
     if (this.endlessRun && this.run.adSource === this.endlessRun) {
       const bv = this.endlessRun.bonusView()
-      if (bv.status !== 'ready') return
+      if (bv.status !== 'ready') {
+        this.funnel.rewardRejected('limit', coinSupport)
+        return
+      }
       await this.runRewardedAdFlow(
         coinSupport,
         bv.amount,
@@ -772,7 +1338,10 @@ export class Boot extends Component {
       return
     }
     const bv = this.run.chestBonus.view(this.run.clearedPercent())
-    if (bv.status !== 'ready') return
+    if (bv.status !== 'ready') {
+      this.funnel.rewardRejected('busy', coinSupport)
+      return
+    }
     await this.runRewardedAdFlow(
       coinSupport,
       bv.amount,
@@ -790,7 +1359,10 @@ export class Boot extends Component {
     if (!this.run) return
     if (this.run.escape) {
       const sv = this.run.escape.supplyView()
-      if (sv.complete || !sv.next) return
+      if (sv.complete || !sv.next) {
+        this.funnel.rewardRejected('limit', escapeSupply)
+        return
+      }
       const stepNum = sv.count + 1
       const stepName = sv.next.name
       await this.runRewardedAdFlow(
@@ -803,7 +1375,10 @@ export class Boot extends Component {
     }
     if (this.run.boom) {
       const bv = this.run.boom.view()
-      if (bv.complete || !bv.next) return
+      if (bv.complete || !bv.next) {
+        this.funnel.rewardRejected('limit', boomSupply)
+        return
+      }
       const stepNum = bv.count + 1
       const stepName = bv.next.name
       await this.runRewardedAdFlow(
@@ -822,7 +1397,10 @@ export class Boot extends Component {
   }
 
   private async watchFirepower(buffId: string) {
-    if (!this.run?.boom || !this.run.boom.complete() || this.run.boom.fireCooldown > 0) return
+    if (!this.run?.boom || !this.run.boom.complete() || this.run.boom.fireCooldown > 0) {
+      this.funnel.rewardRejected(this.run?.boom?.fireCooldown ? 'cooldown' : 'not_ready', boomFirepower)
+      return
+    }
     const bName = SKILL_TREE.buffs[buffId]?.name || '狂暴火力'
     await this.runRewardedAdFlow(
       boomFirepower,
@@ -838,7 +1416,10 @@ export class Boot extends Component {
   }
 
   private async watchEndlessRevive() {
-    if (!this.endlessRun || !this.run || !this.endlessRun.canRevive()) return
+    if (!this.endlessRun || !this.run || !this.endlessRun.canRevive()) {
+      this.funnel.rewardRejected('limit', endlessRevive)
+      return
+    }
     await this.runRewardedAdFlow(
       endlessRevive,
       ENDLESS_CFG.reviveSec,
@@ -849,9 +1430,15 @@ export class Boot extends Component {
   }
 
   private async watchDisasterAid(offerId: string) {
-    if (!this.run?.disaster) return
+    if (!this.run?.disaster) {
+      this.funnel.rewardRejected('not_ready', disasterAid)
+      return
+    }
     const av = this.run.disaster.aidView()
-    if (av.status !== 'ready') return
+    if (av.status !== 'ready') {
+      this.funnel.rewardRejected(av.status === 'cooldown' ? 'cooldown' : 'limit', disasterAid)
+      return
+    }
     const stepNum = Math.min(3, this.run.disaster.aidCount + 1)
     await this.runRewardedAdFlow(
       disasterAid,
@@ -862,11 +1449,31 @@ export class Boot extends Component {
     )
   }
 
+  private async watchMechaTrial() {
+    if (!this.run || !this.run.supportsMecha()) {
+      this.funnel.rewardRejected('not_ready', mechaTrial)
+      return
+    }
+    if (this.hasMechaSkin() || this.run.mechaTrialUsed || this.run.mechaTrialSec > 0) {
+      this.funnel.rewardRejected('limit', mechaTrial)
+      return
+    }
+    await this.runRewardedAdFlow(
+      mechaTrial,
+      60,
+      target => target.activateMechaTrial(60),
+      '「超载蓝焰 · 焚烧器」60 秒试玩已激活！',
+      'playing',
+    )
+  }
+
   // ==================== App Visibility & DOM Input ====================
   private onHide() {
+    this.funnel.background()
     this.hidden = true
     this.sfx?.stopAll()
     this.clearInputs()
+    if (this.profile.dirty) this.saveProfile()
     if (this.page === 'playing' && this.run) {
       this.pauseGame()
     } else {
@@ -875,9 +1482,14 @@ export class Boot extends Component {
   }
 
   private onShow() {
+    this.funnel.foreground()
     this.hidden = false
     this.domUi?.measureViewport()
     this.domUi?.invalidate()
+    // A return from the host may follow an account switch. Revalidate outside an active purchase.
+    this.iapAuthRefreshQueued = true
+    this.clearIapFeedback()
+    if (!this.iap.isPending) void this.refreshIap(false, true)
   }
 
   private isDomInteractiveTarget(target: EventTarget | null): boolean {
@@ -889,11 +1501,9 @@ export class Boot extends Component {
   }
 
   private toTouchPadPoint(clientX: number, clientY: number): [number, number] {
+    // #hay-ui-root and .hay-touch-canvas are both fixed/inset-0 to the viewport;
+    // avoid getBoundingClientRect() on every touchmove which forces synchronous DOM reflow.
     this.domUi.syncViewportIfChanged()
-    const rect = this.domUi.touchPad.canvas.getBoundingClientRect()
-    if (rect.width > 0 && rect.height > 0) {
-      return [clientX - rect.left, clientY - rect.top]
-    }
     return [clientX, clientY]
   }
 
@@ -963,6 +1573,7 @@ export class Boot extends Component {
         e.preventDefault()
         if (this.run?.guide) {
           this.run.guide.finishIntro()
+          this.run.wantSave = true
           this.saveCurrent()
         }
         this.changePage('playing', '')
@@ -978,6 +1589,8 @@ export class Boot extends Component {
         this.pressedInteract = true
       } else if (code === 'KeyQ') {
         this.pressedCannon = true
+      } else if (code === 'KeyR') {
+        this.pressedPlasma = true
       } else if (code === 'KeyF') {
         this.pcAutoFire = !this.pcAutoFire
         if (this.pcAutoFire) this.pressedFire = true
@@ -1058,6 +1671,8 @@ export class Boot extends Component {
         this.mouseRight = true
         if (this.run.canPickNeedle || this.run.canPlaceNeedle) {
           this.pressedInteract = true
+        } else if (this.run.plasmaAvailable()) {
+          this.pressedPlasma = true
         }
       }
     }
@@ -1124,6 +1739,22 @@ export class Boot extends Component {
     window.addEventListener('mouseup', onMouseUp, true)
     window.addEventListener('wheel', onWheel, { passive: true, capture: true })
     window.addEventListener('contextmenu', onContextMenu, true)
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        if (this.run?.wantSave) this.saveCurrent()
+        this.funnel.background()
+      } else {
+        this.funnel.foreground()
+      }
+    }
+    const onPageHide = () => {
+      if (this.run?.wantSave) this.saveCurrent()
+      this.funnel.pageHide()
+    }
+    const onPageShow = () => this.funnel.pageShow()
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('pagehide', onPageHide)
+    window.addEventListener('pageshow', onPageShow)
 
     this.cleanupDomListeners = () => {
       window.removeEventListener('resize', onResize)
@@ -1139,27 +1770,18 @@ export class Boot extends Component {
       window.removeEventListener('mouseup', onMouseUp, true)
       window.removeEventListener('wheel', onWheel, true)
       window.removeEventListener('contextmenu', onContextMenu, true)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('pagehide', onPageHide)
+      window.removeEventListener('pageshow', onPageShow)
     }
   }
 
   // ==================== Per-Frame Update ====================
   private currentGuideCard(dt: number): GuideCardView | null {
     if (!this.run?.guide) return null
-    return this.run.guide.update(dt)
-  }
-
-  private recordWinLeaderboard(run: GameSession) {
-    if (!run.stats.success) return
-    const pct = `${run.stats.success.clearedPercent.toFixed(1)}% 清草`
-    if (run.levelId === 'barn_main') {
-      this.leaderboard.recordTime('classic', Math.round(run.stats.success.playTime * 1000), pct)
-    } else if (run.levelId === 'siege_classic') {
-      const sec = run.stats.success.searchTime ?? run.stats.success.playTime
-      this.leaderboard.recordTime('siege_classic', Math.round(sec * 1000), `拦截 ${run.siege?.intercepted || 0} 只`)
-    } else if (run.levelId === 'siege_boom') {
-      const sec = run.stats.success.searchTime ?? run.stats.success.playTime
-      this.leaderboard.recordTime('siege_boom', Math.round(sec * 1000), `拦截 ${run.siege?.intercepted || 0} 只`)
-    }
+    const card = this.run.guide.update(dt)
+    this.funnel.guide(this.run.guide.done, card?.id)
+    return card
   }
 
   private buildWorldTags(run: GameSession, guideCard: GuideCardView | null): WorldProjectedTag[] {
@@ -1268,23 +1890,34 @@ export class Boot extends Component {
       mobile,
       settings: this.settings,
       notice: effectiveNotice,
-      adAvailable: this.ads.available(coinSupport),
+      adAvailable: this.hasAdFreePass() || this.ads.available(coinSupport),
       adWaiting: Boolean(this.activeReward),
+      adFreeOwned: this.hasAdFreePass(),
+      mechaOwned: this.hasMechaSkin(),
+      mechaEnabled: this.settings.mechaSkin ?? true,
+      iapStatus: this.iap.readyStatus,
+      iapPending: this.iapPending,
+      iapRecovery: this.iap.recovery,
+      iapNotice: this.iapNotice,
       saves: this.saves,
       endlessSave: this.endlessSave,
       endlessRun: this.endlessRun,
       run: this.run,
-      leaderboard: this.leaderboard,
+      profile: this.profile,
+      clearInfo: this.page === 'result' && this.run && this.lastClear?.runId === this.run.runId ? this.lastClear : null,
       shownStraws: this.shownStraws,
       guideCard,
-      worldTags: this.page === 'playing' && this.run ? this.buildWorldTags(this.run, guideCard) : [],
+      worldTags: this.page === 'playing' && this.run ? this.buildWorldTags(this.run, guideCard) : this.emptyWorldTags,
       dt,
     }
   }
 
   update(dt: number) {
     if (this.hidden || !this.world || !this.domUi) return
+    this.funnel.tick()
     this.time += dt
+    this.flushTitleToasts()
+    if (this.profile.dirty && this.time >= this.profileNextSaveAt) this.saveProfile()
 
     // Decay floating shouts
     for (let i = this.shouts.length - 1; i >= 0; i--) {
@@ -1301,6 +1934,13 @@ export class Boot extends Component {
       const invY = this.settings.invertY ? -1 : 1
 
       const padPress = mobile ? this.domUi.touchPad.consumePresses() : null
+      if (padPress) {
+        if (padPress.fire) this.pressedFire = true
+        if (padPress.jump) this.pressedJump = true
+        if (padPress.interact) this.pressedInteract = true
+        if (padPress.cannon) this.pressedCannon = true
+        if (padPress.plasma) this.pressedPlasma = true
+      }
       const lx = this.lookDeltaX + (padPress ? padPress.lookX * 1.35 : 0)
       const ly = this.lookDeltaY + (padPress ? padPress.lookY * 1.35 : 0)
       this.lookDeltaX = 0
@@ -1323,18 +1963,14 @@ export class Boot extends Component {
         this.pcAutoFire ||
         this.keys.has('KeyF') ||
         (mobile && this.domUi.touchPad.fireHeld())
-      const firePressed = this.pressedFire || Boolean(padPress?.fire)
-      const jumpPressed = this.pressedJump || Boolean(padPress?.jump)
+      const firePressed = this.pressedFire
+      const jumpPressed = this.pressedJump
       const jumpHeld = this.keys.has('Space') || (mobile && this.domUi.touchPad.jumpHeld())
-      const interactPressed = this.pressedInteract || Boolean(padPress?.interact)
+      const interactPressed = this.pressedInteract
       const interactHeld = this.keys.has('KeyE') || (mobile && this.domUi.touchPad.interactHeld())
-      const cannonPressed = this.pressedCannon || Boolean(padPress?.cannon)
+      const cannonPressed = this.pressedCannon
+      const plasmaPressed = this.pressedPlasma
       const sprint = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || (mobile && Math.hypot(padMove.x, padMove.z) > 0.88)
-
-      this.pressedFire = false
-      this.pressedJump = false
-      this.pressedInteract = false
-      this.pressedCannon = false
 
       const pInput: PlayerInput = {
         moveX: mx,
@@ -1347,82 +1983,170 @@ export class Boot extends Component {
         interactPressed,
         interactHeld,
         cannonPressed,
+        plasmaPressed,
         pickRadius: mobile ? 0.24 : 0.14,
       }
 
       const prevState = run.state
-      run.frame(dt, pInput)
+      if (mx || mz) this.funnel.milestone('first_move')
+      if (fireHeld || firePressed || jumpPressed || interactPressed || cannonPressed || plasmaPressed) this.funnel.milestone('first_action')
+      const steps = run.frame(dt, pInput)
+      if (steps > 0 || run.state !== 'playing') {
+        this.pressedFire = false
+        this.pressedJump = false
+        this.pressedInteract = false
+        this.pressedCannon = false
+        this.pressedPlasma = false
+      }
+      this.funnel.progress(run.clearedPercent())
+      if (run.guide) this.funnel.guide(run.guide.done)
 
       const tDef = run.toolDef()
       firingNow = Boolean(tDef.fire && tDef.cadence === null && fireHeld && run.tools.switchTimer <= 0)
       this.sfx.setFlame(firingNow)
 
-      // Dispatch world visual & audio events
-      const events = run.popEvents()
-      for (const ev of events) {
-        if (ev.type === 'Shout') {
-          this.shouts.push({
-            id: this.shoutSeq++,
-            x: ev.x,
-            y: ev.y,
-            z: ev.z,
-            text: ev.text,
-            red: Boolean(ev.red),
-            age: 0,
-          })
-        } else if (ev.type === 'EscapePickup') {
-          this.showToast(ev.upgrade ? `收集 ${ev.name} · 解锁 ${ev.upgrade}！` : `收集 ${ev.name} +${ev.amount}`)
-        } else if (ev.type === 'EscapeIgnite') {
-          this.showToast('草墙已引燃，正在持续烧开通道！')
-        } else if (ev.type === 'TimeAdded') {
-          this.showToast(`蓝色沙漏生效：时间 +${ev.sec} 秒！`)
-        } else if (ev.type === 'DisasterNotice') {
-          this.showToast(ev.text, 3.5)
-        } else if (ev.type === 'SiegeMoved') {
-          this.showToast('警告：稻草人冲入草堆，金针位置已被转移！', 3.5)
-        } else if (ev.type === 'MonsterInterrupted') {
-          this.showToast('漂亮！击中草垛精弱点，打断埋针！', 3.0)
-        } else if (ev.type === 'NeedleStateChanged' && ev.to === 'exposed') {
-          this.showToast('叮！金针已在草堆中露出金色反光！', 3.5)
+      // Effects, audio and autosave must never stop the result switch below.
+      try {
+        // Dispatch world visual & audio events
+        const events = run.popEvents()
+        try {
+          this.runTracker.onEvents(run, events)
+          this.announceTitles(this.runTracker.tick(run))
+        } catch (err) {
+          this.logFrameError('profile tracker', err)
         }
-      }
-
-      const sfxList = this.world.handleEvents(run, events)
-      for (const sName of sfxList) {
-        if (sName !== 'flame') this.sfx.play(sName as SfxName)
-      }
-
-      if (this.time >= this.nextCountRefresh) {
-        this.shownStraws = run.displayRemaining()
-        this.nextCountRefresh = this.time + 0.15
-      }
-
-      if (run.wantSave) {
-        this.saveCurrent()
-      }
-
-      // Check mode transitions (result / timeup)
-      if (run.state === 'result' && prevState !== 'result') {
-        this.sfx.setFlame(false)
-        if (this.endlessRun && run.adSource === this.endlessRun) {
-          this.endlessRun.onCleared(run)
-          if (this.endlessRun.status === 'complete' && this.endlessRun.ranks()) {
-            const r = this.endlessRun.result()
-            this.leaderboard.recordEndless(r.cleared, r.ms)
+        for (const ev of events) {
+          if (ev.type === 'Shout') {
+            this.shouts.push({
+              id: this.shoutSeq++,
+              x: ev.x,
+              y: ev.y,
+              z: ev.z,
+              text: ev.text,
+              red: Boolean(ev.red),
+              age: 0,
+            })
+          } else if (ev.type === 'EscapePickup') {
+            this.showToast(ev.upgrade ? `收集 ${ev.name} · 解锁 ${ev.upgrade}！` : `收集 ${ev.name} +${ev.amount}`)
+          } else if (ev.type === 'EscapeIgnite') {
+            this.showToast('草墙已引燃，正在持续烧开通道！')
+          } else if (ev.type === 'TimeAdded') {
+            this.showToast(`蓝色沙漏生效：时间 +${ev.sec} 秒！`)
+          } else if (ev.type === 'DisasterNotice') {
+            this.showToast(ev.text, 3.5)
+          } else if (ev.type === 'SiegeMoved') {
+            this.showToast('警告：稻草人冲入草堆，金针位置已被转移！', 3.5)
+          } else if (ev.type === 'MonsterInterrupted') {
+            this.showToast('漂亮！击中草垛精弱点，打断埋针！', 3.0)
+          } else if (ev.type === 'NeedleStateChanged' && ev.to === 'exposed') {
+            trackNeedleExposed(run.levelId)
+            this.funnel.milestone('needle_exposed')
+            this.showToast('叮！金针已在草堆中露出金色反光！', 3.5)
+          } else if (ev.type === 'NeedleStateChanged' && ev.to === 'picked') {
+            this.funnel.milestone('needle_picked')
+          } else if (ev.type === 'PlasmaCooldown') {
+            this.showToast(`超载等离子炮充能中（还需 ${ev.wait} 秒）`, 1.4)
+          } else if (ev.type === 'MechaTrialEnded') {
+            this.syncRunMecha(false)
+            if (!this.hasMechaSkin()) {
+              this.showToast(`超载蓝焰 60 秒试玩已结束，商店仅 ${MECHA_SKIN_PRODUCT.priceText} 即可永久解锁！`, 4.2)
+            }
           }
-          this.saveEndless()
-          this.changePage('endless', '')
-          return
-        } else {
-          this.recordWinLeaderboard(run)
-          this.saveCurrent()
-          this.changePage('result', '')
-          return
         }
+
+        const sfxList = this.world.handleEvents(run, events)
+        for (const sName of sfxList) {
+          if (sName !== 'flame') this.sfx.play(sName as SfxName)
+        }
+
+        if (this.time >= this.nextCountRefresh) {
+          this.shownStraws = run.displayRemaining()
+          this.nextCountRefresh = this.time + 0.15
+        }
+
+        // Adaptive smoothness guard for low-end mobile WebViews
+        if (!this.autoLowQuality && this.settings.renderMode !== 'low' && dt > 0.005 && dt < 0.25) {
+          this.slowFrameAcc += dt
+          this.slowFrameCount++
+          if (this.slowFrameCount >= 90) {
+            if (this.slowFrameAcc / this.slowFrameCount > 0.032) {
+              this.autoLowQuality = true
+              this.applySettingsToRuntime()
+            }
+            this.slowFrameAcc = 0
+            this.slowFrameCount = 0
+          }
+        }
+
+        // Coalesce & defer mid-combat autosaves off heavy fire/mesh-rebuild frames;
+        // apply exponential backoff (5s -> 10s -> 20s -> 40s -> 60s) on storage errors
+        // so failed writes never amplify into a per-frame RLE/JSON/storage retry storm.
+        if (run.wantSave) {
+          if (this.wantSaveSince < 0) this.wantSaveSince = this.time
+          if (this.time >= this.autoSaveRetryAt) {
+            const sinceLast = this.time - this.lastAutoSaveAt
+            const waited = this.time - this.wantSaveSince
+            const quietFrame = !firingNow && run.grid.dirty.size === 0 && run.plasmaOrbs.length === 0
+            if ((sinceLast >= 5.0 && quietFrame) || waited >= 8.5) {
+              if (!this.saveCurrent()) {
+                this.autoSaveFailCount = Math.min(6, this.autoSaveFailCount + 1)
+                const backoffSec = Math.min(60, 5 * Math.pow(2, this.autoSaveFailCount - 1))
+                this.autoSaveRetryAt = this.time + backoffSec
+              }
+            }
+          }
+        } else {
+          this.resetAutoSaveState()
+        }
+      } catch (err) {
+        this.logFrameError('frame effects', err)
       }
+
+      // Check mode transitions (result / timeup). A cleared run must never stay on the
+      // playing page: besides the normal edge (prevState !== 'result'), self-heal when the
+      // state is already 'result' here (resumed from pause, restored save, or an earlier
+      // frame that threw before switching). Clear bookkeeping runs once per session.
+      if (run.state === 'result') {
+        const endless = Boolean(this.endlessRun && run.adSource === this.endlessRun)
+        if (this.resultHandledFor !== run) {
+          this.resultHandledFor = run
+          try {
+            // Guide.update stops once the needle is placed; record these observed
+            // final objectives before returning to the result page.
+            if (run.guide && run.needle.state === 'placed') {
+              this.funnel.guide([...run.guide.done, 'g_find', 'g_pick', 'g_return'])
+            }
+            this.funnel.outcome('complete')
+            this.sfx.setFlame(false)
+            if (endless && this.endlessRun) {
+              const clearedBefore = this.endlessRun.cleared
+              this.endlessRun.onCleared(run)
+              trackEndlessStageClear(this.endlessRun.cleared, run.levelId)
+              if (this.endlessRun.cleared > clearedBefore) {
+                this.profile.recordNeedle()
+                this.announceTitles(this.profile.checkTitles())
+              }
+              if (this.endlessRun.status === 'complete') this.recordProfileEndless()
+              this.saveEndless()
+            } else {
+              this.recordProfileClear(run)
+              trackLevelClear(run.levelId, run.stats.success?.playTime ?? 0)
+              this.saveCurrent()
+            }
+          } catch (err) {
+            this.logFrameError('level clear', err)
+          }
+        }
+        this.changePage(endless ? 'endless' : 'result', '')
+        return
+      }
+      // Back to playing (e.g. post-clear exploration): a later clear is recorded again.
+      if (this.resultHandledFor === run) this.resultHandledFor = null
 
       if (run.state === 'timeup' && prevState !== 'timeup') {
+        this.funnel.outcome('failed')
         this.sfx.setFlame(false)
+        trackLevelTimeup(run.levelId)
         if (this.endlessRun && run.adSource === this.endlessRun) {
           this.endlessRun.onTimeUp(run)
           this.saveEndless()

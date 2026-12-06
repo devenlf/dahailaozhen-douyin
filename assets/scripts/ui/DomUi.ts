@@ -1,10 +1,16 @@
 import {
   CAMERA_CFG, CHEST_BONUS_TIERS, DISASTER_DATA, ENDLESS_CFG, formatClock, formatMs,
-  formatNumber, LEVELS, SCENES, SKILL_TREE, STEP_SEC, TOOLS,
+  formatNumber, LEVELS, SCENES, SIEGE_DATA, SKILL_TREE, STEP_SEC, TOOLS,
   type SceneCardDef,
 } from '../game/config'
-import type { EndlessRun, GuideCardView, LeaderboardBoardId, LeaderboardStore } from '../game/modes'
-import type { GameSession } from '../game/session'
+import type { EndlessRun, GuideCardView } from '../game/modes'
+import {
+  formatPlaySec, formatStraws, RARITY_NAMES, RARITY_ORDER, RECORD_MODES, TITLE_BY_ID, TITLE_CATEGORIES, TITLE_DEFS,
+  type ClearOutcome, type ProfileStore, type TitleCategory, type TitleDef, type TitleRarity,
+} from '../game/profile'
+import { PLASMA_CANNON_CD, type GameSession } from '../game/session'
+import { AD_FREE_PRODUCT, MECHA_SKIN_PRODUCT, type IapReadyStatus } from '../Iap'
+import { trackUiFunnel, type UiFunnelSource } from '../Analytics'
 import { SkillTreeCanvas } from './SkillTreeCanvas'
 import { TouchPadCanvas, type SafeInsets } from './TouchPadCanvas'
 
@@ -25,7 +31,7 @@ export type UiPage =
   | 'leaderboard'
   | 'saves'
 
-export type HomeSubModal = null | 'settings' | 'help' | 'rewards'
+export type HomeSubModal = null | 'settings' | 'help' | 'rewards' | 'adfree' | 'mecha'
 
 export interface GameSettings {
   sound: boolean
@@ -36,6 +42,7 @@ export interface GameSettings {
   cameraDistance: number // 0..5.0
   layout: 'auto' | 'pc' | 'mobile'
   renderMode: 'standard' | 'low' | 'compat'
+  mechaSkin?: boolean
 }
 
 export interface UiCallbacks {
@@ -50,6 +57,9 @@ export interface UiCallbacks {
   onOpenLeaderboard: () => void
   onOpenSaves: () => void
   onDeleteSave: (slotKey: string) => void
+  onEquipTitle: (id: string | null) => void
+  onMarkTitlesSeen: (ids?: string[]) => void
+  onStartRecordMode: (modeId: string) => void
 
   onFinishIntro: () => void
   onPause: () => void
@@ -64,6 +74,7 @@ export interface UiCallbacks {
   onCloseShop: () => void
   onBuyOrEquipSkill: (id: string) => void
   onEquipSlot: (toolId: string) => void
+  onFirePlasma?: () => void
 
   onOpenBonusModal: () => void
   onCloseOverlay: () => void
@@ -72,7 +83,13 @@ export interface UiCallbacks {
   onWatchFirepower: (buffId: string) => void
   onWatchEndlessRevive: () => void
   onWatchDisasterAid: (offerId: string) => void
+  onWatchMechaTrial?: () => void
   onCancelAdWait: () => void
+  onBuyAdFree: () => void
+  onBuyMechaSkin?: () => void
+  onToggleMechaSkin?: (enabled: boolean) => void
+  onRetryIapInit: () => void
+  onCloseAdFreeDialog: () => void
 
   onEndlessBeginStage: () => void
   onEndlessNextStage: () => void
@@ -438,7 +455,221 @@ const STYLE_CSS = `
   height: 24px;
   cursor: pointer;
 }
+
+/* My Records + Title Wall */
+.hay-red-dot {
+  position: absolute; top: 3px; right: 3px; width: 8px; height: 8px; border-radius: 50%;
+  background: #ec4a3a; box-shadow: 0 0 0 1.5px rgba(40,22,10,0.9); pointer-events: none;
+}
+.hay-btn.hay-btn-mini { height: 28px; font-size: 12px; padding: 0 10px; }
+.hay-rec-chip {
+  pointer-events: auto; font-size: 12.5px; color: #cec0a2; white-space: nowrap;
+  background: rgba(22,14,8,0.62); border: 1px solid rgba(167,138,91,0.35); border-radius: 14px; padding: 3px 10px;
+}
+.hay-rec-chip b { color: #ffe9b3; }
+.hay-rec-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); grid-gap: 6px; }
+.hay-rec-card {
+  border-radius: 8px; padding: 7px 9px; min-height: 66px;
+  background: rgba(22,14,8,0.62); border: 1px solid rgba(167,138,91,0.3);
+  display: flex; flex-direction: column; align-items: flex-start;
+}
+.hay-rec-card.done { border-color: rgba(232,196,116,0.6); }
+.hay-rec-card .rc-name { font-size: 13px; font-weight: 800; color: #e8c474; }
+.hay-rec-card .rc-main { font-size: 15px; font-weight: 800; color: #ffe9b3; margin-top: 1px; }
+.hay-rec-card .rc-sub { font-size: 11px; color: #a89678; line-height: 1.35; }
+.hay-rec-card .hay-btn { margin-top: 5px; }
+.hay-rec-h { font-size: 13px; font-weight: 800; color: #e8c474; margin-top: 2px; }
+.hay-rec-row {
+  display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 6px;
+  background: rgba(22,14,8,0.5); font-size: 12px; color: #cec0a2;
+}
+.hay-rec-row .rr-at { color: #a89678; flex-shrink: 0; width: 78px; }
+.hay-rec-row .rr-mode { color: #f4ebd4; font-weight: 700; flex-shrink: 0; }
+.hay-rec-row .rr-detail { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hay-rec-row .rr-pb { color: #24170a; background: #96be68; border-radius: 8px; padding: 0 6px; font-size: 10.5px; font-weight: 800; flex-shrink: 0; }
+.hay-rec-row .rr-time { color: #ffe9b3; font-weight: 800; flex-shrink: 0; }
+.hay-rar-pill { font-size: 11.5px; font-weight: 700; border: 1px solid; border-radius: 10px; padding: 1px 8px; }
+.hay-cat-row { display: flex; flex-wrap: wrap; gap: 5px; flex-shrink: 0; }
+.hay-plaque-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); grid-gap: 8px; padding: 7px 6px 6px 0; }
+.hay-plaque {
+  position: relative; pointer-events: auto; cursor: pointer;
+  border-radius: 10px; padding: 9px 4px 7px;
+  background: rgba(22,14,8,0.55); border: 1px solid rgba(120,104,80,0.28);
+  display: flex; flex-direction: column; align-items: center; text-align: center;
+}
+.hay-plaque .pq-medal {
+  width: 44px; height: 44px; border-radius: 50%; border: 2px solid;
+  display: flex; align-items: center; justify-content: center;
+}
+.hay-plaque .pq-icon { font-size: 23px; line-height: 1; }
+.hay-plaque .pq-name { margin-top: 5px; font-size: 12px; font-weight: 800; line-height: 1.25; }
+.hay-plaque.on { background: rgba(70,46,22,0.78); border-color: rgba(232,196,116,0.5); }
+.hay-plaque.on.rar-common .pq-medal, .hay-medal-big.on.rar-common { border-color: #e2c68c; background: radial-gradient(circle at 35% 30%, rgba(255,236,180,0.55), rgba(126,90,42,0.92)); box-shadow: 0 0 8px rgba(226,198,140,0.5); }
+.hay-plaque.on.rar-rare .pq-medal, .hay-medal-big.on.rar-rare { border-color: #6ec9e0; background: radial-gradient(circle at 35% 30%, rgba(190,240,255,0.55), rgba(26,84,104,0.92)); box-shadow: 0 0 9px rgba(110,201,224,0.6); }
+.hay-plaque.on.rar-epic .pq-medal, .hay-medal-big.on.rar-epic { border-color: #c99cf2; background: radial-gradient(circle at 35% 30%, rgba(236,210,255,0.55), rgba(76,36,112,0.92)); box-shadow: 0 0 10px rgba(201,156,242,0.65); }
+.hay-plaque.on.rar-legend .pq-medal, .hay-medal-big.on.rar-legend { border-color: #ff9a4a; background: radial-gradient(circle at 35% 30%, rgba(255,226,160,0.65), rgba(140,52,10,0.95)); animation: hayLegendGlow 2.4s ease-in-out infinite; }
+.hay-plaque.on.rar-common .pq-name { color: #e2c68c; }
+.hay-plaque.on.rar-rare .pq-name { color: #6ec9e0; }
+.hay-plaque.on.rar-epic .pq-name { color: #c99cf2; }
+.hay-plaque.on.rar-legend .pq-name { color: #ffb070; }
+.hay-plaque.locked .pq-medal, .hay-medal-big.locked { border-color: #5a5247; background: #2b2620; box-shadow: none; }
+.hay-plaque.locked .pq-icon, .hay-medal-big.locked span { filter: grayscale(1) brightness(0.8); opacity: 0.7; }
+.hay-plaque.locked .pq-name { color: #7f7669; }
+.hay-plaque.equipped { box-shadow: 0 0 0 2px #96be68 inset; }
+.hay-plaque .pq-eq {
+  position: absolute; top: 4px; left: 4px; font-size: 9.5px; font-weight: 800;
+  color: #1d1408; background: #96be68; border-radius: 6px; padding: 0 4px;
+}
+.hay-medal-big {
+  width: 72px; height: 72px; border-radius: 50%; border: 3px solid; margin: 2px auto 0;
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+}
+.hay-medal-big span { font-size: 38px; line-height: 1; }
+.hay-pq-bar { height: 4px; border-radius: 2px; background: rgba(255,255,255,0.12); margin-top: 4px; overflow: hidden; }
+.hay-pq-bar > i { display: block; height: 100%; background: #e8c474; }
+.hay-pq-new {
+  position: absolute; top: -6px; right: -4px; background: #e6492f; color: #fff;
+  font-size: 9.5px; font-weight: 800; border-radius: 7px; padding: 1px 5px;
+}
+.hay-title-big { font-size: 24px; font-weight: 800; letter-spacing: 1px; }
+.hay-title-big.glow, .hay-title-glow { text-shadow: 0 0 10px rgba(255,140,60,0.75), 0 2px 8px rgba(0,0,0,0.9); }
+@keyframes hayLegendGlow {
+  0%, 100% { box-shadow: 0 0 4px rgba(255,138,60,0.35); }
+  50% { box-shadow: 0 0 14px rgba(255,150,70,0.8); }
+}
+.hay-title-toast {
+  position: absolute; left: 50%; z-index: 40; pointer-events: none;
+  padding: 7px 16px; border-radius: 18px; white-space: nowrap;
+  background: rgba(24,14,6,0.93); border: 1.5px solid #e8c474;
+  color: #f4ebd4; font-size: 13.5px; font-weight: 700;
+  box-shadow: 0 6px 20px rgba(0,0,0,0.55);
+  transform: translateX(-50%);
+  animation: hayToastIn 0.35s ease-out, hayToastOut 0.4s ease-in 2.8s forwards;
+}
+@keyframes hayToastIn { from { opacity: 0; transform: translate(-50%, -10px); } to { opacity: 1; transform: translate(-50%, 0); } }
+@keyframes hayToastOut { to { opacity: 0; transform: translate(-50%, -8px); } }
+@media (max-height: 450px) {
+  .hay-rec-title { font-size: 16px !important; }
+  .hay-rec-chip { font-size: 11px; padding: 2px 7px; }
+  .hay-rec-grid { grid-template-columns: repeat(auto-fill, minmax(122px, 1fr)); grid-gap: 5px; }
+  .hay-rec-card .rc-name { font-size: 12px; }
+  .hay-rec-card .rc-main { font-size: 13.5px; }
+  .hay-rec-row { padding: 4px 8px; font-size: 11.5px; gap: 6px; }
+  .hay-rec-row .rr-at { width: 70px; }
+  .hay-plaque-grid { grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); grid-gap: 6px; }
+  .hay-rar-pill { font-size: 10.5px; padding: 0 6px; }
+  .hay-cat-row { gap: 4px; }
+  .hay-cat-row .hay-btn.hay-btn-mini { height: 25px; padding: 0 7px; font-size: 11px; }
+  .hay-plaque { padding: 7px 3px 6px; }
+  .hay-plaque .pq-medal { width: 38px; height: 38px; }
+  .hay-plaque .pq-icon { font-size: 20px; }
+  .hay-plaque .pq-name { font-size: 11px; margin-top: 4px; }
+  .hay-medal-big { width: 58px; height: 58px; }
+  .hay-medal-big span { font-size: 30px; }
+  .hay-title-big { font-size: 20px; }
+  .hay-rec-card { min-height: 58px; padding: 6px 8px; }
+  .hay-btn.hay-btn-mini { height: 26px; font-size: 11.5px; padding: 0 8px; }
+  .hay-title-toast { font-size: 12.5px; padding: 6px 14px; }
+}
 `
+
+// CSS.supports('gap') also succeeds for browsers that support only Grid gaps.
+export function supportsFlexGap(): boolean {
+  const probe = document.createElement('div')
+  probe.style.cssText = 'position:absolute;left:-10000px;top:-10000px;display:flex;flex-direction:column;row-gap:1px;'
+  for (let i = 0; i < 2; i++) {
+    const item = document.createElement('div')
+    item.style.cssText = 'height:1px;flex:0 0 1px;'
+    probe.appendChild(item)
+  }
+  document.body.appendChild(probe)
+  const supported = probe.scrollHeight === 3
+  probe.remove()
+  return supported
+}
+
+export class LegacyFlexGapLayout {
+  private restores: (() => void)[] = []
+
+  private setStyle(element: HTMLElement, name: string, value: string) {
+    const original = element.style.getPropertyValue(name)
+    const priority = element.style.getPropertyPriority(name)
+    this.restores.push(() => {
+      if (original) element.style.setProperty(name, original, priority)
+      else element.style.removeProperty(name)
+    })
+    element.style.setProperty(name, value)
+  }
+
+  reset() {
+    for (let i = this.restores.length - 1; i >= 0; i--) this.restores[i]()
+    this.restores = []
+  }
+
+  refresh(root: HTMLElement) {
+    this.reset()
+    // Work from the inner containers out so their natural sizes include the fallback.
+    const elements = [root, ...Array.from(root.querySelectorAll<HTMLElement>('*'))].reverse()
+    for (const element of elements) {
+      const css = getComputedStyle(element)
+      if (css.display !== 'flex' && css.display !== 'inline-flex') continue
+      const rowGap = parseFloat(css.rowGap) || 0
+      const columnGap = parseFloat(css.columnGap) || 0
+      if (!rowGap && !columnGap) continue
+      const children = Array.from(element.children).filter((child): child is HTMLElement => {
+        if (!(child instanceof HTMLElement)) return false
+        const style = getComputedStyle(child)
+        return style.display !== 'none' && style.position !== 'absolute' && style.position !== 'fixed'
+      })
+      if (children.length < 2) continue
+      const margins = children.map(child => {
+        const style = getComputedStyle(child)
+        return { left: parseFloat(style.marginLeft) || 0, top: parseFloat(style.marginTop) || 0 }
+      })
+      this.setStyle(element, 'row-gap', '0px')
+      this.setStyle(element, 'column-gap', '0px')
+      if (css.flexWrap !== 'nowrap') {
+        // An inner flex box absorbs leading margins, preserving the outer panel's
+        // bounds/background and giving wrapped/reversed lines the same available space.
+        const inner = document.createElement('div')
+        inner.dataset.legacyGapWrap = '1'
+        inner.style.cssText = `display:flex;box-sizing:border-box;min-width:0;min-height:0;width:calc(100% + ${columnGap}px);margin-left:-${columnGap}px;margin-top:-${rowGap}px;`
+        if (element.style.height && element.style.height !== 'auto') {
+          const contentHeight = element.clientHeight - (parseFloat(css.paddingTop) || 0) - (parseFloat(css.paddingBottom) || 0)
+          inner.style.height = `${contentHeight + rowGap}px`
+        }
+        inner.style.flexDirection = css.flexDirection
+        inner.style.flexWrap = css.flexWrap
+        inner.style.justifyContent = css.justifyContent
+        inner.style.alignItems = css.alignItems
+        inner.style.alignContent = css.alignContent
+        while (element.firstChild) inner.appendChild(element.firstChild)
+        element.appendChild(inner)
+        this.restores.push(() => {
+          if (inner.parentNode !== element) return
+          while (inner.firstChild) element.insertBefore(inner.firstChild, inner)
+          inner.remove()
+        })
+        this.setStyle(element, 'display', css.display === 'inline-flex' ? 'inline-block' : 'flow-root')
+        children.forEach((child, i) => {
+          if (columnGap) this.setStyle(child, 'margin-left', `${margins[i].left + columnGap}px`)
+          if (rowGap) this.setStyle(child, 'margin-top', `${margins[i].top + rowGap}px`)
+        })
+      } else {
+        const column = css.flexDirection.indexOf('column') === 0
+        const reverse = css.flexDirection.indexOf('reverse') >= 0
+        const start = column ? (reverse ? 'bottom' : 'top') : ((css.direction === 'rtl') !== reverse ? 'right' : 'left')
+        const gap = column ? rowGap : columnGap
+        children.sort((a, b) => (parseInt(getComputedStyle(a).order, 10) || 0) - (parseInt(getComputedStyle(b).order, 10) || 0))
+        children.slice(1).forEach(child => {
+          const property = `margin-${start}`
+          const previous = parseFloat(getComputedStyle(child).getPropertyValue(property)) || 0
+          this.setStyle(child, property, `${previous + gap}px`)
+        })
+      }
+    }
+  }
+}
 
 export class DomUi {
   readonly root: HTMLDivElement
@@ -455,8 +686,20 @@ export class DomUi {
   private sceneMode: 'classic' | 'boom' = 'classic'
   private scenesPage = 0
   private pauseSubSettings = false
-  private lbTab: LeaderboardBoardId = 'classic'
+  private recTab: 'records' | 'titles' = 'records'
+  private titleCat: TitleCategory | 'all' = 'all'
+  private titleDetail: string | null = null
+  /** Titles that were new when the wall was opened; keep their NEW badge for this visit. */
+  private readonly freshTitles = new Set<string>()
+  private profile: ProfileStore | null = null
+  private titleToasts: HTMLElement[] = []
   private pendingDeleteSlot: string | null = null
+  private iapRecovery: 'none' | 'saving' | 'unresolved' = 'none'
+  private mechaOwnedCached = false
+  private readonly legacyFlexGaps: LegacyFlexGapLayout | null
+  private lastGapLayout = ''
+  private funnelPage: UiPage | null = null
+  private iapEntrySeen = false
 
   private safeInsets: SafeInsets = { top: 10, right: 50, bottom: 22, left: 50 }
   private viewW = 852
@@ -486,15 +729,48 @@ export class DomUi {
     fuelWrap?: HTMLElement
     fuelFill?: HTMLElement
     slotsWrap?: HTMLElement
+    plasmaPill?: HTMLButtonElement
+    plasmaLabel?: HTMLElement
+    plasmaBar?: HTMLElement
+    pcKeysBox?: HTMLElement
     tagsLayer?: HTMLElement
     lastBuffHtml?: string
     lastModeHtml?: string
     lastGuideHtml?: string
     lastTagsHtml?: string
     lastDetHtml?: string
+    lastPcKeysMecha?: boolean
+    lastPlasmaText?: string
+    lastPlasmaShow?: boolean
+    lastPlasmaPct?: number
+    lastWalletStr?: string
+    lastWalletMul?: boolean
+    lastStatusTop?: string
+    lastCompact?: boolean
+    lastStrawStr?: string
+    lastProgStr?: string
+    lastGoalStr?: string
+    lastDetShow?: boolean
+    lastNoticeStr?: string
+    lastGuideShow?: boolean
+    lastShopBuyKey?: string
+    lastShopDotShow?: boolean
+    lastBonusShow?: string
+    lastBonusTop?: string
+    lastBonusSub?: string
+    lastRingCol?: string
+    lastPromptStr?: string
+    lastStamShow?: boolean
+    lastStamW?: number
+    lastStamExh?: boolean
+    lastFuelShow?: boolean
+    lastFuelW?: number
+    lastSlotPreKey?: string
+    lastMobile?: boolean
   } = {}
 
-  constructor(private readonly cb: UiCallbacks) {
+  constructor(private readonly cb: UiCallbacks, opts?: { forceLegacyFlexGaps?: boolean }) {
+    this.legacyFlexGaps = opts?.forceLegacyFlexGaps || !supportsFlexGap() ? new LegacyFlexGapLayout() : null
     if (!document.getElementById('hay-ui-style')) {
       const style = document.createElement('style')
       style.id = 'hay-ui-style'
@@ -579,6 +855,7 @@ export class DomUi {
     this.touchPad.setViewport(w, h, touchSafe)
     this.lastSig = ''
     this.lastHudSig = ''
+    this.lastGapLayout = ''
     return this.safeInsets
   }
 
@@ -599,7 +876,21 @@ export class DomUi {
     }
   }
 
+  private isIapModal(modal: HomeSubModal): boolean {
+    return modal === 'adfree' || modal === 'mecha'
+  }
+
   setHomeModal(modal: HomeSubModal) {
+    if (this.homeModal === modal) return
+    const wasIap = this.isIapModal(this.homeModal)
+    const nextIap = this.isIapModal(modal)
+    if (wasIap && !nextIap) {
+      trackUiFunnel('iap_dialog_close', 'home')
+      this.cb.onCloseAdFreeDialog()
+    }
+    if (!wasIap && nextIap) {
+      trackUiFunnel('iap_dialog_view', 'home')
+    }
     this.homeModal = modal
     this.lastSig = ''
   }
@@ -622,19 +913,47 @@ export class DomUi {
     notice: string
     adAvailable: boolean
     adWaiting: boolean
+    adFreeOwned: boolean
+    mechaOwned?: boolean
+    mechaEnabled?: boolean
+    iapStatus: IapReadyStatus
+    iapPending: boolean
+    iapNotice: string
+    iapRecovery: 'none' | 'saving' | 'unresolved'
     saves: Record<string, any>
     endlessSave: any | null
     endlessRun: EndlessRun | null
     run: GameSession | null
-    leaderboard: LeaderboardStore
+    profile: ProfileStore
+    clearInfo?: (ClearOutcome & { runId: string }) | null
     shownStraws: number
     guideCard: GuideCardView | null
     worldTags: WorldProjectedTag[]
     dt: number
   }) {
-    const { page, mobile, settings, notice, adAvailable, adWaiting, saves, endlessSave, endlessRun, run, leaderboard } = state
+    const {
+      page, mobile, settings, notice, adAvailable, adWaiting,
+      adFreeOwned, iapStatus, iapPending, iapNotice,
+      saves, endlessSave, endlessRun, run, profile,
+    } = state
+    const mechaOwned = Boolean(state.mechaOwned)
+    const mechaEnabled = state.mechaEnabled ?? (settings.mechaSkin ?? true)
+    this.mechaOwnedCached = mechaOwned
+    this.profile = profile || null
+    if (page !== 'leaderboard') {
+      this.titleDetail = null
+      if (this.freshTitles.size) this.freshTitles.clear()
+    }
     this.syncViewportIfChanged()
     this.page = page
+    this.iapRecovery = state.iapRecovery
+    if (this.funnelPage !== page) {
+      if (this.funnelPage === 'home' && this.isIapModal(this.homeModal)) trackUiFunnel('iap_dialog_close', 'home')
+      this.funnelPage = page
+      this.iapEntrySeen = false
+      if (page === 'home' || page === 'scenes') trackUiFunnel('mode_menu_view', page)
+      if (page === 'home' && this.isIapModal(this.homeModal)) trackUiFunnel('iap_dialog_view', 'home')
+    }
 
     const showCover = page === 'home' || page === 'scenes' || page === 'loading' || page === 'error' || page === 'leaderboard' || page === 'saves'
     this.bgCover.style.display = showCover ? 'block' : 'none'
@@ -655,16 +974,28 @@ export class DomUi {
       sceneMode: this.sceneMode,
       scenesPage: this.scenesPage,
       pauseSub: this.pauseSubSettings,
-      lbTab: this.lbTab,
+      recTab: this.recTab,
+      titleCat: this.titleCat,
+      titleDetail: this.titleDetail,
+      profVer: page === 'playing' || !profile ? 0 : profile.version,
+      clearRun: page === 'result' ? state.clearInfo?.runId ?? '' : '',
       del: this.pendingDeleteSlot,
       mobile,
       settings,
       notice,
       adAvailable,
       adWaiting,
+      adFreeOwned,
+      mechaOwned,
+      mechaEnabled,
+      iapStatus,
+      iapPending,
+      iapNotice,
+      iapRecovery: this.iapRecovery,
       selSkill: page === 'shop' ? this.skillTree.selectedId : '',
       bal: run?.eco.balance ?? 0,
       eq: run?.eco.equipped ?? '',
+      mechaAct: run ? [run.isMechaActive(), run.mechaTrialUsed, run.mechaTrialSec > 0] : null,
       lvls: page === 'shop' && run ? run.eco.levels : null,
       boomStep: run?.boom?.stepCount ?? 0,
       boomCd: Math.ceil(run?.boom?.fireCooldown ?? 0),
@@ -676,6 +1007,7 @@ export class DomUi {
 
     if (sig !== this.lastSig) {
       this.lastSig = sig
+      this.legacyFlexGaps?.reset()
       this.hudRefs = {}
       this.safeBox.innerHTML = ''
       switch (page) {
@@ -686,13 +1018,13 @@ export class DomUi {
           this.buildCenterCard('加载遇到问题', `<div style="text-align:center;color:#ec785c;font-size:14px;">${esc(notice || '请刷新页面重试')}</div>`, [])
           break
         case 'home':
-          this.buildHome(mobile, settings, saves, endlessSave, notice)
+          this.buildHome(mobile, settings, saves, endlessSave, notice, adFreeOwned, mechaOwned, mechaEnabled, iapStatus, iapPending, iapNotice)
           break
         case 'scenes':
           this.buildScenes(mobile, saves)
           break
         case 'leaderboard':
-          this.buildLeaderboard(mobile, leaderboard)
+          if (profile) this.buildRecordsPage(mobile, profile)
           break
         case 'saves':
           this.buildSaves(mobile, saves, endlessSave)
@@ -701,26 +1033,31 @@ export class DomUi {
           this.buildIntro(mobile)
           break
         case 'pause':
-          if (run) this.buildPause(mobile, settings, run, notice)
+          if (run) this.buildPause(mobile, settings, run, notice, mechaOwned)
           break
         case 'shop':
-          if (run) this.buildShop(mobile, run, state.guideCard, adAvailable, adWaiting, notice)
+          if (run) this.buildShop(mobile, run, state.guideCard, adAvailable, adWaiting, adFreeOwned, mechaOwned, mechaEnabled, iapPending, notice)
           break
         case 'boost':
-          if (run) this.buildBoost(run, adAvailable, adWaiting, notice)
+          if (run) this.buildBoost(run, adAvailable, adWaiting, adFreeOwned, iapPending, notice)
           break
         case 'reward':
-          if (run) this.buildReward(run, adAvailable, adWaiting, notice)
+          if (run) this.buildReward(run, adAvailable, adWaiting, adFreeOwned, iapPending, notice)
           break
         case 'endless':
-          if (endlessRun) this.buildEndlessCard(endlessRun, run, adAvailable, adWaiting, notice)
+          if (endlessRun) this.buildEndlessCard(endlessRun, run, adAvailable, adWaiting, adFreeOwned, iapPending, notice)
           break
         case 'confirm':
           this.buildConfirm(notice)
           break
         case 'result':
-          if (run) this.buildResult(run)
+          if (run) this.buildResult(run, state.clearInfo ?? null)
           break
+      }
+      this.syncLegacyFlexGaps(sig)
+      if (!this.iapEntrySeen && this.safeBox.querySelector('[data-iap-entry]')) {
+        this.iapEntrySeen = true
+        trackUiFunnel('iap_entry_view', this.funnelSource())
       }
     }
 
@@ -736,6 +1073,12 @@ export class DomUi {
     saves: Record<string, any>,
     endlessSave: any | null,
     notice: string,
+    adFreeOwned: boolean,
+    mechaOwned: boolean,
+    mechaEnabled: boolean,
+    iapStatus: IapReadyStatus,
+    iapPending: boolean,
+    iapNotice: string,
   ) {
     const tutSnap = saves.barn_test
     const tutorialCleared = Boolean(tutSnap && (tutSnap.needle?.state === 'placed' || tutSnap.state === 'result'))
@@ -769,7 +1112,39 @@ export class DomUi {
     const header = document.createElement('div')
     header.className = 'hay-home-header'
     header.innerHTML = `<div class="hay-home-brand">一根针 · 一场大冒险</div>`
-    header.appendChild(this.btn(mobile ? '排行榜' : '排行榜  L', () => this.cb.onOpenLeaderboard()))
+    const compactTop = this.viewW < 640
+    const mechaEntry = this.btn(
+      mechaOwned
+        ? (compactTop ? '蓝焰 ✓' : '超载蓝焰 ✓')
+        : (compactTop ? `蓝焰 ${MECHA_SKIN_PRODUCT.priceText}` : `超载蓝焰 ${MECHA_SKIN_PRODUCT.priceText}`),
+      () => {
+        trackUiFunnel('iap_entry_click', 'home')
+        this.setHomeModal('mecha')
+        if (!mechaOwned && this.iapRecovery !== 'none') this.cb.onBuyMechaSkin?.()
+      },
+      mechaOwned ? 'selected' : 'warm',
+      !mechaOwned && iapPending && this.iapRecovery !== 'none',
+    )
+    mechaEntry.dataset.iapEntry = 'true'
+    header.appendChild(mechaEntry)
+    const adFreeEntry = this.btn(
+      adFreeOwned ? '已免广告 ✓' : this.adFreeActionLabel('home'),
+      () => {
+        trackUiFunnel('iap_entry_click', 'home')
+        this.setHomeModal('adfree')
+        if (!adFreeOwned && this.iapRecovery !== 'none') this.cb.onBuyAdFree()
+      },
+      adFreeOwned ? 'selected' : 'primary',
+      !adFreeOwned && iapPending && this.iapRecovery !== 'none',
+    )
+    adFreeEntry.dataset.iapEntry = 'true'
+    header.appendChild(adFreeEntry)
+    const recordsBtn = this.btn(mobile ? '成绩' : '成绩  L', () => {
+      this.showRecordsTab('records')
+      this.cb.onOpenLeaderboard()
+    })
+    if ((this.profile?.unseenCount() || 0) > 0) this.addDot(recordsBtn)
+    header.appendChild(recordsBtn)
     header.appendChild(this.btn('玩法', () => { this.setHomeModal('help') }))
     header.appendChild(this.btn('设置', () => { this.setHomeModal('settings') }))
     wrap.appendChild(header)
@@ -844,11 +1219,29 @@ export class DomUi {
 
     const note = document.createElement('div')
     note.className = 'hay-scene-note'
-    note.innerHTML = `
-      <div style="font-size:12px;font-weight:700;color:#e8c474;letter-spacing:2px;">今 日 目 标</div>
-      <div class="note-big" style="font-size:24px;font-weight:800;color:#f4ebd4;">从一把干草开始。</div>
-      <div style="font-size:13px;color:#cec0a2;">清理 · 升级 · 寻找</div>
-    `
+    const eqTitle = this.profile?.equippedTitle() || null
+    if (eqTitle && this.profile) {
+      const col = RARITY_COLORS[eqTitle.rarity]
+      note.innerHTML = `
+        <div style="font-size:12px;font-weight:700;color:#e8c474;letter-spacing:2px;">我 的 称 号</div>
+        <div class="note-big${eqTitle.rarity === 'legend' ? ' hay-title-glow' : ''}" style="font-size:24px;font-weight:800;color:${col};">${esc(eqTitle.icon)}「${esc(eqTitle.name)}」</div>
+        <div style="font-size:13px;color:#cec0a2;">${RARITY_NAMES[eqTitle.rarity]} · 称号 ${this.profile.unlockedCount()}/${TITLE_DEFS.length} ›</div>
+      `
+      note.classList.add('hay-interactive')
+      note.style.cursor = 'pointer'
+      note.addEventListener('click', e => {
+        e.stopPropagation()
+        this.cb.onUiClickSfx()
+        this.showRecordsTab('titles')
+        this.cb.onOpenLeaderboard()
+      })
+    } else {
+      note.innerHTML = `
+        <div style="font-size:12px;font-weight:700;color:#e8c474;letter-spacing:2px;">今 日 目 标</div>
+        <div class="note-big" style="font-size:24px;font-weight:800;color:#f4ebd4;">从一把干草开始。</div>
+        <div style="font-size:13px;color:#cec0a2;">清理 · 升级 · 寻找</div>
+      `
+    }
     body.appendChild(note)
     wrap.appendChild(body)
 
@@ -865,13 +1258,35 @@ export class DomUi {
 
     this.safeBox.appendChild(wrap)
 
-    // Home Sub-Modals (Settings / Help / Rewards)
+    // Home Sub-Modals (Settings / Help / Rewards / AdFree / Mecha)
     if (this.homeModal) {
-      this.buildHomeSubModal(this.homeModal, mobile, settings, mainSnap ? pctOf(mainSnap) : 0)
+      this.buildHomeSubModal(
+        this.homeModal,
+        mobile,
+        settings,
+        mainSnap ? pctOf(mainSnap) : 0,
+        adFreeOwned,
+        mechaOwned,
+        mechaEnabled,
+        iapStatus,
+        iapPending,
+        iapNotice || notice,
+      )
     }
   }
 
-  private buildHomeSubModal(kind: NonNullable<HomeSubModal>, mobile: boolean, settings: GameSettings, mainProgress: number) {
+  private buildHomeSubModal(
+    kind: NonNullable<HomeSubModal>,
+    mobile: boolean,
+    settings: GameSettings,
+    mainProgress: number,
+    adFreeOwned: boolean,
+    mechaOwned: boolean,
+    mechaEnabled: boolean,
+    iapStatus: IapReadyStatus,
+    iapPending: boolean,
+    iapNotice: string,
+  ) {
     const backdrop = document.createElement('div')
     backdrop.style.cssText = 'position:absolute;top:0;right:0;bottom:0;left:0;background:rgba(16,10,5,0.86);display:flex;align-items:center;justify-content:center;z-index:12;pointer-events:auto;'
 
@@ -879,10 +1294,16 @@ export class DomUi {
     card.className = 'hay-panel'
     card.style.cssText = 'width:min(540px,100%);max-height:100%;display:flex;flex-direction:column;padding:14px 16px;gap:10px;'
 
-    const titles = { settings: '游戏设置', help: '玩法说明', rewards: '金币支援档位' }
+    const titles: Record<NonNullable<HomeSubModal>, string> = {
+      settings: '游戏设置',
+      help: '玩法说明',
+      rewards: '金币支援档位',
+      adfree: AD_FREE_PRODUCT.productName,
+      mecha: MECHA_SKIN_PRODUCT.productName,
+    }
     const head = document.createElement('div')
     head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-shrink:0;'
-    head.innerHTML = `<div style="font-size:19px;font-weight:800;color:#e8c474;">${titles[kind]}</div>`
+    head.innerHTML = `<div style="font-size:19px;font-weight:800;color:${kind === 'mecha' ? '#7cebff' : '#e8c474'};">${titles[kind]}</div>`
     head.appendChild(this.btn(mobile ? '返回' : '返回  Esc', () => this.setHomeModal(null)))
     card.appendChild(head)
 
@@ -891,7 +1312,186 @@ export class DomUi {
     scroll.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column;gap:10px;padding-right:4px;'
 
     if (kind === 'settings') {
-      scroll.appendChild(this.buildSettingsControls(settings, true))
+      scroll.appendChild(this.buildSettingsControls(settings, true, mechaOwned))
+    } else if (kind === 'adfree') {
+      const hero = document.createElement('div')
+      hero.className = 'hay-glass'
+      hero.style.cssText = 'padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:12px;'
+      hero.innerHTML = `
+        <div style="min-width:0;flex:1;">
+          <div style="font-size:16px;font-weight:800;color:#ffe9b3;">${AD_FREE_PRODUCT.productName}</div>
+          <div style="font-size:12px;color:#cec0a2;margin-top:3px;">${AD_FREE_PRODUCT.description}</div>
+        </div>
+        <div style="text-align:right;flex-shrink:0;">
+          <div style="font-size:24px;font-weight:900;color:#e8c474;line-height:1;">${AD_FREE_PRODUCT.priceText}</div>
+          <div style="font-size:11px;color:${adFreeOwned ? '#96be68' : '#cec0a2'};margin-top:3px;">${adFreeOwned ? '已永久开通' : '一次买断 · 永久有效'}</div>
+        </div>
+      `
+      scroll.appendChild(hero)
+
+      const perks = document.createElement('div')
+      perks.style.cssText = 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;font-size:12px;color:#f4ebd4;'
+      const giftCell = document.createElement('div')
+      giftCell.style.cssText = 'grid-column:1 / -1;padding:7px 10px;border-radius:6px;background:linear-gradient(90deg, rgba(16,54,82,0.88) 0%, rgba(44,30,14,0.88) 100%);border:1px solid #58dcff;color:#dff8ff;font-weight:700;'
+      giftCell.textContent = `🎁 买即免费赠送：「${MECHA_SKIN_PRODUCT.productName}」超级武器（价值 ${MECHA_SKIN_PRODUCT.priceText}）`
+      perks.appendChild(giftCell)
+      for (const item of [
+        '✓ 商店与局内金币支援免看直领',
+        '✓ 爆爽模式三步补给免看解锁',
+        '✓ 30 秒狂暴火力免看激活',
+        '✓ 脱离草场火具补给免看直领',
+        '✓ 无尽挑战倒计时续时免看复活',
+        '✓ 分钟救灾紧急支援免看直领',
+      ]) {
+        const cell = document.createElement('div')
+        cell.style.cssText = 'padding:6px 8px;border-radius:6px;background:rgba(22,14,8,0.62);border:1px solid rgba(167,138,91,0.3);'
+        cell.textContent = item
+        perks.appendChild(cell)
+      }
+      scroll.appendChild(perks)
+
+      const envHint =
+        iapNotice ||
+        (adFreeOwned
+          ? '永久免广告特权及赠送的「超载蓝焰 · 焚烧器」已在本设备生效，进入任意模式即可免看广告直领奖励。'
+          : iapStatus === 'unavailable'
+          ? '提示：当前非 233 乐园 App 环境，暂不支持拉起支付；请在 233 乐园 App 内打开游戏购买。'
+          : iapStatus === 'login_failed'
+          ? '提示：233 账号登录暂未就绪，点击「重试连接」或「立即开通」可重新尝试。'
+          : '说明：支付由 233 乐园官方通道完成，购买后永久生效并保存在本设备存档中。')
+      const tip = document.createElement('div')
+      tip.style.cssText = `font-size:12px;line-height:1.45;color:${adFreeOwned ? '#aae082' : '#e8c474'};`
+      tip.textContent = envHint
+      scroll.appendChild(tip)
+
+      const storageHint = document.createElement('div')
+      storageHint.style.cssText = 'font-size:12px;line-height:1.45;color:#cec0a2;'
+      storageHint.textContent = '权益保存在当前设备。清除游戏数据或更换设备后无法恢复。'
+      scroll.appendChild(storageHint)
+
+      const foot = document.createElement('div')
+      foot.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;flex-shrink:0;'
+      if (adFreeOwned) {
+        const ownedBtn = this.btn('✓ 已开通永久免广告卡', () => {}, 'selected', true)
+        ownedBtn.style.flex = '1'
+        foot.appendChild(ownedBtn)
+        foot.appendChild(
+          this.btn(
+            mechaEnabled ? '⚡ 超载蓝焰：开启' : '超载蓝焰：关闭',
+            () => this.cb.onToggleMechaSkin?.(!mechaEnabled),
+            mechaEnabled ? 'primary' : 'default',
+          ),
+        )
+      } else {
+        if (!iapPending && this.iapRecovery === 'none' && (iapStatus === 'login_failed' || iapStatus === 'unavailable')) {
+          foot.appendChild(this.btn('重试连接', () => this.cb.onRetryIapInit()))
+        }
+        const buyBtn = this.adFreeActionButton(iapPending, 'primary', 'checkout')
+        buyBtn.style.flex = '1'
+        foot.appendChild(buyBtn)
+      }
+      card.appendChild(scroll)
+      card.appendChild(foot)
+      backdrop.appendChild(card)
+      this.safeBox.appendChild(backdrop)
+      return
+    } else if (kind === 'mecha') {
+      const hero = document.createElement('div')
+      hero.className = 'hay-glass'
+      hero.style.cssText = 'padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:12px;border-color:rgba(88,220,255,0.68);background:linear-gradient(135deg, rgba(14,42,64,0.82) 0%, rgba(22,14,8,0.78) 100%);'
+      hero.innerHTML = `
+        <img src="./ui/icon_incinerator_blue.png" style="width:52px;height:52px;object-fit:contain;flex-shrink:0;" alt="">
+        <div style="min-width:0;flex:1;">
+          <div style="font-size:16px;font-weight:800;color:#8cf0ff;">⚡ ${MECHA_SKIN_PRODUCT.productName}</div>
+          <div style="font-size:12px;color:#d6e9f0;margin-top:3px;">${MECHA_SKIN_PRODUCT.description}</div>
+        </div>
+        <div style="text-align:right;flex-shrink:0;">
+          <div style="font-size:24px;font-weight:900;color:#7cebff;line-height:1;">${MECHA_SKIN_PRODUCT.priceText}</div>
+          <div style="font-size:11px;color:${mechaOwned ? '#96be68' : '#e8c474'};margin-top:3px;">${mechaOwned ? (adFreeOwned ? '免广告卡已赠' : '已永久解锁') : `买 ${AD_FREE_PRODUCT.priceText} 免广告免费送`}</div>
+        </div>
+      `
+      scroll.appendChild(hero)
+
+      const perks = document.createElement('div')
+      perks.style.cssText = 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;font-size:12px;color:#f4ebd4;'
+      for (const item of [
+        '❄️ 1024px 珍珠钛白枪身 + 通透发光冰蓝罐',
+        '💥 专属技能：超载等离子炮（10s 冷却大范围爆破）',
+        '🚀 清草速率 +20% · 范围 +15% · 射程 +10%',
+        '🎯 非教程/撤离关开局直接装备焚烧器',
+      ]) {
+        const cell = document.createElement('div')
+        cell.style.cssText = 'padding:6px 8px;border-radius:6px;background:rgba(14,32,48,0.65);border:1px solid rgba(88,220,255,0.35);'
+        cell.textContent = item
+        perks.appendChild(cell)
+      }
+      if (!adFreeOwned) {
+        const bundleCell = document.createElement('div')
+        bundleCell.style.cssText = 'grid-column:1 / -1;padding:6px 10px;border-radius:6px;background:rgba(92,62,32,0.72);border:1px solid #e8c474;color:#ffe9b3;font-weight:700;'
+        bundleCell.textContent = `💡 超值推荐：开通 ${AD_FREE_PRODUCT.priceText}「${AD_FREE_PRODUCT.productName}」免费送本武器皮肤，还能永久免看全部广告！`
+        perks.appendChild(bundleCell)
+      }
+      scroll.appendChild(perks)
+
+      const envHint =
+        iapNotice ||
+        (mechaOwned
+          ? (mechaEnabled ? '「超载蓝焰 · 焚烧器」当前已启用，进入关卡即可体验高温电光蓝焰！' : '已拥有「超载蓝焰」，当前已切回原版焚烧器外观，可随时重新启用。')
+          : iapStatus === 'unavailable'
+          ? '提示：当前非 233 乐园 App 环境，暂不支持拉起支付；请在 233 乐园 App 内打开游戏购买（局内商店也可免费试玩 60 秒）。'
+          : iapStatus === 'login_failed'
+          ? '提示：233 账号登录暂未就绪，点击「重试连接」或购买按钮可重新尝试。'
+          : '说明：支付由 233 乐园官方通道完成，解锁后永久生效并可随时切换回原版外观。')
+      const tip = document.createElement('div')
+      tip.style.cssText = `font-size:12px;line-height:1.45;color:${mechaOwned ? '#aae082' : '#8cf0ff'};`
+      tip.textContent = envHint
+      scroll.appendChild(tip)
+
+      const storageHint = document.createElement('div')
+      storageHint.style.cssText = 'font-size:12px;line-height:1.45;color:#cec0a2;'
+      storageHint.textContent = '权益保存在当前设备。清除游戏数据或更换设备后无法恢复。'
+      scroll.appendChild(storageHint)
+
+      const foot = document.createElement('div')
+      foot.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;flex-shrink:0;'
+      if (mechaOwned) {
+        const toggleBtn = this.btn(
+          mechaEnabled ? '✓ 已启用超载蓝焰（点击切回原版）' : '当前原版外观（点击启用超载蓝焰）',
+          () => this.cb.onToggleMechaSkin?.(!mechaEnabled),
+          mechaEnabled ? 'selected' : 'primary',
+        )
+        toggleBtn.style.flex = '1'
+        foot.appendChild(toggleBtn)
+        if (!adFreeOwned) {
+          foot.appendChild(this.adFreeActionButton(iapPending, 'warm', 'shortcut'))
+        }
+      } else {
+        if (!iapPending && this.iapRecovery === 'none' && (iapStatus === 'login_failed' || iapStatus === 'unavailable')) {
+          foot.appendChild(this.btn('重试连接', () => this.cb.onRetryIapInit()))
+        }
+        const buyMechaBtn = this.mechaActionButton(iapPending, 'primary', 'checkout')
+        buyMechaBtn.style.flex = '1'
+        foot.appendChild(buyMechaBtn)
+        if (!adFreeOwned && this.iapRecovery === 'none') {
+          const bundleBtn = this.btn(
+            iapPending ? '正在处理 233 支付…' : `${AD_FREE_PRODUCT.priceText} 免广告卡（送蓝焰）`,
+            () => {
+              trackUiFunnel('iap_entry_click', 'home')
+              this.cb.onBuyAdFree()
+            },
+            'warm',
+            iapPending,
+          )
+          bundleBtn.dataset.iapEntry = 'true'
+          bundleBtn.style.flex = '1'
+          foot.appendChild(bundleBtn)
+        }
+      }
+      card.appendChild(scroll)
+      card.appendChild(foot)
+      backdrop.appendChild(card)
+      this.safeBox.appendChild(backdrop)
+      return
     } else if (kind === 'help') {
       scroll.innerHTML = `
         <div style="font-size:16px;font-weight:700;color:#e8c474;">01 &nbsp;清理干草，收集金币</div>
@@ -935,7 +1535,7 @@ export class DomUi {
     this.safeBox.appendChild(backdrop)
   }
 
-  private buildSettingsControls(settings: GameSettings, showTutorialToggle: boolean): HTMLElement {
+  private buildSettingsControls(settings: GameSettings, showTutorialToggle: boolean, mechaOwned = false): HTMLElement {
     const box = document.createElement('div')
     box.style.cssText = 'display:flex;flex-direction:column;gap:7px;width:100%;'
 
@@ -961,6 +1561,10 @@ export class DomUi {
     }
     togglesGrid.appendChild(toggleRow('简洁界面', settings.compactHud, () => this.cb.onChangeSettings({ compactHud: !settings.compactHud })))
     togglesGrid.appendChild(toggleRow('反转垂直视角', settings.invertY, () => this.cb.onChangeSettings({ invertY: !settings.invertY })))
+    if (mechaOwned) {
+      const mechaOn = settings.mechaSkin ?? true
+      togglesGrid.appendChild(toggleRow('超载蓝焰外观', mechaOn, () => this.cb.onToggleMechaSkin?.(!mechaOn)))
+    }
     box.appendChild(togglesGrid)
 
     // Sliders in 2 columns on wide screens
@@ -1014,7 +1618,7 @@ export class DomUi {
     slidersGrid.appendChild(camBox)
     box.appendChild(slidersGrid)
 
-    // Layout mode buttons
+    // Layout & render quality buttons
     const layRow = document.createElement('div')
     layRow.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;'
     layRow.innerHTML = `<span style="font-size:12px;color:#cec0a2;margin-right:auto;">操作方式</span>`
@@ -1029,6 +1633,21 @@ export class DomUi {
       layRow.appendChild(lb)
     }
     box.appendChild(layRow)
+
+    const qualRow = document.createElement('div')
+    qualRow.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;'
+    qualRow.innerHTML = `<span style="font-size:12px;color:#cec0a2;margin-right:auto;">画质与流畅度</span>`
+    for (const item of [
+      { id: 'standard', name: '高清标准' },
+      { id: 'low', name: '流畅省电' },
+    ] as const) {
+      const active = (settings.renderMode === 'low' ? 'low' : 'standard') === item.id
+      const qb = this.btn(item.name, () => this.cb.onChangeSettings({ renderMode: item.id }), active ? 'selected' : 'default')
+      qb.style.height = '28px'
+      qb.style.fontSize = '12px'
+      qualRow.appendChild(qb)
+    }
+    box.appendChild(qualRow)
 
     return box
   }
@@ -1157,62 +1776,290 @@ export class DomUi {
     return card
   }
 
-  // ==================== LeaderboardView (4 Tabs, Zero Text Inputs) ====================
-  private buildLeaderboard(mobile: boolean, lb: LeaderboardStore) {
+  // ==================== My Records + Title Wall (replaces the old local leaderboard) ====================
+  /** Opens the records page on a tab; the caller switches the page. */
+  showRecordsTab(tab: 'records' | 'titles') {
+    if (tab === 'titles') this.openTitleWall()
+    else {
+      this.recTab = 'records'
+      this.titleDetail = null
+      this.lastSig = ''
+    }
+  }
+
+  private openTitleWall() {
+    this.recTab = 'titles'
+    this.titleDetail = null
+    const p = this.profile
+    if (p) {
+      for (const [id, t] of Object.entries(p.data.titles)) if (!t.seen) this.freshTitles.add(id)
+      if (p.unseenCount() > 0) this.cb.onMarkTitlesSeen()
+    }
+    this.lastSig = ''
+  }
+
+  private addDot(b: HTMLElement) {
+    b.style.position = 'relative'
+    const dot = document.createElement('span')
+    dot.className = 'hay-red-dot'
+    b.appendChild(dot)
+  }
+
+  private buildRecordsPage(mobile: boolean, profile: ProfileStore) {
     const wrap = document.createElement('div')
     wrap.className = 'hay-panel'
-    wrap.style.cssText = 'width:min(680px,100%);height:100%;margin:0 auto;padding:12px 16px;display:flex;flex-direction:column;gap:10px;'
+    const tight = this.viewH < 360
+    wrap.style.cssText = `width:min(800px,100%);height:100%;margin:0 auto;padding:${tight ? '7px 10px' : '10px 14px'};display:flex;flex-direction:column;gap:${tight ? 5 : 8}px;`
 
     const head = document.createElement('div')
-    head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-shrink:0;'
-    head.innerHTML = `
-      <div>
-        <div style="font-size:20px;font-weight:800;color:#e8c474;">本机最佳战绩榜</div>
-        <div style="font-size:11.5px;color:#cec0a2;">记录本机最快找针与无尽连闯成绩</div>
-      </div>
-    `
+    head.style.cssText = 'display:flex;align-items:center;gap:8px;flex-shrink:0;'
+    const title = document.createElement('div')
+    title.className = 'hay-rec-title'
+    title.style.cssText = 'flex:1;min-width:0;font-size:19px;font-weight:800;color:#e8c474;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'
+    title.textContent = '成绩与称号'
+    head.appendChild(title)
+    head.appendChild(this.btn('我的成绩', () => this.showRecordsTab('records'), this.recTab === 'records' ? 'selected' : 'default'))
+    const wallBtn = this.btn('称号墙', () => this.openTitleWall(), this.recTab === 'titles' ? 'selected' : 'default')
+    if (this.recTab !== 'titles' && profile.unseenCount() > 0) this.addDot(wallBtn)
+    head.appendChild(wallBtn)
     head.appendChild(this.btn(mobile ? '返回' : '返回  Esc', () => this.cb.onBackToHome()))
     wrap.appendChild(head)
 
-    const tabs = document.createElement('div')
-    tabs.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;flex-shrink:0;'
-    const tabDefs: { id: LeaderboardBoardId; name: string }[] = [
-      { id: 'classic', name: '经典谷仓' },
-      { id: 'endless', name: '无尽挑战' },
-      { id: 'siege_classic', name: '围攻经典' },
-      { id: 'siege_boom', name: '围攻爆爽' },
-    ]
-    for (const t of tabDefs) {
-      tabs.appendChild(this.btn(t.name, () => { this.lbTab = t.id; this.lastSig = '' }, this.lbTab === t.id ? 'selected' : 'default'))
+    if (this.recTab === 'titles') this.buildTitleWall(wrap, profile)
+    else this.buildRecordsTab(wrap, profile)
+    this.safeBox.appendChild(wrap)
+    if (this.recTab === 'titles' && this.titleDetail) this.buildTitleDetail(profile, this.titleDetail)
+  }
+
+  private buildRecordsTab(wrap: HTMLElement, profile: ProfileStore) {
+    const d = profile.data, c = d.counters
+    const eq = profile.equippedTitle()
+
+    const sum = document.createElement('div')
+    sum.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;flex-shrink:0;'
+    const chip = (html: string, onClick?: () => void) => {
+      const el = document.createElement('div')
+      el.className = 'hay-rec-chip'
+      el.innerHTML = html
+      if (onClick) {
+        el.style.cursor = 'pointer'
+        el.addEventListener('click', e => {
+          e.stopPropagation()
+          this.cb.onUiClickSfx()
+          onClick()
+        })
+      }
+      sum.appendChild(el)
     }
-    wrap.appendChild(tabs)
+    chip(eq
+      ? `<span style="color:${RARITY_COLORS[eq.rarity]};font-weight:800;">${esc(eq.icon)}「${esc(eq.name)}」</span>`
+      : '<span style="color:#a89678;">未佩戴称号 ›</span>', () => this.openTitleWall())
+    chip(`找到金针 <b>${formatNumber(c.needles)}</b> 次`)
+    chip(`清草 <b>${esc(formatStraws(c.hay))}</b> 根`)
+    chip(`游玩 <b>${esc(formatPlaySec(c.playSec))}</b>`)
+    chip(`称号 <b>${profile.unlockedCount()}/${TITLE_DEFS.length}</b> ›`, () => this.openTitleWall())
+    wrap.appendChild(sum)
 
     const scroll = document.createElement('div')
     scroll.className = 'hay-scroll'
-    scroll.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column;gap:6px;'
+    scroll.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;padding-right:4px;'
 
-    const entries = lb.data[this.lbTab] || []
-    if (!entries.length) {
-      scroll.innerHTML = `<div style="margin:auto;text-align:center;color:#a89678;font-size:13.5px;padding:28px 12px;">暂无该模式通关记录，快去挑战第一根金针吧！</div>`
-    } else {
-      entries.forEach(e => {
-        const row = document.createElement('div')
-        row.style.cssText = `display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-radius:6px;background:${e.rank === 1 ? 'rgba(92,62,32,0.85)' : 'rgba(22,14,8,0.62)'};border:1px solid ${e.rank === 1 ? '#e8c474' : 'rgba(167,138,91,0.3)'};`
-        row.innerHTML = `
-          <div style="display:flex;align-items:center;gap:10px;">
-            <span style="font-size:15px;font-weight:800;color:${e.rank <= 3 ? '#e8c474' : '#cec0a2'};min-width:26px;">#${e.rank}</span>
-            <div>
-              <div style="font-size:13.5px;font-weight:700;color:#f4ebd4;">${esc(e.player)} · ${esc(e.detailText)}</div>
-              <div style="font-size:11px;color:#a89678;">${esc(e.at)}</div>
-            </div>
-          </div>
-          <span style="font-size:15px;font-weight:800;color:#ffe9b3;">${esc(e.scoreText)}</span>
-        `
-        scroll.appendChild(row)
-      })
+    const grid = document.createElement('div')
+    grid.className = 'hay-rec-grid'
+    for (const m of RECORD_MODES) {
+      const b = d.best[m.id]
+      const done = m.id === 'endless' ? (b?.bestStages || 0) > 0 : (b?.clears || 0) > 0
+      const card = document.createElement('div')
+      card.className = 'hay-rec-card' + (done ? ' done' : '')
+      let html = `<div class="rc-name">${esc(m.name)}</div>`
+      if (done && b) {
+        if (m.id === 'endless') {
+          html += `<div class="rc-main">最远 ${Math.min(7, b.bestStages || 0)} 关</div>`
+          html += `<div class="rc-sub">${b.clears ? `七关全通 ${b.clears} 次` : '还未七关全通'}</div>`
+          if (b.bestMs) html += `<div class="rc-sub">全通最快 ${esc(formatMs(b.bestMs))}</div>`
+        } else {
+          html += `<div class="rc-main">${b.bestMs ? `最快 ${esc(formatMs(b.bestMs))}` : '已通关'}</div>`
+          html += `<div class="rc-sub">通关 ${b.clears} 次${b.lastAt ? ` · ${esc(shortDate(b.lastAt))}` : ''}</div>`
+          let extra = ''
+          if (b.maxIntercept !== undefined) extra = `最多拦截 ${b.maxIntercept} 只`
+          else if (b.minFailures !== undefined && b.minFailures !== null) extra = b.minFailures === 0 ? '零失误通关' : `最少超时 ${b.minFailures} 轮`
+          else if (b.maxInterrupts !== undefined) extra = `最多打断 ${b.maxInterrupts} 次`
+          if (extra) html += `<div class="rc-sub">${esc(extra)}</div>`
+        }
+      } else {
+        html += '<div class="rc-sub">未通关</div>'
+      }
+      card.innerHTML = html
+      if (!done) {
+        const go = this.btn('去挑战', () => this.cb.onStartRecordMode(m.id))
+        go.classList.add('hay-btn-mini')
+        card.appendChild(go)
+      }
+      grid.appendChild(card)
     }
+    scroll.appendChild(grid)
+
+    const recTitle = document.createElement('div')
+    recTitle.className = 'hay-rec-h'
+    recTitle.textContent = '最近战绩'
+    scroll.appendChild(recTitle)
+    if (!d.recent.length) {
+      const empty = document.createElement('div')
+      empty.style.cssText = 'text-align:center;color:#a89678;font-size:13px;padding:10px 12px;'
+      empty.textContent = '还没有通关记录，快去找第一根金针吧！'
+      scroll.appendChild(empty)
+    } else {
+      for (const r of d.recent) {
+        const row = document.createElement('div')
+        row.className = 'hay-rec-row'
+        const name = RECORD_MODES.find(m => m.id === r.mode)?.name || r.mode
+        row.innerHTML =
+          `<span class="rr-at">${esc(stampText(r.at))}</span>` +
+          `<span class="rr-mode">${esc(name)}</span>` +
+          `<span class="rr-detail">${esc(r.detail)}</span>` +
+          (r.pb ? '<span class="rr-pb">新纪录</span>' : '') +
+          `<span class="rr-time">${esc(formatMs(r.ms))}</span>`
+        scroll.appendChild(row)
+      }
+    }
+    const note = document.createElement('div')
+    note.style.cssText = 'text-align:center;color:#8f7f66;font-size:11px;padding:2px 0 4px;'
+    note.textContent = '成绩和称号只保存在本机，清除游戏数据或更换设备后不会保留。'
+    scroll.appendChild(note)
     wrap.appendChild(scroll)
-    this.safeBox.appendChild(wrap)
+  }
+
+  private buildTitleWall(wrap: HTMLElement, profile: ProfileStore) {
+    const sum = document.createElement('div')
+    sum.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;flex-shrink:0;'
+    let sumHtml = `<span style="font-size:14px;font-weight:800;color:#f4ebd4;margin-right:2px;">已解锁 ${profile.unlockedCount()}/${TITLE_DEFS.length}</span>`
+    for (const r of RARITY_ORDER) {
+      const all = TITLE_DEFS.filter(t => t.rarity === r)
+      const got = all.filter(t => profile.isUnlocked(t.id)).length
+      sumHtml += `<span class="hay-rar-pill" style="color:${RARITY_COLORS[r]};border-color:${RARITY_COLORS[r]};">${RARITY_NAMES[r]} ${got}/${all.length}</span>`
+    }
+    sum.innerHTML = sumHtml
+    wrap.appendChild(sum)
+
+    const cats = document.createElement('div')
+    cats.className = 'hay-cat-row'
+    const catBtn = (id: TitleCategory | 'all', name: string) => {
+      const b = this.btn(name, () => {
+        this.titleCat = id
+        this.lastSig = ''
+      }, this.titleCat === id ? 'selected' : 'default')
+      b.classList.add('hay-btn-mini')
+      cats.appendChild(b)
+    }
+    catBtn('all', '全部')
+    for (const c of TITLE_CATEGORIES) catBtn(c.id, c.name)
+    wrap.appendChild(cats)
+
+    const scroll = document.createElement('div')
+    scroll.className = 'hay-scroll'
+    scroll.style.cssText = 'flex:1;min-height:0;'
+    const grid = document.createElement('div')
+    grid.className = 'hay-plaque-grid'
+    for (const t of TITLE_DEFS) {
+      if (this.titleCat !== 'all' && t.cat !== this.titleCat) continue
+      grid.appendChild(this.titlePlaque(t, profile))
+    }
+    scroll.appendChild(grid)
+    wrap.appendChild(scroll)
+  }
+
+  private progressText(t: TitleDef, cur: number, max: number): string {
+    return t.unit === 'straws'
+      ? `${formatStraws(Math.min(cur, max))} / ${formatStraws(max)}`
+      : `${formatNumber(Math.min(cur, max))} / ${formatNumber(max)}`
+  }
+
+  /** Title card: medal icon + name. Unlocked = rarity colours, locked = grey; details on tap. */
+  private titlePlaque(t: TitleDef, profile: ProfileStore): HTMLElement {
+    const unlocked = profile.isUnlocked(t.id)
+    const secret = Boolean(t.hidden) && !unlocked
+    const equipped = profile.data.equipped === t.id
+    const el = document.createElement('div')
+    el.className = `hay-plaque rar-${t.rarity}${unlocked ? ' on' : ' locked'}${equipped ? ' equipped' : ''}`
+    el.innerHTML =
+      `<div class="pq-medal"><span class="pq-icon">${secret ? '❓' : esc(t.icon)}</span></div>` +
+      `<div class="pq-name">${secret ? '？？？' : esc(t.name)}</div>` +
+      (equipped ? '<span class="pq-eq">佩戴中</span>' : '') +
+      (this.freshTitles.has(t.id) ? '<span class="hay-pq-new">NEW</span>' : '')
+    el.addEventListener('click', e => {
+      e.stopPropagation()
+      this.cb.onUiClickSfx()
+      this.titleDetail = t.id
+      this.lastSig = ''
+    })
+    return el
+  }
+
+  private buildTitleDetail(profile: ProfileStore, id: string) {
+    const t = TITLE_BY_ID[id]
+    if (!t) return
+    const unlocked = profile.isUnlocked(id)
+    const secret = Boolean(t.hidden) && !unlocked
+    const color = RARITY_COLORS[t.rarity]
+    const close = () => {
+      this.titleDetail = null
+      this.lastSig = ''
+    }
+    const backdrop = document.createElement('div')
+    backdrop.style.cssText = 'position:absolute;top:0;right:0;bottom:0;left:0;background:rgba(16,10,5,0.82);display:flex;align-items:center;justify-content:center;z-index:12;pointer-events:auto;'
+    backdrop.addEventListener('click', close)
+    const card = document.createElement('div')
+    card.className = 'hay-panel'
+    card.style.cssText = `width:min(380px,100%);max-height:100%;overflow-y:auto;padding:12px 16px;display:flex;flex-direction:column;gap:8px;text-align:center;border-color:${unlocked ? color : '#6b604f'};`
+    card.addEventListener('click', e => e.stopPropagation())
+    const catName = TITLE_CATEGORIES.find(c => c.id === t.cat)?.name || ''
+    let html = `<div class="hay-medal-big rar-${t.rarity}${unlocked ? ' on' : ' locked'}"><span>${secret ? '❓' : esc(t.icon)}</span></div>`
+    html += `<div class="hay-title-big${t.rarity === 'legend' && unlocked ? ' glow' : ''}" style="color:${unlocked ? color : '#9d8f78'};">「${secret ? '？？？' : esc(t.name)}」</div>`
+    html += `<div style="font-size:11.5px;color:#a89678;">${RARITY_NAMES[t.rarity]}称号 · ${esc(catName)} · ${unlocked ? '已解锁' : '未解锁'}</div>`
+    html += `<div style="font-size:13.5px;color:#f4ebd4;line-height:1.5;">${esc(secret ? (t.hint || '达成特殊条件后揭晓') : t.desc)}</div>`
+    if (unlocked) {
+      html += `<div style="font-size:12px;color:#96be68;">解锁于 ${esc(stampText(profile.data.titles[id].at))}</div>`
+    } else if (!secret) {
+      const [cur, max] = profile.titleProgress(t)
+      html += t.unit !== 'none' && max > 1
+        ? `<div class="hay-pq-bar" style="width:70%;margin:2px auto 0;"><i style="width:${Math.min(100, (cur / max) * 100).toFixed(1)}%"></i></div><div style="font-size:12px;color:#cec0a2;">当前进度 ${esc(this.progressText(t, cur, max))}</div>`
+        : '<div style="font-size:12px;color:#a89678;">达成条件后自动解锁</div>'
+    }
+    const content = document.createElement('div')
+    content.style.cssText = 'display:flex;flex-direction:column;gap:5px;'
+    content.innerHTML = html
+    card.appendChild(content)
+    const row = document.createElement('div')
+    row.style.cssText = 'display:flex;gap:8px;justify-content:center;flex-wrap:wrap;'
+    if (unlocked) {
+      const equipped = profile.data.equipped === id
+      row.appendChild(this.btn(equipped ? '取消佩戴' : '佩戴这个称号', () => {
+        this.cb.onEquipTitle(equipped ? null : id)
+        close()
+      }, equipped ? 'default' : 'primary'))
+    }
+    row.appendChild(this.btn('关闭', close))
+    card.appendChild(row)
+    backdrop.appendChild(card)
+    this.safeBox.appendChild(backdrop)
+  }
+
+  /** Small banner that never blocks input; several unlocks stack and fade on their own. */
+  pushTitleToast(name: string, rarity: TitleRarity, suffix = '', icon = '') {
+    const color = RARITY_COLORS[rarity]
+    const el = document.createElement('div')
+    el.className = 'hay-title-toast'
+    el.style.borderColor = color
+    el.innerHTML = `<span style="color:#cec0a2;font-weight:600;">获得称号</span> ${icon ? `<span>${esc(icon)}</span>` : ''}<span style="color:${color};font-weight:800;">「${esc(name)}」</span>${suffix ? ` <span style="color:#f4ebd4;">${esc(suffix)}</span>` : ` <span style="font-size:11px;color:${color};">${RARITY_NAMES[rarity]}</span>`}`
+    const live = this.titleToasts.filter(x => x.isConnected)
+    // Above the bottom tool bar: clear of the top status/goal/guide cards and of the crosshair prompt.
+    el.style.bottom = `${this.safeInsets.bottom + 68 + live.length * 38}px`
+    this.root.appendChild(el)
+    this.titleToasts = [...live, el]
+    window.setTimeout(() => {
+      el.remove()
+      this.titleToasts = this.titleToasts.filter(x => x !== el)
+    }, 3300)
   }
 
   // ==================== SaveView (Progress Management) ====================
@@ -1300,8 +2147,9 @@ export class DomUi {
     const run = state.run!
     const mobile = state.mobile
 
-    // Build HUD skeleton once when entering 'playing'
-    if (!this.hudRefs.walletText) {
+    // Build HUD skeleton once when entering 'playing' (or when mobile/PC layout flips)
+    if (!this.hudRefs.walletText || this.hudRefs.lastMobile !== mobile) {
+      this.legacyFlexGaps?.reset()
       this.safeBox.innerHTML = ''
       const wrap = document.createElement('div')
       wrap.style.cssText = 'position:relative;width:100%;height:100%;display:flex;flex-direction:column;justify-content:space-between;pointer-events:none;'
@@ -1441,42 +2289,78 @@ export class DomUi {
       center.appendChild(fuelWrap)
       wrap.appendChild(center)
 
-      // Bottom bar: PC Keycaps + Centered Tool Slots
+      // Bottom bar: PC Keycaps + Centered Tool Slots + Plasma Cannon Skill Badge
       const bot = document.createElement('div')
-      bot.style.cssText = 'display:flex;align-items:flex-end;justify-content:center;position:relative;z-index:4;width:100%;'
+      bot.style.cssText = 'display:flex;align-items:flex-end;justify-content:center;gap:8px;position:relative;z-index:4;width:100%;'
+      let pcKeysBox: HTMLElement | undefined
       if (!mobile) {
-        const pcKeys = document.createElement('div')
-        pcKeys.className = 'hay-glass'
-        pcKeys.style.cssText = 'position:absolute;left:0;bottom:0;padding:5px 9px;font-size:11px;color:#cec0a2;line-height:1.45;'
-        pcKeys.innerHTML = `<div><b style="color:#f4ebd4;">WASD</b> 移动 &nbsp;<b style="color:#f4ebd4;">Shift</b> 冲锋 &nbsp;<b style="color:#f4ebd4;">Q</b> 大炮</div><div><b style="color:#f4ebd4;">左键/F</b> 清理 &nbsp;<b style="color:#f4ebd4;">E</b> 拾取 &nbsp;<b style="color:#f4ebd4;">Tab</b> 商店</div>`
-        bot.appendChild(pcKeys)
+        pcKeysBox = document.createElement('div')
+        pcKeysBox.className = 'hay-glass'
+        pcKeysBox.style.cssText = 'position:absolute;left:0;bottom:0;padding:5px 9px;font-size:11px;color:#cec0a2;line-height:1.45;'
+        pcKeysBox.innerHTML = `<div><b style="color:#f4ebd4;">WASD</b> 移动 &nbsp;<b style="color:#f4ebd4;">Shift</b> 冲锋 &nbsp;<b style="color:#f4ebd4;">Q</b> 大炮</div><div><b style="color:#f4ebd4;">左键/F</b> 清理 &nbsp;<b style="color:#f4ebd4;">E</b> 拾取 &nbsp;<b style="color:#f4ebd4;">Tab</b> 商店</div>`
+        bot.appendChild(pcKeysBox)
       }
       const slotsWrap = document.createElement('div')
       slotsWrap.style.cssText = 'display:flex;align-items:center;gap:5px;'
       bot.appendChild(slotsWrap)
+
+      const plasmaPill = document.createElement('button')
+      plasmaPill.type = 'button'
+      plasmaPill.className = 'hay-interactive'
+      plasmaPill.style.cssText = 'position:absolute;right:0;bottom:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:3px;height:50px;min-width:112px;padding:4px 12px;border-radius:8px;background:rgba(14,48,82,0.92);border:1.5px solid #6ae6ff;color:#dffaff;cursor:pointer;overflow:hidden;box-shadow:0 2px 10px rgba(32,180,255,0.32);'
+      plasmaPill.innerHTML = `
+        <span style="font-size:11.5px;font-weight:800;white-space:nowrap;z-index:1;">⚡ [R] 等离子炮</span>
+        <div style="width:100%;height:4px;background:rgba(0,0,0,0.45);border-radius:2px;overflow:hidden;z-index:1;">
+          <div style="height:100%;width:100%;background:linear-gradient(90deg,#38b6ff,#9ef6ff);"></div>
+        </div>
+      `
+      plasmaPill.addEventListener('click', () => {
+        this.cb.onUiClickSfx()
+        this.cb.onFirePlasma?.()
+      })
+      const plasmaLabel = plasmaPill.querySelector('span') as HTMLElement
+      const plasmaBar = plasmaPill.querySelector('div > div') as HTMLElement
+      if (!mobile) bot.appendChild(plasmaPill)
+
       wrap.appendChild(bot)
 
       this.safeBox.appendChild(wrap)
       this.hudRefs = {
         walletText, buffBox, modeBox, statusTop, statusStraw, progFill, progPct,
         goalPill, detPill, noticePill, guideBox, shopDot, bonusBtn, bonusTop, bonusSub,
-        ring, promptBox, staminaWrap, staminaFill, fuelWrap, fuelFill, slotsWrap, tagsLayer,
+        ring, promptBox, staminaWrap, staminaFill, fuelWrap, fuelFill, slotsWrap,
+        plasmaPill, plasmaLabel, plasmaBar, pcKeysBox, tagsLayer,
+        lastMobile: mobile,
       }
       this.lastHudSig = ''
+      this.lastGapLayout = ''
     }
 
     const R = this.hudRefs
     const mul = run.totalCoinMul()
     const walletStr = formatNumber(run.eco.balance) + (mul > 1 ? ` ×${mul}` : '')
-    R.walletText!.textContent = walletStr
-    R.walletText!.style.color = mul > 1 ? '#e8c474' : '#f4ebd4'
+    if (walletStr !== R.lastWalletStr) {
+      R.lastWalletStr = walletStr
+      R.walletText!.textContent = walletStr
+    }
+    const mulOn = mul > 1
+    if (mulOn !== R.lastWalletMul) {
+      R.lastWalletMul = mulOn
+      R.walletText!.style.color = mulOn ? '#e8c474' : '#f4ebd4'
+    }
 
     // Active buffs (only touch DOM when changed)
-    const buffEntries = Object.keys(run.crates.buffs).map(id => {
+    const mechaTrialPill =
+      run.mechaTrialSec > 0
+        ? `<div class="hay-glass" style="padding:2px 8px;font-size:11px;font-weight:800;color:#8cf0ff;border-color:#58dcff;align-self:flex-start;">⚡ 超载蓝焰试玩 ${Math.ceil(run.mechaTrialSec)}s</div>`
+        : ''
+    const buffKeys = Object.keys(run.crates.buffs)
+    let buffHtml = mechaTrialPill
+    for (let i = 0; i < buffKeys.length; i++) {
+      const id = buffKeys[i]
       const def = SKILL_TREE.buffs[id]
-      return `${def?.icon || '✨'} ${def?.name || id} ${Math.ceil(run.crates.buffs[id])}s`
-    })
-    const buffHtml = buffEntries.map(t => `<div class="hay-glass" style="padding:2px 7px;font-size:11px;font-weight:700;color:#e8c474;align-self:flex-start;">${t}</div>`).join('')
+      buffHtml += `<div class="hay-glass" style="padding:2px 7px;font-size:11px;font-weight:700;color:#e8c474;align-self:flex-start;">${def?.icon || '✨'} ${def?.name || id} ${Math.ceil(run.crates.buffs[id])}s</div>`
+    }
     if (buffHtml !== R.lastBuffHtml) {
       R.lastBuffHtml = buffHtml
       R.buffBox!.innerHTML = buffHtml
@@ -1489,7 +2373,12 @@ export class DomUi {
       modeHtml = `<div class="hay-glass" style="padding:4px 8px;color:#e8c474;font-weight:700;">零件 ${run.escape.progressText()}${loc ? `<br><span style="color:#cec0a2;font-size:10.5px;">📡 ${loc.label} ${loc.dist.toFixed(1)}m</span>` : ''}</div>`
     } else if (run.siege) {
       const hint = run.siege.needleHint()
-      modeHtml = `<div class="hay-glass" style="padding:4px 8px;color:#f4ebd4;"><b>围攻 ${run.siege.wave}/5 轮</b> · 拦截 ${run.siege.intercepted}${hint ? `<br><span style="color:#e8c474;">搜索区：${hint.direction} ${hint.distance.toFixed(0)}m</span>` : ''}</div>`
+      const aimId = run.aim?.runnerId
+      const target = aimId !== undefined ? run.siege.runners.find(r => r.id === aimId && r.state !== 'merged' && r.left > 0) : undefined
+      const targetHtml = target
+        ? `<br><span style="color:#ffb27a;">破坏 ${Math.floor((target.removed / SIEGE_DATA.bodyTicks) * 100)}% / 65%${target.slow > 0 ? ' · 已减速' : ''}</span>`
+        : ''
+      modeHtml = `<div class="hay-glass" style="padding:4px 8px;color:#f4ebd4;"><b>围攻 ${run.siege.wave}/5 轮</b> · 拦截 ${run.siege.intercepted}${targetHtml}${hint ? `<br><span style="color:#e8c474;">搜索区：${hint.direction} ${hint.distance.toFixed(0)}m</span>` : ''}</div>`
     } else if (run.disaster) {
       const ds = run.disaster
       const rCfg = DISASTER_DATA.rounds[ds.round - 1]
@@ -1511,26 +2400,52 @@ export class DomUi {
       R.modeBox!.innerHTML = modeHtml
     }
 
-    // Status bar top line (clock or Endless countdown)
+    // Status bar top line (clock or Endless countdown — update DOM only once per second / change)
     const tl = run.timeLeft()
     if (tl !== null && state.endlessRun) {
       const sec = Math.ceil(tl)
       const col = sec <= ENDLESS_CFG.criticalSec ? '#ec785c' : sec <= ENDLESS_CFG.lowTimeSec ? '#f6a842' : '#ffe9b3'
-      const timersLeft = run.crates.list.filter(c => c.timer).length
-      R.statusTop!.innerHTML = `<span style="color:#e8c474;">第 ${state.endlessRun.index}/7 关</span> &nbsp;<b style="font-size:15px;color:${col};">${formatClock(sec)}</b>${timersLeft > 0 ? ` &nbsp;<span style="color:#9ad0ff;font-size:11px;">⏳×${timersLeft}</span>` : ''}`
+      let timersLeft = 0
+      for (let i = 0; i < run.crates.list.length; i++) if (run.crates.list[i].timer) timersLeft++
+      const topHtml = `<span style="color:#e8c474;">第 ${state.endlessRun.index}/7 关</span> &nbsp;<b style="font-size:15px;color:${col};">${formatClock(sec)}</b>${timersLeft > 0 ? ` &nbsp;<span style="color:#9ad0ff;font-size:11px;">⏳×${timersLeft}</span>` : ''}`
+      if (topHtml !== R.lastStatusTop) {
+        R.lastStatusTop = topHtml
+        R.statusTop!.innerHTML = topHtml
+      }
     } else if (run.disaster) {
-      R.statusTop!.innerHTML = `<span style="color:#e8c474;">总倒计时</span> &nbsp;<b style="font-size:14px;">${formatClock(run.disaster.totalSecondsLeft())}</b>`
+      const topHtml = `<span style="color:#e8c474;">总倒计时</span> &nbsp;<b style="font-size:14px;">${formatClock(run.disaster.totalSecondsLeft())}</b>`
+      if (topHtml !== R.lastStatusTop) {
+        R.lastStatusTop = topHtml
+        R.statusTop!.innerHTML = topHtml
+      }
     } else {
-      R.statusTop!.textContent = `用时 ${formatClock(run.playTime)}`
+      const topTxt = `用时 ${formatClock(run.playTime)}`
+      if (topTxt !== R.lastStatusTop) {
+        R.lastStatusTop = topTxt
+        R.statusTop!.textContent = topTxt
+      }
     }
 
-    // Straw count & percent
-    R.statusStraw!.style.display = state.settings.compactHud ? 'none' : 'inline'
-    R.statusStraw!.textContent = `剩余 ${formatNumber(state.shownStraws)}`
+    // Straw count & percent (dirty-checked)
+    if (state.settings.compactHud !== R.lastCompact) {
+      R.lastCompact = state.settings.compactHud
+      R.statusStraw!.style.display = state.settings.compactHud ? 'none' : 'inline'
+    }
+    if (!state.settings.compactHud) {
+      const strawTxt = `剩余 ${formatNumber(state.shownStraws)}`
+      if (strawTxt !== R.lastStrawStr) {
+        R.lastStrawStr = strawTxt
+        R.statusStraw!.textContent = strawTxt
+      }
+    }
     const pct = run.clearedPercent()
-    R.progFill!.style.width = `${Math.min(100, pct).toFixed(2)}%`
     // Never round leftovers up to 100.00%, but do show 100% once the hay is truly gone (Maker views).
-    R.progPct!.textContent = `已清 ${(run.grid.remaining > 0 ? Math.min(99.99, pct) : 100).toFixed(2)}%`
+    const pctStr = (run.grid.remaining > 0 ? Math.min(99.99, pct) : 100).toFixed(2)
+    if (pctStr !== R.lastProgStr) {
+      R.lastProgStr = pctStr
+      R.progFill!.style.width = `${Math.min(100, pct).toFixed(2)}%`
+      R.progPct!.textContent = `已清 ${pctStr}%`
+    }
 
     // Goal / Tip banner
     let goal = ''
@@ -1541,32 +2456,50 @@ export class DomUi {
     else if (run.tutorial && !run.monster) {
       goal = run.tutorial.update(mobile) || ''
     }
-    R.goalPill!.style.display = goal ? 'block' : 'none'
-    R.goalPill!.textContent = goal
+    if (goal !== R.lastGoalStr) {
+      const wasVisible = Boolean(R.lastGoalStr)
+      const nowVisible = Boolean(goal)
+      R.lastGoalStr = goal
+      if (wasVisible !== nowVisible) R.goalPill!.style.display = nowVisible ? 'block' : 'none'
+      if (nowVisible) R.goalPill!.textContent = goal
+    }
 
     // M03 Detector
+    const detOn = Boolean(run.detector)
+    if (detOn !== R.lastDetShow) {
+      R.lastDetShow = detOn
+      R.detPill!.style.display = detOn ? 'block' : 'none'
+    }
     if (run.detector) {
-      const dots = [1, 2, 3, 4].map(i => `<span style="color:${i <= run.detector!.band ? '#96e072' : '#5c5244'};">●</span>`).join(' ')
-      const detHtml = `📡 探测器 ${dots} &nbsp;<span style="color:#e8c474;">${run.detector.dist.toFixed(1)}m</span>`
-      R.detPill!.style.display = 'block'
+      const b = run.detector.band
+      const d1 = b >= 1 ? '#96e072' : '#5c5244'
+      const d2 = b >= 2 ? '#96e072' : '#5c5244'
+      const d3 = b >= 3 ? '#96e072' : '#5c5244'
+      const d4 = b >= 4 ? '#96e072' : '#5c5244'
+      const detHtml = `📡 探测器 <span style="color:${d1};">●</span> <span style="color:${d2};">●</span> <span style="color:${d3};">●</span> <span style="color:${d4};">●</span> &nbsp;<span style="color:#e8c474;">${run.detector.dist.toFixed(1)}m</span>`
       if (detHtml !== R.lastDetHtml) {
         R.lastDetHtml = detHtml
         R.detPill!.innerHTML = detHtml
       }
-    } else {
-      R.detPill!.style.display = 'none'
     }
 
     // Notice
-    R.noticePill!.style.display = state.notice ? 'block' : 'none'
-    R.noticePill!.textContent = state.notice
+    if (state.notice !== R.lastNoticeStr) {
+      R.lastNoticeStr = state.notice
+      R.noticePill!.style.display = state.notice ? 'block' : 'none'
+      if (state.notice) R.noticePill!.textContent = state.notice
+    }
 
-    // GuideCard (Tutorial only; StrawMonster renders in topLeft modeBox so center view stays unobstructed)
+    // GuideCard (Tutorial only)
     const gc = state.guideCard
+    const gcShow = Boolean(gc)
+    if (gcShow !== R.lastGuideShow) {
+      R.lastGuideShow = gcShow
+      R.guideBox!.style.display = gcShow ? 'block' : 'none'
+    }
     if (gc) {
       const bodyStr = typeof gc.body === 'string' ? gc.body : (mobile ? gc.body.mobile : gc.body.pc)
       const badge = gc.badge || `新手引导 ${gc.index}/${gc.total}`
-      R.guideBox!.style.display = 'block'
       const guideHtml = `
         <div style="display:flex;justify-content:space-between;align-items:center;font-size:10.5px;color:#e8c474;font-weight:700;">
           <span>${esc(badge)}</span>
@@ -1580,47 +2513,62 @@ export class DomUi {
         R.lastGuideHtml = guideHtml
         R.guideBox!.innerHTML = guideHtml
       }
-    } else {
-      R.guideBox!.style.display = 'none'
     }
 
-    // Shop green dot (any affordable upgrade)
-    const anyBuyable = SKILL_TREE.nodes.some(n => run.eco.canBuy(n.id))
-    R.shopDot!.style.display = anyBuyable ? 'block' : 'none'
+    // Shop green dot (recompute only when wallet balance or purchase count changes)
+    const shopBuyKey = `${run.eco.balance}:${run.eco.purchases}:${run.disaster ? run.disaster.round : 0}`
+    if (shopBuyKey !== R.lastShopBuyKey) {
+      R.lastShopBuyKey = shopBuyKey
+      const anyBuyable = SKILL_TREE.nodes.some(n => run.eco.canBuy(n.id))
+      if (anyBuyable !== R.lastShopDotShow) {
+        R.lastShopDotShow = anyBuyable
+        R.shopDot!.style.display = anyBuyable ? 'block' : 'none'
+      }
+    }
 
-    // Top-right Bonus / Supply button
-    if (run.level.tutorial) {
-      R.bonusBtn!.style.display = 'none'
-    } else if (run.escape) {
-      const sv = run.escape.supplyView()
-      R.bonusBtn!.style.display = sv.complete ? 'none' : 'flex'
-      R.bonusTop!.textContent = `${sv.count}/3`
-      R.bonusSub!.textContent = '火具补给'
-    } else if (run.boom && !run.boom.complete()) {
-      R.bonusBtn!.style.display = 'flex'
-      R.bonusTop!.textContent = `${run.boom.stepCount}/3`
-      R.bonusSub!.textContent = '爆爽补给'
-    } else if (run.boom && run.boom.complete()) {
-      R.bonusBtn!.style.display = 'flex'
-      const cd = Math.ceil(run.boom.fireCooldown)
-      R.bonusTop!.textContent = cd > 0 ? `${cd}s` : '+30s'
-      R.bonusSub!.textContent = '火力补给'
-    } else if (run.disaster) {
-      const av = run.disaster.aidView()
-      R.bonusBtn!.style.display = av.left > 0 ? 'flex' : 'none'
-      R.bonusTop!.textContent = av.cooldownSec > 0 ? `${av.cooldownSec}s` : `${av.left}/3`
-      R.bonusSub!.textContent = '救灾支援'
-    } else {
-      const bv: any = run.bonusView()
-      R.bonusBtn!.style.display = bv.status === 'closed' ? 'none' : 'flex'
-      R.bonusTop!.textContent = bv.status === 'claimed' ? '已领' : `+${bv.amount}`
-      R.bonusSub!.textContent = '金币支援'
+    // Top-right Bonus / Supply button (dirty-checked)
+    let bDisp = 'none', bTop = '', bSub = ''
+    if (!run.level.tutorial) {
+      if (run.escape) {
+        const sv = run.escape.supplyView()
+        bDisp = sv.complete ? 'none' : 'flex'
+        bTop = `${sv.count}/3`
+        bSub = '火具补给'
+      } else if (run.boom && !run.boom.complete()) {
+        bDisp = 'flex'
+        bTop = `${run.boom.stepCount}/3`
+        bSub = '爆爽补给'
+      } else if (run.boom && run.boom.complete()) {
+        bDisp = 'flex'
+        const cd = Math.ceil(run.boom.fireCooldown)
+        bTop = cd > 0 ? `${cd}s` : '+30s'
+        bSub = '火力补给'
+      } else if (run.disaster) {
+        const av = run.disaster.aidView()
+        bDisp = av.left > 0 ? 'flex' : 'none'
+        bTop = av.cooldownSec > 0 ? `${av.cooldownSec}s` : `${av.left}/3`
+        bSub = '救灾支援'
+      } else {
+        const bv: any = run.bonusView()
+        bDisp = bv.status === 'closed' ? 'none' : 'flex'
+        bTop = bv.status === 'claimed' ? '已领' : `+${bv.amount}`
+        bSub = '金币支援'
+      }
+    }
+    if (bDisp !== R.lastBonusShow) { R.lastBonusShow = bDisp; R.bonusBtn!.style.display = bDisp }
+    if (bDisp !== 'none') {
+      if (bTop !== R.lastBonusTop) { R.lastBonusTop = bTop; R.bonusTop!.textContent = bTop }
+      if (bSub !== R.lastBonusSub) { R.lastBonusSub = bSub; R.bonusSub!.textContent = bSub }
     }
 
     // Crosshair & Interaction Prompt
     const ik = run.interactionKind()
     const hasAim = Boolean(ik || run.aim)
-    R.ring!.style.borderColor = ik ? '#ffe082' : hasAim ? 'rgba(232,196,116,0.65)' : 'transparent'
+    const ringCol = ik ? '#ffe082' : hasAim ? 'rgba(232,196,116,0.65)' : 'transparent'
+    if (ringCol !== R.lastRingCol) {
+      R.lastRingCol = ringCol
+      R.ring!.style.borderColor = ringCol
+    }
 
     let promptStr = ''
     if (run.disaster && run.disaster.focus) {
@@ -1638,63 +2586,128 @@ export class DomUi {
       promptStr = `${mobile ? '拾取' : '[E] 拾取'} ${b?.name || '强化'}`
     } else if (ik === 'crate') promptStr = mobile ? '点击砸开补给箱' : '[E / 左键] 砸开补给箱'
 
-    R.promptBox!.style.display = promptStr ? 'block' : 'none'
-    R.promptBox!.textContent = promptStr
+    if (promptStr !== R.lastPromptStr) {
+      const wasP = Boolean(R.lastPromptStr), nowP = Boolean(promptStr)
+      R.lastPromptStr = promptStr
+      if (wasP !== nowP) R.promptBox!.style.display = nowP ? 'block' : 'none'
+      if (nowP) R.promptBox!.textContent = promptStr
+    }
 
     // Stamina & Jetpack bars
     const p = run.player
     const showStam = p.staminaMax > 0 && p.stamina < p.staminaMax - 0.02
-    R.staminaWrap!.style.display = showStam ? 'block' : 'none'
+    if (showStam !== R.lastStamShow) {
+      R.lastStamShow = showStam
+      R.staminaWrap!.style.display = showStam ? 'block' : 'none'
+    }
     if (showStam) {
-      R.staminaFill!.style.width = `${Math.round((p.stamina / p.staminaMax) * 100)}%`
-      R.staminaFill!.style.background = p.exhausted ? '#ec785c' : '#a0d274'
+      const sw = Math.round((p.stamina / p.staminaMax) * 100)
+      if (sw !== R.lastStamW) { R.lastStamW = sw; R.staminaFill!.style.width = `${sw}%` }
+      if (p.exhausted !== R.lastStamExh) {
+        R.lastStamExh = p.exhausted
+        R.staminaFill!.style.background = p.exhausted ? '#ec785c' : '#a0d274'
+      }
     }
     const showFuel = p.jetFuelMax > 0 && p.jetFuel < p.jetFuelMax - 0.02
-    R.fuelWrap!.style.display = showFuel ? 'block' : 'none'
+    if (showFuel !== R.lastFuelShow) {
+      R.lastFuelShow = showFuel
+      R.fuelWrap!.style.display = showFuel ? 'block' : 'none'
+    }
     if (showFuel) {
-      R.fuelFill!.style.width = `${Math.round((p.jetFuel / p.jetFuelMax) * 100)}%`
+      const fw = Math.round((p.jetFuel / p.jetFuelMax) * 100)
+      if (fw !== R.lastFuelW) { R.lastFuelW = fw; R.fuelFill!.style.width = `${fw}%` }
     }
 
-    // Bottom Tool Slots (rebuild only when owned/equipped changes)
-    const nextLocked = !run.level.escape ? TOOLS.find(t => !run.eco.owned(t.id)) : undefined
-    const visibleTools = TOOLS.filter(t => run.eco.owned(t.id) || t === nextLocked)
-    const slotSig = `${mobile}:${run.eco.equipped}:${visibleTools.map(t => `${t.id}:${run.eco.owned(t.id)}`).join(',')}`
-    if (slotSig !== this.lastHudSig) {
-      this.lastHudSig = slotSig
-      R.slotsWrap!.innerHTML = ''
-      visibleTools.forEach((tool, idx) => {
-        const owned = run.eco.owned(tool.id)
-        const selected = run.eco.equipped === tool.id
-        const btn = document.createElement('button')
-        btn.type = 'button'
-        btn.className = 'hay-interactive'
-        const sz = mobile ? 44 : 50
-        btn.style.cssText = `width:${sz}px;height:${sz}px;border-radius:7px;background:${selected ? 'rgba(150,108,50,0.92)' : 'rgba(22,14,8,0.72)'};border:${selected ? '2px solid #ffe49c' : '1px solid rgba(167,138,91,0.65)'};display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;padding:2px;cursor:pointer;position:relative;`
-        const cost = !owned ? run.eco.nextCost(tool.id) : null
-        btn.innerHTML = `
-          ${!mobile ? `<span style="position:absolute;top:2px;left:4px;font-size:9px;color:#cec0a2;">${idx + 1}</span>` : ''}
-          <img src="./ui/${tool.icon}" style="width:${mobile ? 22 : 25}px;height:${mobile ? 22 : 25}px;object-fit:contain;opacity:${owned ? 1 : 0.45};pointer-events:none;" alt="">
-          <span style="font-size:9.5px;font-weight:700;color:${owned ? '#f4ebd4' : '#e8c474'};white-space:nowrap;">${owned ? tool.name.replace('火焰喷射器', '喷火器') : `${cost || ''}币`}</span>
-        `
-        btn.addEventListener('click', () => {
-          this.cb.onUiClickSfx()
-          if (owned) this.cb.onEquipSlot(tool.id)
-          else this.cb.onOpenShop()
+    // Bottom Tool Slots (fast pre-check avoids per-frame array filter/map allocations)
+    const mechaOn = run.isMechaActive()
+    const slotPreKey = `${mobile ? 1 : 0}:${run.eco.equipped}:${mechaOn ? 1 : 0}:${run.eco.purchases}:${run.mechaTempGrant ? 1 : 0}`
+    if (slotPreKey !== R.lastSlotPreKey) {
+      R.lastSlotPreKey = slotPreKey
+      const nextLocked = !run.level.escape ? TOOLS.find(t => !run.eco.owned(t.id)) : undefined
+      const visibleTools = TOOLS.filter(t => run.eco.owned(t.id) || t === nextLocked)
+      const slotSig = `${mobile}:${run.eco.equipped}:${mechaOn}:${visibleTools.map(t => `${t.id}:${run.eco.owned(t.id)}`).join(',')}`
+      if (slotSig !== this.lastHudSig) {
+        this.lastHudSig = slotSig
+        R.slotsWrap!.innerHTML = ''
+        visibleTools.forEach((tool, idx) => {
+          const owned = run.eco.owned(tool.id)
+          const selected = run.eco.equipped === tool.id
+          const isMechaSlot = tool.id === 'T05' && mechaOn
+          const btn = document.createElement('button')
+          btn.type = 'button'
+          btn.className = 'hay-interactive'
+          const sz = mobile ? 44 : 50
+          const bg = isMechaSlot
+            ? (selected ? 'rgba(16,66,96,0.94)' : 'rgba(12,32,48,0.82)')
+            : (selected ? 'rgba(150,108,50,0.92)' : 'rgba(22,14,8,0.72)')
+          const border = isMechaSlot
+            ? (selected ? '2px solid #7cebff' : '1px solid rgba(88,220,255,0.75)')
+            : (selected ? '2px solid #ffe49c' : '1px solid rgba(167,138,91,0.65)')
+          btn.style.cssText = `width:${sz}px;height:${sz}px;border-radius:7px;background:${bg};border:${border};display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;padding:2px;cursor:pointer;position:relative;`
+          const cost = !owned ? run.eco.nextCost(tool.id) : null
+          const slotLabel = owned
+            ? (isMechaSlot ? '超载蓝焰' : tool.name.replace('火焰喷射器', '喷火器'))
+            : `${cost || ''}币`
+          const slotIcon = isMechaSlot ? 'icon_incinerator_blue.png' : tool.icon
+          btn.innerHTML = `
+            ${!mobile ? `<span style="position:absolute;top:2px;left:4px;font-size:9px;color:${isMechaSlot ? '#8cf0ff' : '#cec0a2'};">${idx + 1}</span>` : ''}
+            <img src="./ui/${slotIcon}" style="width:${mobile ? 22 : 25}px;height:${mobile ? 22 : 25}px;object-fit:contain;opacity:${owned ? 1 : 0.45};pointer-events:none;" alt="">
+            <span style="font-size:9.5px;font-weight:700;color:${owned ? (isMechaSlot ? '#8cf0ff' : '#f4ebd4') : '#e8c474'};white-space:nowrap;">${slotLabel}</span>
+          `
+          btn.addEventListener('click', () => {
+            this.cb.onUiClickSfx()
+            if (owned) this.cb.onEquipSlot(tool.id)
+            else this.cb.onOpenShop()
+          })
+          R.slotsWrap!.appendChild(btn)
         })
-        R.slotsWrap!.appendChild(btn)
-      })
+      }
     }
 
-    // World 3D projected tags (clamped inside safeBox; skip DOM rebuild when unchanged)
-    const sr = this.safeRect
-    const tagsHtml = state.worldTags.map(tag => {
-      const lx = Math.max(46, Math.min(sr.w - 46, tag.x - sr.x))
-      const ly = Math.max(48, Math.min(sr.h - 52, tag.y - sr.y))
-      const bg = tag.tone === 'red' ? 'rgba(140,28,16,0.85)' : tag.tone === 'marker' ? 'rgba(196,142,54,0.92)' : 'rgba(22,14,8,0.74)'
-      const col = tag.tone === 'marker' ? '#2c1908' : tag.tone === 'gold' || tag.tone === 'bubble' ? '#ffe49c' : tag.tone === 'red' ? '#ffd4c8' : '#f4ebd4'
-      const border = tag.tone === 'marker' ? '#fff0c2' : 'rgba(232,196,116,0.55)'
-      return `<div class="hay-wtag" style="left:${Math.round(lx)}px;top:${Math.round(ly)}px;background:${bg};color:${col};border:1px solid ${border};">${esc(tag.text)}${tag.sub ? `<div style="font-size:10px;font-weight:500;color:#cec0a2;">${esc(tag.sub)}</div>` : ''}</div>`
-    }).join('')
+    // PC Plasma Cannon badge & key hint
+    const plasmaAvail = run.plasmaAvailable()
+    if (!mobile && R.pcKeysBox && R.lastPcKeysMecha !== plasmaAvail) {
+      R.lastPcKeysMecha = plasmaAvail
+      R.pcKeysBox.innerHTML = plasmaAvail
+        ? `<div><b style="color:#f4ebd4;">WASD</b> 移动 &nbsp;<b style="color:#f4ebd4;">Shift</b> 冲锋 &nbsp;<b style="color:#8cf0ff;">R/右键</b> 等离子</div><div><b style="color:#f4ebd4;">左键/F</b> 清理 &nbsp;<b style="color:#f4ebd4;">Q</b> 大炮 &nbsp;<b style="color:#f4ebd4;">E</b> 拾取 &nbsp;<b style="color:#f4ebd4;">Tab</b> 商店</div>`
+        : `<div><b style="color:#f4ebd4;">WASD</b> 移动 &nbsp;<b style="color:#f4ebd4;">Shift</b> 冲锋 &nbsp;<b style="color:#f4ebd4;">Q</b> 大炮</div><div><b style="color:#f4ebd4;">左键/F</b> 清理 &nbsp;<b style="color:#f4ebd4;">E</b> 拾取 &nbsp;<b style="color:#f4ebd4;">Tab</b> 商店</div>`
+    }
+    if (!mobile && R.plasmaPill) {
+      if (plasmaAvail !== R.lastPlasmaShow) {
+        R.lastPlasmaShow = plasmaAvail
+        R.plasmaPill.style.display = plasmaAvail ? 'flex' : 'none'
+      }
+      if (plasmaAvail) {
+        const ready = run.plasmaCooldown <= 0
+        const wait = Math.max(1, Math.ceil(run.plasmaCooldown))
+        const txt = ready ? '⚡ [R] 等离子炮 · 就绪' : `⚡ [R] 等离子炮 · ${wait}s`
+        if (txt !== R.lastPlasmaText) {
+          R.lastPlasmaText = txt
+          R.plasmaLabel!.textContent = txt
+          R.plasmaPill.style.borderColor = ready ? '#7cebff' : 'rgba(92,158,196,0.58)'
+          R.plasmaPill.style.background = ready ? 'rgba(16,66,112,0.94)' : 'rgba(14,28,44,0.84)'
+          R.plasmaLabel!.style.color = ready ? '#dffaff' : '#9cc8dc'
+        }
+        const pctP = ready ? 100 : Math.round(Math.max(0, Math.min(1, 1 - run.plasmaCooldown / PLASMA_CANNON_CD)) * 100)
+        if (pctP !== R.lastPlasmaPct) {
+          R.lastPlasmaPct = pctP
+          R.plasmaBar!.style.width = `${pctP}%`
+        }
+      }
+    }
+
+    // World 3D projected tags (fast empty path + skip DOM rebuild when unchanged)
+    const tagsHtml = state.worldTags.length === 0 ? '' : (() => {
+      const sr = this.safeRect
+      return state.worldTags.map(tag => {
+        const lx = Math.max(46, Math.min(sr.w - 46, tag.x - sr.x))
+        const ly = Math.max(48, Math.min(sr.h - 52, tag.y - sr.y))
+        const bg = tag.tone === 'red' ? 'rgba(140,28,16,0.85)' : tag.tone === 'marker' ? 'rgba(196,142,54,0.92)' : 'rgba(22,14,8,0.74)'
+        const col = tag.tone === 'marker' ? '#2c1908' : tag.tone === 'gold' || tag.tone === 'bubble' ? '#ffe49c' : tag.tone === 'red' ? '#ffd4c8' : '#f4ebd4'
+        const border = tag.tone === 'marker' ? '#fff0c2' : 'rgba(232,196,116,0.55)'
+        return `<div class="hay-wtag" style="left:${Math.round(lx)}px;top:${Math.round(ly)}px;background:${bg};color:${col};border:1px solid ${border};">${esc(tag.text)}${tag.sub ? `<div style="font-size:10px;font-weight:500;color:#cec0a2;">${esc(tag.sub)}</div>` : ''}</div>`
+      }).join('')
+    })()
     if (tagsHtml !== R.lastTagsHtml) {
       R.lastTagsHtml = tagsHtml
       R.tagsLayer!.innerHTML = tagsHtml
@@ -1717,14 +2730,28 @@ export class DomUi {
             free: run.crates.hasBuff('B04'),
           }
         : null
+      const pl = run.plasmaAvailable()
+        ? {
+            ready: run.plasmaCooldown <= 0,
+            wait: Math.max(1, Math.ceil(run.plasmaCooldown)),
+            frac: 1 - run.plasmaCooldown / PLASMA_CANNON_CD,
+          }
+        : null
+      const tDef = run.toolDef()
       this.touchPad.render(state.dt, {
         toolId: run.eco.equipped,
-        isFireTool: run.toolDef().fire,
+        isFireTool: tDef.fire,
+        isBlueFlame: Boolean(tDef.mechaSkin),
         interactLabel,
         sprint: run.player.charging,
         focus: gc?.focus,
         cannon: cn,
+        plasma: pl,
       })
+    }
+    if (this.legacyFlexGaps) {
+      const visibility = `${R.lastGoalStr ? 1 : 0},${R.lastDetShow ? 1 : 0},${R.lastNoticeStr ? 1 : 0},${R.lastGuideShow ? 1 : 0},${R.lastBonusShow || 'none'},${R.lastStamShow ? 1 : 0},${R.lastFuelShow ? 1 : 0},${R.lastPlasmaShow ? 1 : 0},${R.promptBox!.style.display}`
+      this.syncLegacyFlexGaps(`hud:${mobile}:${this.lastHudSig}:${buffHtml}:${modeHtml}:${visibility}:${state.settings.compactHud}`)
     }
   }
 
@@ -1735,6 +2762,10 @@ export class DomUi {
     guideCard: GuideCardView | null,
     adAvailable: boolean,
     adWaiting: boolean,
+    adFreeOwned: boolean,
+    mechaOwned: boolean,
+    mechaEnabled: boolean,
+    iapPending: boolean,
     notice: string,
   ) {
     const states = this.skillTree.buildStates(run)
@@ -1749,7 +2780,7 @@ export class DomUi {
 
     // Top bar
     const head = document.createElement('div')
-    head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-shrink:0;'
+    head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-shrink:0;flex-wrap:wrap;'
     head.innerHTML = `
       <div style="display:flex;align-items:center;gap:10px;min-width:0;">
         <span style="font-size:18px;font-weight:800;color:#e8c474;white-space:nowrap;">技能与工具商店</span>
@@ -1759,10 +2790,39 @@ export class DomUi {
       </div>
     `
     const headRight = document.createElement('div')
-    headRight.style.cssText = 'display:flex;align-items:center;gap:6px;'
+    headRight.style.cssText = 'display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap;min-width:0;'
     const bv: any = run.bonusView()
-    if (!run.level.tutorial && bv.status === 'ready' && adAvailable && !adWaiting) {
-      headRight.appendChild(this.btn(`观看激励视频领 +${bv.amount} 金币`, () => this.cb.onWatchCoinSupport(), 'warm'))
+    if (!run.level.tutorial && bv.status === 'ready' && adAvailable && !adWaiting && !iapPending) {
+      headRight.appendChild(
+        this.btn(
+          adFreeOwned ? `免广告领 +${bv.amount} 金币` : `激励视频领 +${bv.amount} 金币`,
+          () => this.cb.onWatchCoinSupport(),
+          'warm',
+        ),
+      )
+    }
+    if (run.supportsMecha() && !adWaiting) {
+      if (mechaOwned) {
+        headRight.appendChild(
+          this.btn(
+            mechaEnabled ? '⚡ 超载蓝焰: 开' : '超载蓝焰: 关',
+            () => this.cb.onToggleMechaSkin?.(!mechaEnabled),
+            mechaEnabled ? 'selected' : 'default',
+          ),
+        )
+      } else {
+        if (!run.mechaTrialUsed && run.mechaTrialSec <= 0 && adAvailable && !iapPending) {
+          headRight.appendChild(
+            this.btn('⚡ 试玩蓝焰 60s', () => this.cb.onWatchMechaTrial?.(), 'warm'),
+          )
+        }
+        if (this.iapRecovery === 'none') {
+          headRight.appendChild(this.mechaActionButton(iapPending, 'warm', 'shortcut'))
+        }
+      }
+    }
+    if (!run.level.tutorial && !adFreeOwned && !adWaiting) {
+      headRight.appendChild(this.adFreeActionButton(iapPending, 'primary'))
     }
     headRight.appendChild(this.btn(mobile ? '返回' : '返回  Tab', () => this.cb.onCloseShop()))
     head.appendChild(headRight)
@@ -1788,10 +2848,14 @@ export class DomUi {
     detail.className = 'hay-glass'
     detail.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 10px;flex-shrink:0;'
     const lvTag = selState && selState.maxLevel > 1 ? ` · 等级 ${selState.level}/${selState.maxLevel}` : ''
+    const isMechaSel = selNode.id === 'T05' && run.isMechaActive()
+    const selTitle = isMechaSel ? `⚡ ${MECHA_SKIN_PRODUCT.productName}` : `${selNode.icon} ${selNode.name}`
+    const selEff = isMechaSel ? '速率 +20% · 范围 +15% · 射程 +10%' : selNode.effect
+    const selDesc = isMechaSel ? '钛白冰蓝等离子涂装已激活，喷射高温白芯电光蓝焰横扫草堆！' : selNode.desc
     detail.innerHTML = `
       <div style="min-width:0;flex:1;">
-        <div style="font-size:14px;font-weight:800;color:#ffe9b3;">${selNode.icon} ${selNode.name}<span style="font-size:12px;color:#e8c474;">${lvTag}</span> &nbsp;<span style="font-size:11.5px;color:#96be68;">${selNode.effect}</span></div>
-        <div style="font-size:11.5px;color:#cec0a2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${selNode.desc}</div>
+        <div style="font-size:14px;font-weight:800;color:${isMechaSel ? '#8cf0ff' : '#ffe9b3'};">${selTitle}<span style="font-size:12px;color:#e8c474;">${lvTag}</span> &nbsp;<span style="font-size:11.5px;color:${isMechaSel ? '#7cebff' : '#96be68'};">${selEff}</span></div>
+        <div style="font-size:11.5px;color:#cec0a2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${selDesc}</div>
       </div>
     `
     const actWrap = document.createElement('div')
@@ -1810,8 +2874,14 @@ export class DomUi {
       } else if (selState.state === 'buyable') {
         actWrap.appendChild(this.btn(`购买 (${selState.price} 金币)`, () => this.cb.onBuyOrEquipSkill(selNode.id), 'primary'))
       } else if (selState.state === 'insufficient') {
-        if (!run.level.tutorial && bv.status === 'ready' && adAvailable) {
-          actWrap.appendChild(this.btn(`观看激励视频领 +${bv.amount} 金币`, () => this.cb.onWatchCoinSupport(), 'warm'))
+        if (!run.level.tutorial && bv.status === 'ready' && adAvailable && !iapPending) {
+          actWrap.appendChild(
+            this.btn(
+              adFreeOwned ? `免广告领 +${bv.amount} 金币` : `观看激励视频领 +${bv.amount} 金币`,
+              () => this.cb.onWatchCoinSupport(),
+              'warm',
+            ),
+          )
         }
         actWrap.appendChild(this.btn(`还差 ${(selState.price || 0) - run.eco.balance} 金币`, () => {}, 'default', true))
       } else {
@@ -1841,7 +2911,7 @@ export class DomUi {
     ])
   }
 
-  private buildPause(mobile: boolean, settings: GameSettings, run: GameSession, notice: string) {
+  private buildPause(mobile: boolean, settings: GameSettings, run: GameSession, notice: string, mechaOwned = false) {
     const card = document.createElement('div')
     card.className = 'hay-panel'
     card.style.cssText = 'width:min(520px,100%);max-height:100%;margin:auto;padding:12px 16px;display:flex;flex-direction:column;gap:8px;overflow:hidden;'
@@ -1864,7 +2934,11 @@ export class DomUi {
     }
 
     if (this.pauseSubSettings) {
-      card.appendChild(this.buildSettingsControls(settings, !run.level.tutorial))
+      const scroll = document.createElement('div')
+      scroll.className = 'hay-scroll'
+      scroll.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;padding-right:4px;'
+      scroll.appendChild(this.buildSettingsControls(settings, !run.level.tutorial, mechaOwned))
+      card.appendChild(scroll)
       this.safeBox.appendChild(card)
       return
     }
@@ -1892,7 +2966,14 @@ export class DomUi {
     this.safeBox.appendChild(card)
   }
 
-  private buildBoost(run: GameSession, adAvailable: boolean, adWaiting: boolean, notice: string) {
+  private buildBoost(
+    run: GameSession,
+    adAvailable: boolean,
+    adWaiting: boolean,
+    adFreeOwned: boolean,
+    iapPending: boolean,
+    notice: string,
+  ) {
     const view: any = run.boostView()
     if (!view) return
     const card = document.createElement('div')
@@ -1913,15 +2994,20 @@ export class DomUi {
     if (isFirepower) {
       const sub = document.createElement('div')
       sub.style.cssText = 'font-size:12.5px;color:#cec0a2;'
-      sub.textContent = view.cooldown > 0 ? `冷却恢复中：还需游玩 ${view.cooldown} 秒` : `观看激励视频可任选一项狂暴火力（持续 ${view.duration} 秒）：`
+      sub.textContent =
+        view.cooldown > 0
+          ? `冷却恢复中：还需游玩 ${view.cooldown} 秒`
+          : adFreeOwned
+          ? `永久免广告特权已生效，可任选一项狂暴火力（持续 ${view.duration} 秒）：`
+          : `观看激励视频可任选一项狂暴火力（持续 ${view.duration} 秒）：`
       scroll.appendChild(sub)
       for (const off of view.offers) {
         const row = document.createElement('div')
         row.className = 'hay-glass'
         row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;'
         row.innerHTML = `<div><div style="font-size:14px;font-weight:800;color:#ffe9b3;">${off.name} (+${view.duration}秒)</div><div style="font-size:12px;color:#cec0a2;">${off.desc}</div></div>`
-        if (adAvailable && view.cooldown <= 0 && !adWaiting) {
-          row.appendChild(this.btn('观看激励视频领取', () => this.cb.onWatchFirepower(off.id), 'primary'))
+        if (adAvailable && view.cooldown <= 0 && !adWaiting && !iapPending) {
+          row.appendChild(this.btn(adFreeOwned ? '免广告直接领' : '观看激励视频领取', () => this.cb.onWatchFirepower(off.id), 'primary'))
         }
         scroll.appendChild(row)
       }
@@ -1942,7 +3028,7 @@ export class DomUi {
       }
     }
 
-    if (notice || !adAvailable) {
+    if (notice || (!adAvailable && !adFreeOwned)) {
       const tip = document.createElement('div')
       tip.style.cssText = 'font-size:12px;color:#e8c474;text-align:center;'
       tip.textContent = notice || (!adAvailable ? '提示：当前网页环境未检测到 233 乐园激励视频服务，直接点击「返回游戏」即可正常游玩。' : '')
@@ -1952,15 +3038,22 @@ export class DomUi {
     card.appendChild(scroll)
 
     const foot = document.createElement('div')
-    foot.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;flex-shrink:0;'
+    foot.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;flex-shrink:0;'
     if (adWaiting) {
       foot.appendChild(this.btn('正在播放激励视频…', () => {}, 'default', true))
       foot.appendChild(this.btn('取消等待', () => this.cb.onCancelAdWait()))
     } else {
-      if (!isFirepower && view.next && adAvailable) {
-        const b = this.btn(`观看激励视频解锁「${view.next.name}」`, () => this.cb.onWatchBoomStep(), 'primary')
+      if (!isFirepower && view.next && adAvailable && !iapPending) {
+        const b = this.btn(
+          adFreeOwned ? `免广告解锁「${view.next.name}」` : `观看激励视频解锁「${view.next.name}」`,
+          () => this.cb.onWatchBoomStep(),
+          'primary',
+        )
         b.style.flex = '1'
         foot.appendChild(b)
+      }
+      if (!adFreeOwned) {
+        foot.appendChild(this.adFreeActionButton(iapPending))
       }
       const go = this.btn(view.escape ? '继续撤离' : '开始爆爽清草', () => this.cb.onCloseOverlay(), !adAvailable || view.complete ? 'primary' : 'default')
       if (!adAvailable || view.complete) go.style.flex = '1'
@@ -1970,7 +3063,14 @@ export class DomUi {
     this.safeBox.appendChild(card)
   }
 
-  private buildReward(run: GameSession, adAvailable: boolean, adWaiting: boolean, notice: string) {
+  private buildReward(
+    run: GameSession,
+    adAvailable: boolean,
+    adWaiting: boolean,
+    adFreeOwned: boolean,
+    iapPending: boolean,
+    notice: string,
+  ) {
     const bv: any = run.bonusView()
     const card = document.createElement('div')
     card.className = 'hay-panel'
@@ -1989,15 +3089,20 @@ export class DomUi {
     if (bv.disaster) {
       const sub = document.createElement('div')
       sub.style.cssText = 'font-size:12.5px;color:#cec0a2;'
-      sub.textContent = bv.cooldownSec > 0 ? `支援冷却中（剩余 ${bv.cooldownSec} 秒） · 本局剩余 ${bv.left} 次` : `本局还可呼叫 ${bv.left}/3 次激励视频紧急支援：`
+      sub.textContent =
+        bv.cooldownSec > 0
+          ? `支援冷却中（剩余 ${bv.cooldownSec} 秒） · 本局剩余 ${bv.left} 次`
+          : adFreeOwned
+          ? `永久免广告已生效 · 本局还可直接呼叫 ${bv.left}/3 次紧急支援：`
+          : `本局还可呼叫 ${bv.left}/3 次激励视频紧急支援：`
       scroll.appendChild(sub)
       for (const off of bv.offers) {
         const row = document.createElement('div')
         row.className = 'hay-glass'
         row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;'
         row.innerHTML = `<div><div style="font-size:14px;font-weight:800;color:#ffe9b3;">${off.name}</div><div style="font-size:11.5px;color:#cec0a2;">${off.desc}</div></div>`
-        if (adAvailable && bv.status === 'ready' && !adWaiting) {
-          row.appendChild(this.btn('观看激励视频领取', () => this.cb.onWatchDisasterAid(off.id), 'primary'))
+        if (adAvailable && bv.status === 'ready' && !adWaiting && !iapPending) {
+          row.appendChild(this.btn(adFreeOwned ? '免广告直接领' : '观看激励视频领取', () => this.cb.onWatchDisasterAid(off.id), 'primary'))
         }
         scroll.appendChild(row)
       }
@@ -2011,7 +3116,7 @@ export class DomUi {
       `
     }
 
-    if (notice || !adAvailable) {
+    if (notice || (!adAvailable && !adFreeOwned)) {
       const tip = document.createElement('div')
       tip.style.cssText = 'font-size:12px;color:#e8c474;text-align:center;'
       tip.textContent = notice || (!adAvailable ? '需在 233 乐园 App 内观看激励视频领取奖励；当前可直接清草收集金币。' : '')
@@ -2020,28 +3125,45 @@ export class DomUi {
 
     card.appendChild(scroll)
 
-    if (!bv.disaster) {
-      const foot = document.createElement('div')
-      foot.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;'
-      if (adWaiting) {
-        foot.appendChild(this.btn('正在播放激励视频…', () => {}, 'default', true))
-        foot.appendChild(this.btn('取消等待', () => this.cb.onCancelAdWait()))
-      } else if (bv.status === 'ready' && adAvailable) {
-        const b = this.btn(`观看激励视频领 +${bv.amount} 金币`, () => this.cb.onWatchCoinSupport(), 'primary')
-        b.style.flex = '1'
-        foot.appendChild(b)
-      } else {
-        const b = this.btn('返回游戏', () => this.cb.onCloseOverlay(), 'primary')
-        b.style.flex = '1'
-        foot.appendChild(b)
+    const foot = document.createElement('div')
+    foot.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;flex-shrink:0;'
+    if (adWaiting) {
+      foot.appendChild(this.btn('正在播放激励视频…', () => {}, 'default', true))
+      foot.appendChild(this.btn('取消等待', () => this.cb.onCancelAdWait()))
+    } else {
+      if (!bv.disaster) {
+        if (bv.status === 'ready' && adAvailable && !iapPending) {
+          const b = this.btn(
+            adFreeOwned ? `免广告领 +${bv.amount} 金币` : `观看激励视频领 +${bv.amount} 金币`,
+            () => this.cb.onWatchCoinSupport(),
+            'primary',
+          )
+          b.style.flex = '1'
+          foot.appendChild(b)
+        } else {
+          const b = this.btn('返回游戏', () => this.cb.onCloseOverlay(), 'primary')
+          b.style.flex = '1'
+          foot.appendChild(b)
+        }
       }
-      card.appendChild(foot)
+      if (!adFreeOwned) {
+        foot.appendChild(this.adFreeActionButton(iapPending))
+      }
     }
+    if (foot.childElementCount > 0) card.appendChild(foot)
 
     this.safeBox.appendChild(card)
   }
 
-  private buildEndlessCard(endlessRun: EndlessRun, run: GameSession | null, adAvailable: boolean, adWaiting: boolean, notice: string) {
+  private buildEndlessCard(
+    endlessRun: EndlessRun,
+    run: GameSession | null,
+    adAvailable: boolean,
+    adWaiting: boolean,
+    adFreeOwned: boolean,
+    iapPending: boolean,
+    notice: string,
+  ) {
     const v = endlessRun.view(run)
     let title = `无尽挑战 · 第 ${v.index}/${v.count} 关`
     let body = ''
@@ -2082,8 +3204,17 @@ export class DomUi {
         btns.push(this.btn('正在播放激励视频…', () => {}, 'default', true))
         btns.push(this.btn('取消等待', () => this.cb.onCancelAdWait()))
       } else {
-        if (v.canRevive && adAvailable) {
-          btns.push(this.btn(`观看激励视频续时 +${v.reviveSec} 秒`, () => this.cb.onWatchEndlessRevive(), 'primary'))
+        if (v.canRevive && adAvailable && !iapPending) {
+          btns.push(
+            this.btn(
+              adFreeOwned ? `免广告续时 +${v.reviveSec} 秒` : `观看激励视频续时 +${v.reviveSec} 秒`,
+              () => this.cb.onWatchEndlessRevive(),
+              'primary',
+            ),
+          )
+        }
+        if ((v.canRevive || this.iapRecovery !== 'none') && !adFreeOwned) {
+          btns.push(this.adFreeActionButton(iapPending))
         }
         btns.push(this.btn('从本关练习重试', () => this.cb.onEndlessRetryPractice(), !v.canRevive || !adAvailable ? 'primary' : 'default'))
         btns.push(this.btn('结算并返回主页', () => this.cb.onEndlessFinish()))
@@ -2114,7 +3245,7 @@ export class DomUi {
     )
   }
 
-  private buildResult(run: GameSession) {
+  private buildResult(run: GameSession, info: (ClearOutcome & { runId: string }) | null) {
     let title = '找到金针了！'
     let body = ''
     const btns: HTMLButtonElement[] = []
@@ -2158,6 +3289,24 @@ export class DomUi {
       `
     }
 
+    if (info && info.recorded && info.runId === run.runId) {
+      let extra = ''
+      if (info.pb) {
+        extra += info.prevBestMs !== null
+          ? `<div style="color:#96be68;font-weight:800;">新纪录！比之前最快快了 ${esc(formatMs(Math.max(0, info.prevBestMs - info.ms)))}</div>`
+          : '<div style="color:#96be68;font-weight:700;">首次通关，已记入「我的成绩」</div>'
+      }
+      if (info.titles.length) {
+        const names = info.titles
+          .map(id => TITLE_BY_ID[id])
+          .filter(Boolean)
+          .map(t => `<b style="color:${RARITY_COLORS[t.rarity]};">${esc(t.icon)}「${esc(t.name)}」</b>`)
+          .join(' ')
+        extra += `<div style="color:#f4ebd4;">解锁称号：${names}</div>`
+      }
+      if (extra) body += `<div style="text-align:center;font-size:13px;line-height:1.6;margin-top:6px;">${extra}</div>`
+    }
+
     if (!run.level.escape && !run.level.tutorial) {
       btns.push(this.btn('继续清理草堆', () => this.cb.onContinuePostClear(), 'primary'))
     }
@@ -2192,6 +3341,60 @@ export class DomUi {
     this.safeBox.appendChild(card)
   }
 
+  private adFreeActionLabel(kind: 'home' | 'checkout' | 'shortcut' = 'shortcut', pending = false): string {
+    if (this.iapRecovery === 'saving') return '重试保存权益'
+    if (this.iapRecovery === 'unresolved') return '查看待确认订单'
+    if (pending) return '正在处理 233 支付…'
+    if (kind === 'home') return `免广告 ${AD_FREE_PRODUCT.priceText}`
+    if (kind === 'checkout') return `${AD_FREE_PRODUCT.priceText} 立即开通永久免广告（送蓝焰）`
+    return this.mechaOwnedCached ? `${AD_FREE_PRODUCT.priceText} 永久免广告` : `${AD_FREE_PRODUCT.priceText} 免广告(送蓝焰)`
+  }
+
+  private adFreeActionButton(
+    pending: boolean,
+    tone: 'default' | 'primary' | 'warm' | 'selected' = 'warm',
+    kind: 'checkout' | 'shortcut' = 'shortcut',
+  ): HTMLButtonElement {
+    const button = this.btn(this.adFreeActionLabel(kind, pending), () => {
+      trackUiFunnel('iap_entry_click', this.funnelSource())
+      this.cb.onBuyAdFree()
+    }, tone, pending)
+    button.dataset.iapEntry = 'true'
+    return button
+  }
+
+  private mechaActionLabel(kind: 'checkout' | 'shortcut' = 'shortcut', pending = false): string {
+    if (this.iapRecovery === 'saving') return '重试保存权益'
+    if (this.iapRecovery === 'unresolved') return '查看待确认订单'
+    if (pending) return '正在处理 233 支付…'
+    if (kind === 'checkout') return `${MECHA_SKIN_PRODUCT.priceText} 单独解锁超载蓝焰`
+    return `${MECHA_SKIN_PRODUCT.priceText} 超载蓝焰`
+  }
+
+  private mechaActionButton(
+    pending: boolean,
+    tone: 'default' | 'primary' | 'warm' | 'selected' = 'warm',
+    kind: 'checkout' | 'shortcut' = 'shortcut',
+  ): HTMLButtonElement {
+    const button = this.btn(this.mechaActionLabel(kind, pending), () => {
+      trackUiFunnel('iap_entry_click', this.funnelSource())
+      this.cb.onBuyMechaSkin?.()
+    }, tone, pending)
+    button.dataset.iapEntry = 'true'
+    return button
+  }
+
+  private funnelSource(): UiFunnelSource {
+    return ['home', 'scenes', 'shop', 'boost', 'reward', 'endless', 'pause', 'result'].indexOf(this.page) >= 0
+      ? this.page as UiFunnelSource : 'other'
+  }
+
+  private syncLegacyFlexGaps(signature: string) {
+    if (!this.legacyFlexGaps || signature === this.lastGapLayout) return
+    this.lastGapLayout = signature
+    this.legacyFlexGaps.refresh(this.safeBox)
+  }
+
   private btn(
     label: string,
     onClick: () => void,
@@ -2215,9 +3418,29 @@ export class DomUi {
   }
 
   dispose() {
+    this.legacyFlexGaps?.reset()
     this.root.remove()
     this.probe.remove()
   }
+}
+
+const RARITY_COLORS: Record<TitleRarity, string> = {
+  common: '#e2c68c',
+  rare: '#6ec9e0',
+  epic: '#c99cf2',
+  legend: '#ff9a4a',
+}
+
+function shortDate(ms: number): string {
+  const d = new Date(ms)
+  return `${d.getMonth() + 1}/${d.getDate()}`
+}
+
+function stampText(ms: number): string {
+  if (!ms) return '--'
+  const d = new Date(ms)
+  const pad = (v: number) => (v < 10 ? '0' + v : String(v))
+  return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
 function esc(s: string): string {

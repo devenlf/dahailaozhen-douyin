@@ -20,6 +20,9 @@ const palette = [
 const posScratch = new Float32Array(MAX_STEMS_CAP * 6 * 3)
 const colScratch = new Float32Array(MAX_STEMS_CAP * 6 * 4)
 const idxScratch = new Uint16Array(MAX_STEMS_CAP * 12)
+let triScratchCap = 4096
+let countsScratch = new Uint16Array(triScratchCap)
+let seedsScratch = new Int32Array(triScratchCap)
 
 export function strandGeometry(
   surface: primitives.IDynamicGeometry,
@@ -37,10 +40,16 @@ export function strandGeometry(
   }
   // Highly perforated chunks can have far more exposed area than the uncut mound.
   // Count first so a bounded, evenly distributed subset covers the whole chunk in that case.
-  const counts = new Uint16Array(triangles.length / 3)
-  const seeds = new Int32Array(counts.length)
+  const triCount = (triangles.length / 3) | 0
+  if (triCount > triScratchCap) {
+    triScratchCap = Math.max(triCount, triScratchCap * 2)
+    countsScratch = new Uint16Array(triScratchCap)
+    seedsScratch = new Int32Array(triScratchCap)
+  }
+  const counts = countsScratch
+  const seeds = seedsScratch
   let candidates = 0
-  for (let t = 0; t < triangles.length; t += 3) {
+  for (let tri = 0, t = 0; tri < triCount; tri++, t += 3) {
     const a = triangles[t] * 3, b = triangles[t + 1] * 3, c = triangles[t + 2] * 3
     const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2]
     const vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2]
@@ -51,13 +60,13 @@ export function strandGeometry(
       ^ Math.imul(Math.round((p[a + 1] + p[b + 1] + p[c + 1]) * 1000), 19349663)
       ^ Math.imul(Math.round((p[a + 2] + p[b + 2] + p[c + 2]) * 1000), 83492791))
     const count = Math.floor(area * stemsPerSquareMetre + random())
-    counts[t / 3] = count
-    seeds[t / 3] = state
+    counts[tri] = count
+    seeds[tri] = state
     candidates += count
   }
   const limit = Math.min(candidates, Math.min(maxStems, MAX_STEMS_CAP))
   let visited = 0, assigned = 0
-  for (let tri = 0; tri < counts.length; tri++) {
+  for (let tri = 0; tri < triCount; tri++) {
     if (!counts[tri]) continue
     visited += counts[tri]
     const next = Math.floor(visited * limit / candidates)

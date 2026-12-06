@@ -132,7 +132,17 @@ const flat = {
   maxPos: { x: 0.25, y: 0, z: 0.25 },
 }
 const stress = strandGeometry(flat)
-assert.equal(stress.positions.length / 3, 18000)
-assert.equal(Math.max(...stress.indices16), 17999)
+assert.equal(stress.positions.length / 3, 14400)
+assert.equal(Math.max(...stress.indices16), 14399)
+
+// maxStems is the third argument; preserve the explicit WebGL1 budget and hard cap.
+const maxBudget = strandGeometry(flat, undefined, 3000)
+assert.equal(maxBudget.positions.length / 3, 18000)
+assert.equal(Math.max(...maxBudget.indices16), 17999)
+for (const requestedStems of [3001, 10000]) {
+  const capped = strandGeometry(flat, undefined, requestedStems)
+  assert.equal(capped.positions.length / 3, 18000)
+  assert.equal(Math.max(...capped.indices16), 17999)
+}
 
 console.log('PASS Surface Nets hay geometry, 3D straw strands, scorch marks & WebGL1 16-bit index budget')

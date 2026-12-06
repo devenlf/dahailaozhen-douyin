@@ -17,20 +17,48 @@ export interface RayHit {
 }
 
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+let rleScratch = new Uint8Array(65536)
+const b64Chunk = new Uint16Array(4096)
 
-function b64Encode(bytes: number[]): string {
-  let out = ''
-  for (let i = 0; i < bytes.length; i += 3) {
+let sphCap = 4096
+let sphIds = new Int32Array(sphCap)
+let sphI = new Int16Array(sphCap)
+let sphJ = new Int16Array(sphCap)
+let sphK = new Int16Array(sphCap)
+let sphD2 = new Float64Array(sphCap)
+let sphOrd = new Int32Array(sphCap)
+
+function growSphereScratch() {
+  sphCap *= 2
+  const nIds = new Int32Array(sphCap); nIds.set(sphIds); sphIds = nIds
+  const nI = new Int16Array(sphCap); nI.set(sphI); sphI = nI
+  const nJ = new Int16Array(sphCap); nJ.set(sphJ); sphJ = nJ
+  const nK = new Int16Array(sphCap); nK.set(sphK); sphK = nK
+  const nD2 = new Float64Array(sphCap); nD2.set(sphD2); sphD2 = nD2
+  sphOrd = new Int32Array(sphCap)
+}
+
+function b64Encode(bytes: Uint8Array, byteLen: number): string {
+  const parts: string[] = []
+  let cLen = 0
+  for (let i = 0; i < byteLen; i += 3) {
     const b0 = bytes[i]
-    const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0
-    const b2 = i + 2 < bytes.length ? bytes[i + 2] : 0
+    const b1 = i + 1 < byteLen ? bytes[i + 1] : 0
+    const b2 = i + 2 < byteLen ? bytes[i + 2] : 0
     const n = (b0 << 16) | (b1 << 8) | b2
-    out += B64[(n >>> 18) & 63]
-    out += B64[(n >>> 12) & 63]
-    out += i + 1 < bytes.length ? B64[(n >>> 6) & 63] : '='
-    out += i + 2 < bytes.length ? B64[n & 63] : '='
+    b64Chunk[cLen++] = B64.charCodeAt((n >>> 18) & 63)
+    b64Chunk[cLen++] = B64.charCodeAt((n >>> 12) & 63)
+    b64Chunk[cLen++] = i + 1 < byteLen ? B64.charCodeAt((n >>> 6) & 63) : 61
+    b64Chunk[cLen++] = i + 2 < byteLen ? B64.charCodeAt(n & 63) : 61
+    if (cLen >= 4092) {
+      parts.push(String.fromCharCode.apply(null, b64Chunk.subarray(0, cLen) as unknown as number[]))
+      cLen = 0
+    }
   }
-  return out
+  if (cLen > 0) {
+    parts.push(String.fromCharCode.apply(null, b64Chunk.subarray(0, cLen) as unknown as number[]))
+  }
+  return parts.length === 1 ? parts[0] : parts.join('')
 }
 
 function b64Decode(str: string): Uint8Array {
@@ -427,55 +455,74 @@ export class GrassGrid {
     const rPad = radius + this.cs * 0.9
     const [i0, j0, k0] = this.cellOf(cx - rPad, cy - rPad, cz - rPad)
     const [i1, j1, k1] = this.cellOf(cx + rPad, cy + rPad, cz + rPad)
-    const cands: { id: number; i: number; j: number; k: number; d2: number }[] = []
+    let candCount = 0
     const r2 = (radius + this.cs * 0.45) ** 2
-    for (let k = Math.max(0, k0); k <= Math.min(this.nz - 1, k1); k++) {
+    const kLo = Math.max(0, k0), kHi = Math.min(this.nz - 1, k1)
+    const jLo = Math.max(0, j0), jHi = Math.min(this.ny - 1, j1)
+    const iLo = Math.max(0, i0), iHi = Math.min(this.nx - 1, i1)
+    for (let k = kLo; k <= kHi; k++) {
       const z = this.z0 + (k + 0.5) * this.cs
       const dz2 = (z - cz) ** 2
       if (dz2 > r2) continue
-      for (let j = Math.max(0, j0); j <= Math.min(this.ny - 1, j1); j++) {
+      for (let j = jLo; j <= jHi; j++) {
         const y = this.y0 + (j + 0.5) * this.cs
         const dyz2 = dz2 + (y - cy) ** 2
         if (dyz2 > r2) continue
-        for (let i = Math.max(0, i0); i <= Math.min(this.nx - 1, i1); i++) {
-          const id = this.idx(i, j, k)
+        const rowBase = this.nx * (j + this.ny * k)
+        for (let i = iLo; i <= iHi; i++) {
+          const id = rowBase + i
           if (this.D[id] === 0) continue
           const x = this.x0 + (i + 0.5) * this.cs
           const d2 = dyz2 + (x - cx) ** 2
-          if (d2 <= r2) cands.push({ id, i, j, k, d2 })
+          if (d2 <= r2) {
+            if (candCount >= sphCap) growSphereScratch()
+            sphIds[candCount] = id
+            sphI[candCount] = i
+            sphJ[candCount] = j
+            sphK[candCount] = k
+            sphD2[candCount] = d2
+            candCount++
+          }
         }
       }
     }
-    if (cands.length === 0 && fallbackIdx !== undefined && fallbackIdx >= 0 && fallbackIdx < this.count && this.D[fallbackIdx] > 0) {
-      const i = fallbackIdx % this.nx
-      const j = Math.floor(fallbackIdx / this.nx) % this.ny
-      const k = Math.floor(fallbackIdx / (this.nx * this.ny))
-      cands.push({ id: fallbackIdx, i, j, k, d2: 0 })
+    if (candCount === 0 && fallbackIdx !== undefined && fallbackIdx >= 0 && fallbackIdx < this.count && this.D[fallbackIdx] > 0) {
+      sphIds[0] = fallbackIdx
+      sphI[0] = fallbackIdx % this.nx
+      sphJ[0] = Math.floor(fallbackIdx / this.nx) % this.ny
+      sphK[0] = Math.floor(fallbackIdx / (this.nx * this.ny))
+      sphD2[0] = 0
+      candCount = 1
     }
-    if (cands.length === 0) return { removed: 0, reach: 0 }
-    cands.sort((a, b) => a.d2 - b.d2 || a.id - b.id)
+    if (candCount === 0) return { removed: 0, reach: 0 }
+    for (let n = 0; n < candCount; n++) sphOrd[n] = n
+    const ordView = sphOrd.subarray(0, candCount)
+    ordView.sort((a, b) => sphD2[a] - sphD2[b] || sphIds[a] - sphIds[b])
 
     let left = Math.floor(budgetTicks)
     let removed = 0
     let maxD2 = 0
     let minI = this.nx, minJ = this.ny, minK = this.nz
     let maxI = -1, maxJ = -1, maxK = -1
-    for (let idx = 0; idx < cands.length && left > 0; idx++) {
-      const c = cands[idx]
-      const cur = this.D[c.id]
+    for (let idx = 0; idx < candCount && left > 0; idx++) {
+      const slot = ordView[idx]
+      const cellId = sphIds[slot]
+      const cur = this.D[cellId]
       if (cur === 0) continue
       let take = Math.min(cur, left)
       const next = cur - take
       // Clear passable residue (<= solidMin) directly so no invisible crumbs linger
       const nextFinal = next <= this.solidMin ? 0 : next
       take = cur - nextFinal
-      this.D[c.id] = nextFinal
+      this.D[cellId] = nextFinal
       removed += take
       left = Math.max(0, left - take)
-      if (c.d2 > maxD2) maxD2 = c.d2
-      if (c.i < minI) minI = c.i; if (c.i > maxI) maxI = c.i
-      if (c.j < minJ) minJ = c.j; if (c.j > maxJ) maxJ = c.j
-      if (c.k < minK) minK = c.k; if (c.k > maxK) maxK = c.k
+      const cd2 = sphD2[slot]
+      const ci = sphI[slot], cj = sphJ[slot], ck = sphK[slot]
+      if (cd2 > maxD2) maxD2 = cd2
+      if (ci < minI) minI = ci; if (ci > maxI) maxI = ci
+      if (cj < minJ) minJ = cj; if (cj > maxJ) maxJ = cj
+      if (ck < minK) minK = ck; if (ck > maxK) maxK = ck
     }
     if (removed > 0) {
       this.remaining = Math.max(0, this.remaining - removed)
@@ -509,21 +556,32 @@ export class GrassGrid {
     const gy1 = this.y0 + this.ny * this.cs
     const gz1 = this.z0 + this.nz * this.cs
     let tmin = 0, tmax = maxRange
-    const bounds: [number, number, number, number][] = [
-      [ox, dx, this.x0, gx1],
-      [oy, dy, this.y0, gy1],
-      [oz, dz, this.z0, gz1],
-    ]
-    for (const [o, d, lo, hi] of bounds) {
-      if (Math.abs(d) < 1e-9) {
-        if (o < lo || o > hi) return null
-      } else {
-        let t1 = (lo - o) / d, t2 = (hi - o) / d
-        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp }
-        if (t1 > tmin) tmin = t1
-        if (t2 < tmax) tmax = t2
-        if (tmin > tmax) return null
-      }
+    if (Math.abs(dx) < 1e-9) {
+      if (ox < this.x0 || ox > gx1) return null
+    } else {
+      let t1 = (this.x0 - ox) / dx, t2 = (gx1 - ox) / dx
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp }
+      if (t1 > tmin) tmin = t1
+      if (t2 < tmax) tmax = t2
+      if (tmin > tmax) return null
+    }
+    if (Math.abs(dy) < 1e-9) {
+      if (oy < this.y0 || oy > gy1) return null
+    } else {
+      let t1 = (this.y0 - oy) / dy, t2 = (gy1 - oy) / dy
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp }
+      if (t1 > tmin) tmin = t1
+      if (t2 < tmax) tmax = t2
+      if (tmin > tmax) return null
+    }
+    if (Math.abs(dz) < 1e-9) {
+      if (oz < this.z0 || oz > gz1) return null
+    } else {
+      let t1 = (this.z0 - oz) / dz, t2 = (gz1 - oz) / dz
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp }
+      if (t1 > tmin) tmin = t1
+      if (t2 < tmax) tmax = t2
+      if (tmin > tmax) return null
     }
 
     const startT = Math.max(0, tmin + 1e-4)
@@ -633,20 +691,28 @@ export class GrassGrid {
 
   encode(): string {
     // Compact byte RLE: [value, countLo, countHi] for runs > 1, or [value | 0x80] for single cell
-    const bytes: number[] = []
+    const maxNeeded = this.count * 3
+    if (rleScratch.length < maxNeeded) {
+      rleScratch = new Uint8Array(maxNeeded)
+    }
+    let bLen = 0
     let i = 0
-    while (i < this.count) {
-      const v = this.D[i] & 0x7f
+    const total = this.count
+    const D = this.D
+    while (i < total) {
+      const v = D[i] & 0x7f
       let run = 1
-      while (i + run < this.count && this.D[i + run] === v && run < 65535) run++
+      while (i + run < total && D[i + run] === v && run < 65535) run++
       if (run === 1) {
-        bytes.push(v | 0x80)
+        rleScratch[bLen++] = v | 0x80
       } else {
-        bytes.push(v, run & 0xff, (run >>> 8) & 0xff)
+        rleScratch[bLen++] = v
+        rleScratch[bLen++] = run & 0xff
+        rleScratch[bLen++] = (run >>> 8) & 0xff
       }
       i += run
     }
-    return b64Encode(bytes)
+    return b64Encode(rleScratch, bLen)
   }
 
   restore(encoded: string, initialTicks: number) {

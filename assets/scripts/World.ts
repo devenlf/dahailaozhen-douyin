@@ -103,9 +103,10 @@ export class World {
   private matNeedleNormal!: Material
   private matNeedleGlint!: Material
 
-  // Coins (world + flying)
-  private readonly coinMap = new Map<string, { node: Node; t: number; scale: number; x: number; y: number; z: number }>()
-  private readonly flyingCoins: { node: Node; t: number; fx: number; fy: number; fz: number; scale: number }[] = []
+  // Coins (world + flying, pooled to eliminate runtime Node/MeshRenderer churn)
+  private readonly coinPool: { node: Node; renderer: MeshRenderer }[] = []
+  private readonly coinMap = new Map<string, { slot: { node: Node; renderer: MeshRenderer }; t: number; scale: number; x: number; y: number; z: number }>()
+  private readonly flyingCoins: { slot: { node: Node; renderer: MeshRenderer }; t: number; fx: number; fy: number; fz: number; scale: number }[] = []
   private matCoinGold!: Material
   private matCoinSilver!: Material
 
@@ -132,10 +133,25 @@ export class World {
     spin: number; x: number; y: number; z: number; picking?: number
   }>()
 
-  // SkillFx (Animals, Flashes, Shockwaves, Lightning Arcs, Jetpack)
+  // SkillFx (Animals, PlasmaOrbs, Flashes, Shockwaves, Lightning Arcs, Jetpack)
   private readonly animalViews = new Map<number, {
     node: Node; body: Node; shell: Node; spin: number; chewT: number; baseScale: number
   }>()
+  private readonly plasmaOrbPool: {
+    node: Node; halo: Node; ringA: Node; ringB: Node; trailT: number; arcT: number
+  }[] = []
+  private readonly plasmaOrbViews = new Map<number, {
+    node: Node; halo: Node; ringA: Node; ringB: Node; trailT: number; arcT: number
+  }>()
+  private plasmaCoreMesh!: Mesh
+  private plasmaRingMesh!: Mesh
+  private matPlasmaCore!: Material
+  private matPlasmaShell!: Material
+  private readonly hayClumps: {
+    node: Node; x: number; y: number; z: number; vx: number; vy: number; vz: number;
+    rx: number; ry: number; rz: number; spin: number; age: number; max: number; scale: number; bounced: number; active: boolean
+  }[] = []
+  private hayClumpIdx = 0
   private readonly flashes: { node: Node; mat: Material; t: number; life: number; r: number; col: Point3; active: boolean }[] = []
   private flashIdx = 0
   private readonly shockRings: { node: Node; mat: Material; t: number; life: number; r: number; col: Point3; active: boolean }[] = []
@@ -160,13 +176,30 @@ export class World {
   private matGlassAdd!: Material
   private matSand!: Material
 
-  // Camera state
+  // Camera & frame-scratch state (zero per-frame allocations)
   private time = 0
   private fovKick = 0
+  private camShake = 0
   private pull = 0
   private mobile = false
+  lowQuality = false
   cameraDist = CAMERA_CFG.pullback
+  private lastClearMode = -1
   private readonly lookTarget = new Vec3()
+  private readonly scratchVecA = new Vec3()
+  private readonly scratchVecB = new Vec3()
+  private readonly scratchQuat = new Quat()
+  private readonly zUnitVec = new Vec3(0, 0, 1)
+  private readonly scratchColor = new Color(255, 255, 255, 255)
+  private readonly aliveCoinsSet = new Set<string>()
+  private readonly aliveCratesSet = new Set<string>()
+  private readonly alivePickupsSet = new Set<string>()
+  private readonly aliveAnimalsSet = new Set<number>()
+  private readonly alivePlasmaSet = new Set<number>()
+  private dirtyCap = 256
+  private dirtyIds = new Int32Array(256)
+  private dirtyD2 = new Float64Array(256)
+  private dirtyOrd = new Int32Array(256)
 
   constructor(root: Node) {
     this.playspace.parent = root
@@ -336,6 +369,11 @@ export class World {
       node.active = false
       this.fountainCoins.push({ node, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, rot: 0, spin: 0, age: 0, max: 1, active: false })
     }
+    for (let i = 0; i < 88; i++) {
+      const renderer = attachRenderer(this.playspace, 'PooledCoin', coinMdl.mesh, coinMdl.mat)
+      renderer.node.active = false
+      this.coinPool.push({ node: renderer.node, renderer })
+    }
 
     // 5-beam golden fan mesh (double-sided)
     const fanPos: number[] = [], fanUv: number[] = [], fanIdx: number[] = []
@@ -394,24 +432,53 @@ export class World {
     this.ownedMeshes.push(sphereMesh, shockTorus, arcBox, jetCone)
     this.ownedMats.push(matArc, matJet)
 
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 12; i++) {
       const mat = unlitMat(0xffaa44, undefined, false, 2)
       this.ownedMats.push(mat)
       const node = attachRenderer(this.fxRoot, 'BoomFlash', sphereMesh, mat).node
       node.active = false
       this.flashes.push({ node, mat, t: 0, life: 0.32, r: 1, col: [1, 0.65, 0.25], active: false })
     }
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 8; i++) {
       const mat = unlitMat(0xffcf66, undefined, false, 2)
       this.ownedMats.push(mat)
       const node = attachRenderer(this.fxRoot, 'ShockRing', shockTorus, mat).node
       node.active = false
       this.shockRings.push({ node, mat, t: 0, life: 0.48, r: 1, col: [1, 0.85, 0.45], active: false })
     }
-    for (let i = 0; i < 18; i++) {
+    for (let i = 0; i < 28; i++) {
       const node = attachRenderer(this.fxRoot, 'LightningArc', arcBox, matArc).node
       node.active = false
       this.arcs.push({ node, t: 0, active: false })
+    }
+
+    // 3D tumbling golden hay clumps blasted sky-high on PlasmaBoom
+    const clumpMeshes = [
+      utils.MeshUtils.createMesh(primitives.box({ width: 0.34, height: 0.16, length: 0.22 })),
+      utils.MeshUtils.createMesh(primitives.box({ width: 0.26, height: 0.20, length: 0.24 })),
+      utils.MeshUtils.createMesh(primitives.box({ width: 0.42, height: 0.11, length: 0.15 })),
+    ]
+    const stalkBundleMesh = utils.MeshUtils.createMesh(primitives.box({ width: 0.46, height: 0.045, length: 0.055 }))
+    const clumpMats = [
+      unlitMat(0xf4d47c, this.sharedTex.straw),
+      unlitMat(0xe5be62, this.sharedTex.straw),
+    ]
+    this.ownedMeshes.push(...clumpMeshes, stalkBundleMesh)
+    this.ownedMats.push(...clumpMats)
+    for (let i = 0; i < 22; i++) {
+      const root = new Node('HayClump_' + i)
+      root.parent = this.fxRoot
+      const cMat = clumpMats[i % 2]
+      attachRenderer(root, 'Core', clumpMeshes[i % 3], cMat)
+      const crossA = attachRenderer(root, 'StalkA', stalkBundleMesh, clumpMats[(i + 1) % 2]).node
+      crossA.setRotationFromEuler(22, 38, -18)
+      const crossB = attachRenderer(root, 'StalkB', stalkBundleMesh, cMat).node
+      crossB.setRotationFromEuler(-26, -44, 24)
+      root.active = false
+      this.hayClumps.push({
+        node: root, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
+        rx: 0, ry: 0, rz: 0, spin: 0, age: 0, max: 1, scale: 1, bounced: 0, active: false,
+      })
     }
 
     this.jetpackNode = new Node('JetpackFx')
@@ -423,6 +490,52 @@ export class World {
       jf.setRotationFromEuler(180, 0, 0)
       this.jetFlames.push(jf)
     }
+
+    this.plasmaCoreMesh = utils.MeshUtils.createMesh(primitives.sphere(0.16, { segments: 20 }))
+    this.plasmaRingMesh = utils.MeshUtils.createMesh(primitives.torus(0.24, 0.022, { radialSegments: 12, tubularSegments: 28 }))
+    this.matPlasmaCore = unlitMat(0xdcfaff, undefined, false, 0)
+    this.matPlasmaShell = unlitMat(0x28b8ff, undefined, false, 2)
+    this.ownedMeshes.push(this.plasmaCoreMesh, this.plasmaRingMesh)
+    this.ownedMats.push(this.matPlasmaCore, this.matPlasmaShell)
+    for (let i = 0; i < 4; i++) {
+      this.plasmaOrbPool.push(this.createPlasmaOrbView())
+    }
+  }
+
+  private createPlasmaOrbView() {
+    const root = new Node('PooledPlasmaOrb')
+    root.parent = this.fxRoot
+    attachRenderer(root, 'Core', this.plasmaCoreMesh, this.matPlasmaCore)
+    const halo = attachRenderer(root, 'Halo', this.plasmaCoreMesh, this.matPlasmaShell).node
+    halo.setScale(1.65, 1.65, 1.65)
+    const ringA = attachRenderer(root, 'RingA', this.plasmaRingMesh, this.matPlasmaShell).node
+    const ringB = attachRenderer(root, 'RingB', this.plasmaRingMesh, this.matPlasmaShell).node
+    root.active = false
+    return { node: root, halo, ringA, ringB, trailT: 0, arcT: 0 }
+  }
+
+  private acquireCoinSlot(mat: Material, scale: number) {
+    let slot = this.coinPool.pop()
+    if (!slot) {
+      const coinMdl = this.props.models.get('coin')!
+      const renderer = attachRenderer(this.playspace, 'PooledCoin', coinMdl.mesh, mat)
+      slot = { node: renderer.node, renderer }
+    } else {
+      slot.renderer.setSharedMaterial(mat, 0)
+    }
+    slot.node.setScale(scale, scale, scale)
+    slot.node.active = true
+    return slot
+  }
+
+  private releaseCoinSlot(slot: { node: Node; renderer: MeshRenderer }) {
+    slot.node.active = false
+    this.coinPool.push(slot)
+  }
+
+  private releasePlasmaOrbView(pv: { node: Node; halo: Node; ringA: Node; ringB: Node; trailT: number; arcT: number }) {
+    pv.node.active = false
+    this.plasmaOrbPool.push(pv)
   }
 
   private syncVenue(run: GameSession) {
@@ -455,13 +568,13 @@ export class World {
       this.disasterStage = null
     }
 
-    // Clear color (sky vs warm barn interior vs disaster blackout)
-    if (run.disaster && run.disaster.blackout > 0) {
-      this.camera.clearColor = new Color(12, 12, 16, 255)
-    } else if (vid === 'barn' || vid === 'grand') {
-      this.camera.clearColor = new Color(36, 31, 24, 255)
-    } else {
-      this.camera.clearColor = new Color(138, 168, 188, 255)
+    // Clear color (sky vs warm barn interior vs disaster blackout — update only when changed)
+    const clearMode = run.disaster && run.disaster.blackout > 0 ? 2 : (vid === 'barn' || vid === 'grand') ? 0 : 1
+    if (clearMode !== this.lastClearMode) {
+      this.lastClearMode = clearMode
+      if (clearMode === 2) this.camera.clearColor = new Color(12, 12, 16, 255)
+      else if (clearMode === 0) this.camera.clearColor = new Color(36, 31, 24, 255)
+      else this.camera.clearColor = new Color(138, 168, 188, 255)
     }
 
     // Stand visibility & position
@@ -477,13 +590,19 @@ export class World {
   // ==================== Event Visual Triggers ====================
   handleEvents(run: GameSession, events: any[]): string[] {
     const sfxToPlay: string[] = []
+    let scorchCount = 0
+    const maxScorchPerFrame = this.mobile || this.lowQuality ? 2 : 3
     for (const e of events) {
       switch (e.type) {
         case 'HayRemoved': {
           const isFire = e.fx === 'fire'
-          this.props.burstHay(e.x, e.y, e.z, e.nx || 0, e.ny || 1, e.nz || 0, isFire, this.mobile)
+          const blueFlame = isFire && Boolean(run.toolDef().mechaSkin)
+          this.props.burstHay(e.x, e.y, e.z, e.nx || 0, e.ny || 1, e.nz || 0, isFire, this.mobile || this.lowQuality, blueFlame)
           if (isFire) {
-            this.stalks.scorch([e.x, e.y, e.z], (e.r || 0.3) + 0.32, this.time, this.mobile)
+            if (scorchCount < maxScorchPerFrame) {
+              scorchCount++
+              this.stalks.scorch([e.x, e.y, e.z], (e.r || 0.3) + 0.32, this.time, this.mobile || this.lowQuality)
+            }
           } else if (e.fx === 'hand') {
             sfxToPlay.push('hit')
           }
@@ -514,6 +633,24 @@ export class World {
           break
         case 'CannonFired':
           sfxToPlay.push('launch')
+          break
+        case 'PlasmaFired':
+          sfxToPlay.push('launch')
+          this.fovKick = Math.min(12, this.fovKick + 4.2)
+          this.props.plasmaKick()
+          this.props.sparksAt(e.x, e.y, e.z, 8, 1.4, 2.2, true)
+          break
+        case 'PlasmaLatched':
+          sfxToPlay.push('flame')
+          this.stalks.scorch([e.bx ?? e.x, e.by ?? e.y, e.bz ?? e.z], 0.95, this.time, this.mobile)
+          this.spawnShockRing(e.x, e.y - 0.04, e.z, 1.15, [0.22, 0.88, 1.0])
+          this.props.sparksAt(e.x, e.y + 0.05, e.z, 12, 2.2, 2.4, true)
+          this.props.debris(e.x, e.y, e.z, 8, 'hay_stalk', 2.8)
+          break
+        case 'PlasmaBoom':
+          sfxToPlay.push('explosion')
+          this.burstPlasmaBoom(e)
+          this.stalks.scorch([e.bx ?? e.x, e.by ?? e.y, e.bz ?? e.z], (e.r || 2.35) + 0.85, this.time, this.mobile)
           break
         case 'AnimalLanded':
           sfxToPlay.push('landing')
@@ -553,15 +690,14 @@ export class World {
     const existing = this.coinMap.get(id)
     if (existing) {
       this.coinMap.delete(id)
-      this.flyingCoins.push({ node: existing.node, t: 0, fx: existing.x, fy: existing.y + 0.08, fz: existing.z, scale: existing.scale })
+      this.flyingCoins.push({ slot: existing.slot, t: 0, fx: existing.x, fy: existing.y + 0.08, fz: existing.z, scale: existing.scale })
       return
     }
     const coinMdl = this.props.models.get('coin')!
     const mat = kind === 'gold' ? this.matCoinGold : kind === 'silver' ? this.matCoinSilver : coinMdl.mat
     const scale = kind === 'gold' ? 2.8 : 1.8
-    const node = attachRenderer(this.fxRoot, 'FlyCoin', coinMdl.mesh, mat).node
-    node.setScale(scale, scale, scale)
-    this.flyingCoins.push({ node, t: 0, fx: x, fy: y + 0.08, fz: z, scale })
+    const slot = this.acquireCoinSlot(mat, scale)
+    this.flyingCoins.push({ slot, t: 0, fx: x, fy: y + 0.08, fz: z, scale })
   }
 
   private burstCrate(crate: CrateItem) {
@@ -647,6 +783,72 @@ export class World {
     put(g.node, x, y + 0.08, z)
     g.t = 0; g.life = 0.48; g.r = r; g.col = col
     g.active = true; g.node.active = true
+  }
+
+  private burstPlasmaBoom(e: any) {
+    const r = e.r || 2.35
+    this.camShake = 0.38
+    this.fovKick = Math.min(13.5, this.fovKick + 7.8)
+
+    // 1. Elevated twin plasma flash domes & twin shockwave rings above the hay surface
+    this.spawnFlash(e.x, e.y + 0.22, e.z, r * 1.75, [0.08, 0.66, 1.0])
+    this.spawnFlash(e.x, e.y + 0.32, e.z, r * 1.05, [0.78, 0.96, 1.0])
+    this.spawnShockRing(e.x, e.y + 0.16, e.z, r * 2.25, [0.16, 0.82, 1.0])
+    this.spawnShockRing(e.x, e.y + 0.52, e.z, r * 1.55, [0.72, 0.95, 1.0])
+    this.addGlow(e.x, e.y + 0.35, e.z, r * 1.65, 0.52)
+
+    // 2. Massive golden straw geyser + electric-blue plasma embers
+    this.props.blastHayFountain(e.x, e.y, e.z, r, this.mobile || this.lowQuality)
+
+    // 3. Chunky 3D tumbling golden hay bundles blasted sky-high
+    const clumpCount = this.lowQuality ? 9 : this.mobile ? 12 : 20
+    for (let i = 0; i < clumpCount; i++) {
+      const hc = this.hayClumps[this.hayClumpIdx]
+      this.hayClumpIdx = (this.hayClumpIdx + 1) % this.hayClumps.length
+      const ang = (i / clumpCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.35
+      const rad = Math.sqrt(Math.random()) * r * 0.55
+      const hSpd = 2.4 + Math.random() * 4.4
+      hc.x = e.x + Math.cos(ang) * rad
+      hc.y = e.y + 0.12 + Math.random() * 0.28
+      hc.z = e.z + Math.sin(ang) * rad
+      hc.vx = Math.cos(ang) * hSpd
+      hc.vz = Math.sin(ang) * hSpd
+      hc.vy = 5.6 + Math.random() * 5.2
+      hc.rx = Math.random() * 360; hc.ry = Math.random() * 360; hc.rz = Math.random() * 360
+      hc.spin = (480 + Math.random() * 620) * (i % 2 === 0 ? 1 : -1)
+      hc.age = 0
+      hc.max = 1.35 + Math.random() * 0.65
+      hc.scale = 0.72 + Math.random() * 0.58
+      hc.bounced = 0
+      hc.active = true
+      hc.node.active = true
+      hc.node.setScale(hc.scale, hc.scale, hc.scale)
+    }
+
+    // 4. Radial crackling 3D cyan lightning bolts
+    const boltCount = this.lowQuality ? 7 : 12
+    for (let k = 0; k < boltCount; k++) {
+      const ang = (k / boltCount) * Math.PI * 2 + Math.random() * 0.35
+      const el = 0.08 + Math.random() * 0.85
+      const len = r * (0.78 + Math.random() * 0.55)
+      const dx = Math.cos(ang) * Math.cos(el) * len
+      const dy = Math.sin(el) * len + 0.28
+      const dz = Math.sin(ang) * Math.cos(el) * len
+      const arc = this.arcs[this.arcIdx]
+      this.arcIdx = (this.arcIdx + 1) % this.arcs.length
+      put(arc.node, e.x + dx * 0.5, e.y + 0.18 + dy * 0.5, e.z + dz * 0.5)
+      this.scratchVecA.set(dx, dy, -dz)
+      const dLen = this.scratchVecA.length()
+      if (dLen > 0.02) {
+        this.scratchVecA.multiplyScalar(1 / dLen)
+        Quat.rotationTo(this.scratchQuat, this.zUnitVec, this.scratchVecA)
+        arc.node.setRotation(this.scratchQuat)
+        arc.node.setScale(2.0, 2.0, dLen)
+        arc.node.active = true
+        arc.active = true
+        arc.t = 0.22
+      }
+    }
   }
 
   private burstAnimalBoom(e: any) {
@@ -773,11 +975,20 @@ export class World {
     if (room < this.pull) this.pull = room
     else this.pull = Math.min(room, this.pull + dt * CAMERA_CFG.extendSpeed)
 
-    const camX = ix - fx * this.pull
-    const camY = ey - fy * this.pull
+    let shakeX = 0, shakeY = 0
+    if (this.camShake > 0) {
+      const k = this.camShake / 0.38
+      const amp = 0.075 * k * k
+      shakeX = Math.sin(time * 67) * amp
+      shakeY = Math.cos(time * 83) * amp * 1.15
+      this.camShake = Math.max(0, this.camShake - dt)
+    }
+
+    const camX = ix - fx * this.pull + shakeX
+    const camY = ey - fy * this.pull + shakeY
     const camZ = iz - fz * this.pull
     put(this.camera.node, camX, camY, camZ)
-    this.lookTarget.set(camX + fx, camY + fy, -(camZ + fz))
+    this.lookTarget.set(camX + fx, camY + fy + shakeY * 0.35, -(camZ + fz))
     this.camera.node.lookAt(this.lookTarget)
 
     const wantKick = p.charging ? 9 : 0
@@ -795,7 +1006,7 @@ export class World {
     this.groundNeedle.active = ns === 'buried' || ns === 'exposed'
     if (this.groundNeedle.active) {
       put(this.groundNeedle, run.needle.x, run.needle.y, run.needle.z)
-      this.groundNeedle.setRotation(poseQuat(new Quat(), [-run.needle.pitch, run.needle.yaw, 0]))
+      this.groundNeedle.setRotation(poseQuat(this.scratchQuat, [-run.needle.pitch, run.needle.yaw, 0]))
       if (ns === 'exposed') {
         const pulse = 1.35 + 0.18 * Math.sin(time * 6)
         this.groundNeedle.setScale(pulse, pulse, pulse)
@@ -818,30 +1029,30 @@ export class World {
     }
 
     // 4. First-person tools, dual-wield, flame jets & debris
-    this.props.draw(run, time, firing, true, mobile)
+    this.props.draw(run, time, firing, true, mobile || this.lowQuality)
 
-    // 5. World Coins + Flying Coins
+    // 5. World Coins + Flying Coins (pooled)
     const coinMdl = this.props.models.get('coin')!
-    const aliveCoins = new Set<string>()
+    const aliveCoins = this.aliveCoinsSet
+    aliveCoins.clear()
     for (const c of run.loot.coins) {
       aliveCoins.add(c.id)
       let entry = this.coinMap.get(c.id)
       if (!entry) {
         const mat = c.kind === 'gold' ? this.matCoinGold : c.kind === 'silver' ? this.matCoinSilver : coinMdl.mat
         const scale = c.kind === 'gold' ? 2.8 : 1.8
-        const node = attachRenderer(this.playspace, 'Coin_' + c.id, coinMdl.mesh, mat).node
-        node.setScale(scale, scale, scale)
-        entry = { node, t: Math.random() * 6, scale, x: c.x, y: c.y, z: c.z }
+        const slot = this.acquireCoinSlot(mat, scale)
+        entry = { slot, t: Math.random() * 6, scale, x: c.x, y: c.y, z: c.z }
         this.coinMap.set(c.id, entry)
       }
       entry.t += dt
       entry.x = c.x; entry.y = c.y; entry.z = c.z
-      put(entry.node, c.x, c.y + 0.07 + Math.sin(entry.t * 2.4) * 0.012, c.z)
-      entry.node.setRotationFromEuler(90, (entry.t * 95) % 360, 0)
+      put(entry.slot.node, c.x, c.y + 0.07 + Math.sin(entry.t * 2.4) * 0.012, c.z)
+      entry.slot.node.setRotationFromEuler(90, (entry.t * 95) % 360, 0)
     }
     for (const [id, entry] of this.coinMap) {
       if (!aliveCoins.has(id)) {
-        entry.node.destroy()
+        this.releaseCoinSlot(entry.slot)
         this.coinMap.delete(id)
       }
     }
@@ -849,21 +1060,22 @@ export class World {
       const f = this.flyingCoins[i]
       f.t += dt * 4.2
       if (f.t >= 1) {
-        f.node.destroy()
+        this.releaseCoinSlot(f.slot)
         this.flyingCoins.splice(i, 1)
       } else {
         const k = f.t * f.t
         const tx = camX, ty = camY - 0.22, tz = camZ
-        put(f.node, f.fx + (tx - f.fx) * k, f.fy + (ty - f.fy) * k, f.fz + (tz - f.fz) * k)
+        put(f.slot.node, f.fx + (tx - f.fx) * k, f.fy + (ty - f.fy) * k, f.fz + (tz - f.fz) * k)
         const s = f.scale * (1 - f.t * 0.7)
-        f.node.setScale(s, s, s)
-        f.node.setRotationFromEuler(90, (time * 360) % 360, 0)
+        f.slot.node.setScale(s, s, s)
+        f.slot.node.setRotationFromEuler(90, (time * 360) % 360, 0)
       }
     }
 
     // 6. Crates (Prop_crate.mdl + STAR gold + Timer blue & clock faces)
     const crateMdl = this.props.models.get('crate')!
-    const aliveCrates = new Set<string>()
+    const aliveCrates = this.aliveCratesSet
+    aliveCrates.clear()
     for (const c of run.crates.list) {
       aliveCrates.add(c.id)
       let cv = this.crateViews.get(c.id)
@@ -903,7 +1115,7 @@ export class World {
 
     // 9. Hay Surface Nets + Near Straw Stalks
     if (run.grid.dirty.size) this.rebuildHay(run.grid, [ix, ey, iz], firing)
-    this.stalks.update([ix, ey, iz], ns === 'exposed' ? [run.needle.x, run.needle.y, run.needle.z] : undefined, time, firing, mobile)
+    this.stalks.update([ix, ey, iz], ns === 'exposed' ? [run.needle.x, run.needle.y, run.needle.z] : undefined, time, firing, mobile, this.lowQuality)
   }
 
   private updateCrateFx(run: GameSession, dt: number, camX: number, camY: number, camZ: number) {
@@ -928,6 +1140,26 @@ export class World {
         const s = rem / 0.3
         p.node.setScale(s, s, s)
       }
+    }
+
+    for (const hc of this.hayClumps) {
+      if (!hc.active) continue
+      hc.age += dt
+      if (hc.age >= hc.max) { hc.active = false; hc.node.active = false; continue }
+      hc.vy -= G * 1.12 * dt
+      hc.x += hc.vx * dt; hc.y += hc.vy * dt; hc.z += hc.vz * dt
+      const floor = run.grid.supportY(hc.x, hc.y + 0.18, hc.z)
+      if (hc.y < floor + 0.05 && hc.vy < 0) {
+        hc.y = floor + 0.05
+        if (hc.bounced < 2) { hc.vy = -hc.vy * 0.34; hc.bounced += 1 } else hc.vy = 0
+        hc.vx *= 0.52; hc.vz *= 0.52; hc.spin *= 0.45
+      }
+      hc.rx += hc.spin * dt; hc.ry += hc.spin * 0.72 * dt; hc.rz += hc.spin * 0.48 * dt
+      put(hc.node, hc.x, hc.y, hc.z)
+      hc.node.setRotationFromEuler(hc.rx % 360, hc.ry % 360, hc.rz % 360)
+      const rem = hc.max - hc.age
+      const s = rem < 0.32 ? hc.scale * (rem / 0.32) : hc.scale
+      hc.node.setScale(s, s, s)
     }
 
     for (const c of this.fountainCoins) {
@@ -957,7 +1189,8 @@ export class World {
       r.node.setScale(sc, sc, sc)
       const a = Math.min(1, r.t / 0.12) * (r.t > r.life - 0.45 ? (r.life - r.t) / 0.45 : 1)
       const k = Math.min(1, a * (0.9 + 0.1 * Math.sin(this.time * 31)))
-      r.mat.setProperty('mainColor', new Color(Math.round(255 * k), Math.round(215 * k), Math.round(128 * k), 255))
+      this.scratchColor.set(Math.round(255 * k), Math.round(215 * k), Math.round(128 * k), 255)
+      r.mat.setProperty('mainColor', this.scratchColor)
     }
 
     this.glowBatch.begin(this.camera.node)
@@ -974,7 +1207,8 @@ export class World {
 
     // Roulette & Floating Bubbles
     this.bubbleBatch.begin(this.camera.node)
-    const alivePickups = new Set<string>()
+    const alivePickups = this.alivePickupsSet
+    alivePickups.clear()
     for (const p of run.crates.pickups) {
       alivePickups.add(p.id)
       let v = this.pickupViews.get(p.id)
@@ -1091,7 +1325,8 @@ export class World {
     }
     const sphereMesh = this.flashes[0]?.node.getComponent(MeshRenderer)!.mesh!
     const warnMat = this.flashes[0]?.mat!
-    const aliveIds = new Set<number>()
+    const aliveIds = this.aliveAnimalsSet
+    aliveIds.clear()
 
     for (const a of run.animals.list) {
       aliveIds.add(a.id)
@@ -1163,6 +1398,87 @@ export class World {
       }
     }
 
+    // 1b. Overload Plasma Orbs (flying projectile + 0.5s surface-latched overload buildup)
+    // 1b. Overload Plasma Orbs (pooled flying projectile + 0.5s surface-latched overload buildup)
+    const alivePlasma = this.alivePlasmaSet
+    alivePlasma.clear()
+    for (const orb of run.plasmaOrbs) {
+      alivePlasma.add(orb.id)
+      let pv = this.plasmaOrbViews.get(orb.id)
+      if (!pv) {
+        pv = this.plasmaOrbPool.pop() ?? this.createPlasmaOrbView()
+        pv.trailT = 0
+        pv.arcT = 0
+        pv.node.active = true
+        this.plasmaOrbViews.set(orb.id, pv)
+      }
+      const ox = orb.px + (orb.x - orb.px) * alpha
+      const oy = orb.py + (orb.y - orb.py) * alpha
+      const oz = orb.pz + (orb.z - orb.pz) * alpha
+      put(pv.node, ox, oy, oz)
+
+      if (orb.phase === 'arming') {
+        const p = Math.min(1, orb.armTime / Math.max(0.05, orb.armDuration))
+        const strobe = Math.sin(this.time * (38 + p * 96))
+        const swell = 1.25 + p * 1.48 + 0.16 * strobe
+        pv.node.setScale(swell, swell, swell)
+        const haloSc = 1.75 + p * 0.65 + 0.12 * strobe
+        pv.halo.setScale(haloSc, haloSc, haloSc)
+        const spinRate = 680 + p * 760
+        pv.ringA.setRotationFromEuler((this.time * spinRate) % 360, (this.time * 480) % 360, 35)
+        pv.ringB.setRotationFromEuler(-(this.time * spinRate * 0.85) % 360, (this.time * 620) % 360, -55)
+
+        pv.trailT -= dt
+        if (pv.trailT <= 0) {
+          pv.trailT = 0.045
+          this.props.sparksAt(ox, oy + 0.05, oz, 4, 2.0 + p * 2.2, 1.6 + p * 1.8, true)
+          this.props.debris(ox, oy - 0.08, oz, 3, 'hay_stalk', 2.2 + p * 2.0)
+        }
+        pv.arcT -= dt
+        if (pv.arcT <= 0) {
+          pv.arcT = 0.055
+          for (let k = 0; k < 2; k++) {
+            const ang = Math.random() * Math.PI * 2
+            const rad = 0.55 + p * 0.85 + Math.random() * 0.45
+            const dx = Math.cos(ang) * rad
+            const dy = -0.18 + (Math.random() - 0.35) * 0.45
+            const dz = Math.sin(ang) * rad
+            const arc = this.arcs[this.arcIdx]
+            this.arcIdx = (this.arcIdx + 1) % this.arcs.length
+            put(arc.node, ox + dx * 0.5, oy + dy * 0.5, oz + dz * 0.5)
+            this.scratchVecA.set(dx, dy, -dz)
+            const dLen = this.scratchVecA.length()
+            if (dLen > 0.02) {
+              this.scratchVecA.multiplyScalar(1 / dLen)
+              Quat.rotationTo(this.scratchQuat, this.zUnitVec, this.scratchVecA)
+              arc.node.setRotation(this.scratchQuat)
+              arc.node.setScale(1.4 + p * 0.8, 1.4 + p * 0.8, dLen)
+              arc.node.active = true
+              arc.active = true
+              arc.t = 0.075
+            }
+          }
+        }
+      } else {
+        const pulse = 1.08 + 0.14 * Math.sin(this.time * 40 + orb.id)
+        pv.node.setScale(pulse, pulse, pulse)
+        pv.halo.setScale(1.65, 1.65, 1.65)
+        pv.ringA.setRotationFromEuler((this.time * 540) % 360, (this.time * 320) % 360, 35)
+        pv.ringB.setRotationFromEuler(-(this.time * 420) % 360, (this.time * 480) % 360, -55)
+        pv.trailT -= dt
+        if (pv.trailT <= 0) {
+          pv.trailT = 0.025
+          this.props.sparksAt(ox, oy, oz, 2, 0.6, 1.1, true)
+        }
+      }
+    }
+    for (const [id, pv] of this.plasmaOrbViews) {
+      if (!alivePlasma.has(id)) {
+        this.releasePlasmaOrbView(pv)
+        this.plasmaOrbViews.delete(id)
+      }
+    }
+
     // 2. Flashes & ShockRings
     for (const f of this.flashes) {
       if (!f.active) continue
@@ -1172,7 +1488,8 @@ export class World {
       const r = f.r * (0.35 + 0.9 * Math.sqrt(k))
       f.node.setScale(r, r, r)
       const a = (1 - k) * (1 - k)
-      f.mat.setProperty('mainColor', new Color(Math.round(255 * f.col[0] * a), Math.round(255 * f.col[1] * a), Math.round(255 * f.col[2] * a), 255))
+      this.scratchColor.set(Math.round(255 * f.col[0] * a), Math.round(255 * f.col[1] * a), Math.round(255 * f.col[2] * a), 255)
+      f.mat.setProperty('mainColor', this.scratchColor)
     }
     for (const g of this.shockRings) {
       if (!g.active) continue
@@ -1182,7 +1499,8 @@ export class World {
       const r = g.r * (0.25 + 0.85 * k)
       g.node.setScale(r, 1, r)
       const a = 1 - k
-      g.mat.setProperty('mainColor', new Color(Math.round(255 * g.col[0] * a), Math.round(255 * g.col[1] * a), Math.round(255 * g.col[2] * a), 255))
+      this.scratchColor.set(Math.round(255 * g.col[0] * a), Math.round(255 * g.col[1] * a), Math.round(255 * g.col[2] * a), 255)
+      g.mat.setProperty('mainColor', this.scratchColor)
     }
 
     // 3. M02 Electric Aura Lightning Arcs
@@ -1203,24 +1521,23 @@ export class World {
           const oy = py + 0.9 + (Math.random() - 0.5) * 0.5
           const h = run.grid.raycast(px, oy, pz, dx, dy, dz, 1.25)
           if (h) {
-            const pts: Point3[] = [
-              [px + dx * 0.18, oy + dy * 0.18, pz + dz * 0.18],
-              [px + (h.x - px) * 0.5 + (Math.random() - 0.5) * 0.16, oy + (h.y - oy) * 0.5 + (Math.random() - 0.5) * 0.16, pz + (h.z - pz) * 0.5 + (Math.random() - 0.5) * 0.16],
-              [h.x, h.y, h.z],
-            ]
+            const p0x = px + dx * 0.18, p0y = oy + dy * 0.18, p0z = pz + dz * 0.18
+            const p1x = px + (h.x - px) * 0.5 + (Math.random() - 0.5) * 0.16
+            const p1y = oy + (h.y - oy) * 0.5 + (Math.random() - 0.5) * 0.16
+            const p1z = pz + (h.z - pz) * 0.5 + (Math.random() - 0.5) * 0.16
             for (let k = 0; k < 2; k++) {
+              const ax0 = k === 0 ? p0x : p1x, ay0 = k === 0 ? p0y : p1y, az0 = k === 0 ? p0z : p1z
+              const ax1 = k === 0 ? p1x : h.x, ay1 = k === 0 ? p1y : h.y, az1 = k === 0 ? p1z : h.z
               const arc = this.arcs[this.arcIdx]
               this.arcIdx = (this.arcIdx + 1) % this.arcs.length
-              const p0 = pts[k], p1 = pts[k + 1]
-              const mx = (p0[0] + p1[0]) * 0.5, my = (p0[1] + p1[1]) * 0.5, mz = (p0[2] + p1[2]) * 0.5
-              const dir = new Vec3(p1[0] - p0[0], p1[1] - p0[1], -(p1[2] - p0[2]))
-              const len = dir.length()
+              const mx = (ax0 + ax1) * 0.5, my = (ay0 + ay1) * 0.5, mz = (az0 + az1) * 0.5
+              this.scratchVecA.set(ax1 - ax0, ay1 - ay0, -(az1 - az0))
+              const len = this.scratchVecA.length()
               if (len > 0.02) {
                 put(arc.node, mx, my, mz)
-                dir.multiplyScalar(1 / len)
-                const q = new Quat()
-                Quat.rotationTo(q, new Vec3(0, 0, 1), dir)
-                arc.node.setRotation(q)
+                this.scratchVecA.multiplyScalar(1 / len)
+                Quat.rotationTo(this.scratchQuat, this.zUnitVec, this.scratchVecA)
+                arc.node.setRotation(this.scratchQuat)
                 arc.node.setScale(1, 1, len)
                 arc.node.active = true
                 arc.active = true
@@ -1254,35 +1571,70 @@ export class World {
     const camFwd = this.camera.node.forward // Cocos camera forward points toward lookTarget
     const wx = x - camPos.x, wy = y - camPos.y, wz = -z - camPos.z
     const dot = wx * camFwd.x + wy * camFwd.y + wz * camFwd.z
-    const ndc = new Vec3()
-    this.camera.worldToScreen(new Vec3(x, y, -z), ndc)
+    this.scratchVecA.set(x, y, -z)
+    this.camera.worldToScreen(this.scratchVecA, this.scratchVecB)
     // Cocos camera.worldToScreen returns GL screen pixels (0..drawingBufferWidth, Y up)
     const glW = Math.max(1, this.camera.camera.width || screenW)
     const glH = Math.max(1, this.camera.camera.height || screenH)
     return {
-      x: (ndc.x / glW) * screenW,
-      y: (1 - ndc.y / glH) * screenH,
+      x: (this.scratchVecB.x / glW) * screenW,
+      y: (1 - this.scratchVecB.y / glH) * screenH,
       front: dot > 0.15,
     }
   }
 
   private rebuildHay(grid: GrassGrid, eye: Point3, firing = false) {
-    const chunk = HAY_CFG.chunkCells
-    const dist2 = (id: number) => {
-      const [cx, cy, cz] = grid.chunkAxes(id)
-      const [wx, wy, wz] = grid.center(cx * chunk + chunk * 0.5, cy * chunk + chunk * 0.5, cz * chunk + chunk * 0.5)
-      return (wx - eye[0]) ** 2 + (wy - eye[1]) ** 2 + (wz - eye[2]) ** 2
+    const dirtyCount = grid.dirty.size
+    if (!dirtyCount) return
+    if (dirtyCount > this.dirtyCap) {
+      this.dirtyCap = Math.max(dirtyCount, this.dirtyCap * 2)
+      this.dirtyIds = new Int32Array(this.dirtyCap)
+      this.dirtyD2 = new Float64Array(this.dirtyCap)
+      this.dirtyOrd = new Int32Array(this.dirtyCap)
     }
-    const queue = Array.from(grid.dirty).map(id => ({ id, d: dist2(id) })).sort((a, b) => a.d - b.d)
-    const budget = this.mobile ? (firing ? 3 : 4) : 5
-    const maxChunks = this.mobile ? (firing ? 1 : 2) : 99
-    const deadline = Date.now() + budget
+    const chunk = HAY_CFG.chunkCells
+    const cs = grid.cs
+    const x0 = grid.x0, y0 = grid.y0, z0 = grid.z0
+    const chX = grid.chunksX, chXY = grid.chunksX * grid.chunksY
+    const ex = eye[0], ey = eye[1], ez = eye[2]
+    let n = 0
+    for (const id of grid.dirty) {
+      const cx = id % chX
+      const cy = Math.floor(id / chX) % grid.chunksY
+      const cz = Math.floor(id / chXY)
+      const wx = x0 + (cx * chunk + chunk * 0.5) * cs
+      const wy = y0 + (cy * chunk + chunk * 0.5) * cs
+      const wz = z0 + (cz * chunk + chunk * 0.5) * cs
+      this.dirtyIds[n] = id
+      this.dirtyD2[n] = (wx - ex) ** 2 + (wy - ey) ** 2 + (wz - ez) ** 2
+      this.dirtyOrd[n] = n
+      n++
+    }
+    const ord = this.dirtyOrd.subarray(0, n)
+    if (n > 1) ord.sort((a, b) => this.dirtyD2[a] - this.dirtyD2[b])
+
+    const initialLoad = this.hayChunks.size === 0
+    const budget = initialLoad
+      ? 14
+      : this.mobile || this.lowQuality
+      ? (firing ? 2.2 : 3.2)
+      : (firing ? 3.5 : 5.0)
+    const maxChunks = initialLoad
+      ? 48
+      : this.lowQuality
+      ? (firing ? 1 : 2)
+      : this.mobile
+      ? (firing ? 1 : 3)
+      : (firing ? 3 : 6)
+    const nowFn = typeof performance !== 'undefined' ? () => performance.now() : () => Date.now()
+    const deadline = nowFn() + budget
     let built = 0
-    for (const { id } of queue) {
+    for (let k = 0; k < n; k++) {
+      const id = this.dirtyIds[ord[k]]
       this.updateHayChunk(grid, id)
       grid.dirty.delete(id)
       built++
-      if (built >= maxChunks || Date.now() >= deadline) break
+      if (built >= maxChunks || nowFn() >= deadline) break
     }
   }
 
@@ -1333,9 +1685,9 @@ export class World {
     if (this.standBeam) this.standBeam.active = false
     if (this.standRing) this.standRing.active = false
 
-    for (const c of this.coinMap.values()) c.node.destroy()
+    for (const c of this.coinMap.values()) this.releaseCoinSlot(c.slot)
     this.coinMap.clear()
-    for (const f of this.flyingCoins) f.node.destroy()
+    for (const f of this.flyingCoins) this.releaseCoinSlot(f.slot)
     this.flyingCoins.length = 0
 
     for (const c of this.crateViews.values()) c.node.destroy()
@@ -1344,8 +1696,11 @@ export class World {
     this.pickupViews.clear()
     for (const a of this.animalViews.values()) a.node.destroy()
     this.animalViews.clear()
+    for (const pv of this.plasmaOrbViews.values()) this.releasePlasmaOrbView(pv)
+    this.plasmaOrbViews.clear()
 
     for (const p of this.planks) { p.active = false; p.node.active = false }
+    for (const hc of this.hayClumps) { hc.active = false; hc.node.active = false }
     for (const c of this.fountainCoins) { c.active = false; c.node.active = false }
     for (const r of this.rayFans) { r.active = false; r.node.active = false }
     for (const f of this.flashes) { f.active = false; f.node.active = false }
@@ -1360,10 +1715,16 @@ export class World {
     this.disasterStage = null
     this.pull = 0
     this.fovKick = 0
+    this.camShake = 0
+    this.lastClearMode = -1
   }
 
   dispose() {
     this.reset()
+    for (const slot of this.coinPool) slot.node.destroy()
+    this.coinPool.length = 0
+    for (const pv of this.plasmaOrbPool) pv.node.destroy()
+    this.plasmaOrbPool.length = 0
     this.dynamicStage?.dispose()
     this.props.dispose()
     this.glowBatch?.dispose()

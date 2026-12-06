@@ -17,6 +17,7 @@ import {
   Economy, Loot, Needle, Player, Tools,
   type EconomySnapshot, type EffectiveToolDef, type PlayerInput,
 } from './systems'
+import type { DurableAdState } from '../Ads'
 
 /** Maker views.needleGoal: where to go next once the needle matters (direction is relative to view). */
 export interface NeedleGoal {
@@ -31,6 +32,10 @@ const GOAL_DIRS = ['前方', '右前方', '右侧', '右后方', '身后', '左�
 
 export interface SessionStats {
   removedTicks: number
+  /** Ticks removed by fire (flame tools, plasma latch, escape burn); optional for old saves. */
+  fireTicks?: number
+  /** Ticks eaten/blasted by cannon animals and bubble items (not the paid plasma cannon). */
+  animalTicks?: number
   swings: number
   shots: number
   animalsFired: number
@@ -75,18 +80,43 @@ export class GameSession {
   guide: Guide | null = null
   tutorial: Tutorial | null = null
   adSource: EndlessRun | null = null
+  // Reward receipt and gameplay changes share the same persisted snapshot.
+  adRewards: DurableAdState = {}
 
   state: 'playing' | 'shop' | 'paused' | 'result' | 'timeup' = 'playing'
   prevState: 'playing' | 'shop' = 'playing'
   playTime = 0
   acc = 0
+  private readonly pendingEdges = {
+    jump: false,
+    firePressed: false,
+    interactPressed: false,
+    cannonPressed: false,
+    plasmaPressed: false,
+  }
+  private readonly stepInputScratch: PlayerInput = {
+    moveX: 0,
+    moveZ: 0,
+    sprint: false,
+    jump: false,
+    jumpHeld: false,
+    fireHeld: false,
+    firePressed: false,
+    interactPressed: false,
+    interactHeld: false,
+    cannonPressed: false,
+    plasmaPressed: false,
+    pickRadius: 0.14,
+  }
   events: any[] = []
   stats: SessionStats = {
-    removedTicks: 0, swings: 0, shots: 0, animalsFired: 0,
+    removedTicks: 0, fireTicks: 0, animalTicks: 0, swings: 0, shots: 0, animalsFired: 0,
     cratesOpened: 0, byAnimals: 0, pickups: 0,
     postClearTime: 0, postClearCoins: 0, success: null,
   }
   autosaveTimer = 0
+  /** True while the paid plasma cannon detonates, so its blast is not credited to animals. */
+  private plasmaBlasting = false
   wantSave = false
   postClear = false
   residueSwept = false
@@ -104,6 +134,26 @@ export class GameSession {
   auraTimer = 0
   detector: { band: number; dist: number } | null = null
   detTimer = 0
+
+  mechaActive = false
+  mechaTrialSec = 0
+  mechaTrialUsed = false
+  mechaTempGrant = false
+  mechaPrevTool = 'T00'
+
+  plasmaCooldown = 0
+  private plasmaSeq = 1
+  readonly plasmaOrbs: {
+    id: number
+    phase: 'fly' | 'arming'
+    x: number; y: number; z: number
+    px: number; py: number; pz: number
+    bx: number; by: number; bz: number
+    vx: number; vy: number; vz: number
+    age: number; maxAge: number
+    armTime: number; armDuration: number
+    blastR: number
+  }[] = []
 
   countdown: {
     left: number
@@ -259,7 +309,250 @@ export class GameSession {
 
   toolDef(): EffectiveToolDef {
     const frenzy = this.crates.hasBuff('B03')
-    return this.tools.def(frenzy)
+    const d = this.tools.def(frenzy)
+    if (d.id === 'T05' && this.isMechaActive()) {
+      return {
+        ...d,
+        name: '超载蓝焰 · 焚烧器',
+        rateUPerSec: Math.round(d.rateUPerSec * 1.20),
+        radiusM: d.radiusM * 1.15,
+        rangeM: d.rangeM * 1.10,
+        mechaSkin: true,
+      }
+    }
+    return d
+  }
+
+  supportsMecha(): boolean {
+    return !this.level.tutorial && !this.level.escape
+  }
+
+  isMechaActive(): boolean {
+    return this.supportsMecha() && (this.mechaActive || this.mechaTrialSec > 0)
+  }
+
+  syncPermanentMecha(ownedAndEnabled: boolean, autoEquipOnUnlock = false) {
+    if (!this.supportsMecha()) {
+      this.mechaActive = false
+      return
+    }
+    this.mechaActive = ownedAndEnabled
+    if (ownedAndEnabled) {
+      if (this.mechaTempGrant) {
+        this.mechaTempGrant = false
+        this.mechaTrialSec = 0
+      }
+      const newlyGranted = !this.eco.owned('T05')
+      if (newlyGranted) this.eco.grant('T05')
+      if (newlyGranted || autoEquipOnUnlock) {
+        this.eco.equip('T05')
+        this.tools.sync()
+      }
+    }
+  }
+
+  activateMechaTrial(durationSec = 60): boolean {
+    if (!this.supportsMecha() || this.mechaTrialUsed || this.mechaTrialSec > 0) return false
+    this.mechaTrialUsed = true
+    this.mechaTrialSec = durationSec
+    this.mechaPrevTool = this.eco.equipped
+    this.mechaTempGrant = !this.eco.owned('T05')
+    if (this.mechaTempGrant) this.eco.grant('T05')
+    this.eco.equip('T05')
+    this.tools.sync()
+    return true
+  }
+
+  plasmaAvailable(): boolean {
+    return this.isMechaActive() && this.eco.equipped === 'T05'
+  }
+
+  firePlasmaCannon(): { ok: boolean; wait?: number } {
+    if (!this.plasmaAvailable()) return { ok: false }
+    if (this.plasmaCooldown > 0) {
+      return { ok: false, wait: Math.max(1, Math.ceil(this.plasmaCooldown)) }
+    }
+    this.plasmaCooldown = PLASMA_CANNON_CD
+    const [ox, oy, oz] = this.player.eye()
+    const [dx, dy, dz] = this.player.forward()
+    const hl = Math.hypot(dx, dz)
+    const rx = hl > 1e-4 ? dz / hl : 1
+    const rz = hl > 1e-4 ? -dx / hl : 0
+
+    const maxDist = 30
+    let targetHit = this.raycast(ox, oy, oz, dx, dy, dz, maxDist)
+    if (this.monster && this.monster.weakRay(ox, oy, oz, dx, dy, dz, maxDist) !== null) {
+      const w = { x: -0.4, y: 5.1, z: 0 }
+      targetHit = { i: 0, j: 0, k: 0, idx: -1, x: w.x, y: w.y, z: w.z, nx: 0, ny: 1, nz: 0, t: Math.hypot(w.x - ox, w.y - oy, w.z - oz) }
+    }
+    const tx = targetHit ? targetHit.x : ox + dx * maxDist
+    const ty = targetHit ? targetHit.y : oy + dy * maxDist
+    const tz = targetHit ? targetHit.z : oz + dz * maxDist
+
+    const sx = ox + dx * 0.42 + rx * 0.14
+    const sy = oy + dy * 0.42 - 0.10
+    const sz = oz + dz * 0.42 + rz * 0.14
+    let vx = tx - sx, vy = ty - sy, vz = tz - sz
+    const vLen = Math.hypot(vx, vy, vz) || 1
+    const speed = 22.0
+    vx = (vx / vLen) * speed
+    vy = (vy / vLen) * speed
+    vz = (vz / vLen) * speed
+
+    const dualBonus = this.toolDef().dual ? 1.18 : 1.0
+    const blastR = 2.35 * dualBonus
+    this.stats.shots += 1
+    this.events.push({ type: 'PlasmaFired', x: sx, y: sy, z: sz })
+
+    if (targetHit && targetHit.t < 0.85) {
+      const orb = this.makeLatchedOrb(
+        this.plasmaSeq++,
+        targetHit.x, targetHit.y, targetHit.z,
+        targetHit.nx, targetHit.ny, targetHit.nz,
+        blastR,
+        targetHit.idx >= 0 ? targetHit.idx : undefined,
+      )
+      this.plasmaOrbs.push(orb)
+    } else {
+      this.plasmaOrbs.push({
+        id: this.plasmaSeq++,
+        phase: 'fly',
+        x: sx, y: sy, z: sz,
+        px: sx, py: sy, pz: sz,
+        bx: sx, by: sy, bz: sz,
+        vx, vy, vz,
+        age: 0,
+        maxAge: Math.min(1.8, vLen / speed + 0.15),
+        armTime: 0,
+        armDuration: PLASMA_ARM_SEC,
+        blastR,
+      })
+    }
+    return { ok: true }
+  }
+
+  private makeLatchedOrb(
+    id: number,
+    hitX: number, hitY: number, hitZ: number,
+    nx: number, ny: number, nz: number,
+    blastR: number,
+    fallbackIdx?: number,
+  ) {
+    // Anchor the overload core slightly above/outside the hay surface so straw never buries it
+    const lx = hitX + nx * 0.28
+    const ly = Math.max(0.36, hitY + Math.max(0.28, ny) * 0.34)
+    const lz = hitZ + nz * 0.28
+    this.clear(hitX, hitY, hitZ, 0.58, 22, fallbackIdx, 'fire', 0, 1, 0)
+    this.events.push({
+      type: 'PlasmaLatched',
+      x: lx, y: ly, z: lz,
+      bx: hitX, by: hitY, bz: hitZ,
+      r: blastR,
+    })
+    return {
+      id,
+      phase: 'arming' as const,
+      x: lx, y: ly, z: lz,
+      px: lx, py: ly, pz: lz,
+      bx: hitX, by: hitY, bz: hitZ,
+      vx: 0, vy: 0, vz: 0,
+      age: 0, maxAge: PLASMA_ARM_SEC,
+      armTime: 0, armDuration: PLASMA_ARM_SEC,
+      blastR,
+    }
+  }
+
+  private detonatePlasmaOrb(cx: number, cy: number, cz: number, blastR: number, fxX = cx, fxY = cy, fxZ = cz) {
+    if (this.escape) {
+      const hit = this.grid.raycast(cx, cy + 0.5, cz, 0, -1, 0, 1.5)
+      if (hit) this.escape.registerHit(hit)
+    }
+    if (this.monster) {
+      const wd = Math.hypot(cx - (-0.4), cy - 5.1, cz - 0)
+      if (wd <= blastR + 1.2) {
+        this.monster.fireStep(1.2, true, cx, cy, cz, (-0.4 - cx) / (wd || 1), (5.1 - cy) / (wd || 1), (0 - cz) / (wd || 1), blastR + 2)
+      }
+    }
+    this.plasmaBlasting = true
+    let rOuter: { removed: number }, rInner: { removed: number }, rTop: { removed: number }
+    try {
+      rOuter = this.clear(cx, cy, cz, blastR, 140, undefined, 'blast', 0, 1, 0)
+      rInner = this.clear(cx, Math.max(0.1, cy - 0.14), cz, blastR * 0.74, 160, undefined, 'blast', 0, 1, 0)
+      rTop = this.clear(cx, cy + 0.22, cz, blastR * 0.84, 110, undefined, 'blast', 0, 1, 0)
+    } finally {
+      this.plasmaBlasting = false
+    }
+    for (const cr of [...this.crates.list]) {
+      if (Math.hypot(cr.x - cx, cr.y - cy, cr.z - cz) <= blastR + 0.55) {
+        this.openCrate(cr)
+      }
+    }
+    this.events.push({
+      type: 'PlasmaBoom',
+      x: fxX,
+      y: Math.max(cy + 0.18, fxY),
+      z: fxZ,
+      bx: cx, by: cy, bz: cz,
+      r: blastR,
+      removed: rOuter.removed + rInner.removed + rTop.removed,
+    })
+  }
+
+  private updatePlasmaOrbs(dt: number) {
+    for (let i = this.plasmaOrbs.length - 1; i >= 0; i--) {
+      const o = this.plasmaOrbs[i]
+      o.px = o.x; o.py = o.y; o.pz = o.z
+      if (o.phase === 'arming') {
+        o.armTime += dt
+        if (o.armTime >= o.armDuration) {
+          this.plasmaOrbs.splice(i, 1)
+          this.detonatePlasmaOrb(o.bx, o.by, o.bz, o.blastR, o.x, o.y, o.z)
+        }
+        continue
+      }
+
+      o.age += dt
+      const nx = o.x + o.vx * dt
+      const ny = o.y + o.vy * dt
+      const nz = o.z + o.vz * dt
+      const segDx = nx - o.x, segDy = ny - o.y, segDz = nz - o.z
+      const segLen = Math.hypot(segDx, segDy, segDz)
+      let hitInfo: { x: number; y: number; z: number; nx: number; ny: number; nz: number; idx?: number } | null = null
+      if (segLen > 1e-4) {
+        const hit = this.raycast(o.x, o.y, o.z, segDx / segLen, segDy / segLen, segDz / segLen, segLen + 0.18)
+        if (hit) {
+          hitInfo = {
+            x: hit.x, y: hit.y, z: hit.z,
+            nx: hit.nx, ny: hit.ny, nz: hit.nz,
+            idx: hit.idx >= 0 ? hit.idx : undefined,
+          }
+        }
+      }
+      if (!hitInfo) {
+        for (const cr of this.crates.list) {
+          if (Math.hypot(cr.x - nx, cr.y - ny, cr.z - nz) <= 0.58) {
+            hitInfo = { x: cr.x, y: cr.y + 0.12, z: cr.z, nx: 0, ny: 1, nz: 0 }
+            break
+          }
+        }
+      }
+      const b = this.venue.bounds
+      if (!hitInfo && (ny <= 0.14 || Math.abs(nx) >= b.x - 0.2 || Math.abs(nz) >= b.z - 0.2 || o.age >= o.maxAge)) {
+        hitInfo = { x: nx, y: Math.max(0.16, ny), z: nz, nx: 0, ny: 1, nz: 0 }
+      }
+      if (hitInfo) {
+        const latched = this.makeLatchedOrb(
+          o.id,
+          hitInfo.x, hitInfo.y, hitInfo.z,
+          hitInfo.nx, hitInfo.ny, hitInfo.nz,
+          o.blastR,
+          hitInfo.idx,
+        )
+        this.plasmaOrbs[i] = latched
+      } else {
+        o.x = nx; o.y = ny; o.z = nz
+      }
+    }
   }
 
   hourglassSec(): number {
@@ -427,7 +720,7 @@ export class GameSession {
     if (ticks <= 0) return { removed: 0, reach: 0 }
     let bodyRemoved = 0, bodyReward = 0
     if (this.siege) {
-      const dmg = this.siege.damage(cx, cy, cz, r, ticks, src)
+      const dmg = this.siege.damage(cx, cy, cz, r, ticks, src, fallbackIdx)
       bodyRemoved = dmg.bodyRemoved
       bodyReward = dmg.bodyReward
       ticks = dmg.leftBudget
@@ -449,6 +742,9 @@ export class GameSession {
       }
       if (src === 'animal' || src === 'blast' || src === 'stampede') {
         this.stats.byAnimals += removed
+        if (!this.plasmaBlasting) this.stats.animalTicks = (this.stats.animalTicks || 0) + removed
+      } else if (src === 'fire') {
+        this.stats.fireTicks = (this.stats.fireTicks || 0) + removed
       }
     }
     return { removed, reach: reach || r }
@@ -529,20 +825,63 @@ export class GameSession {
     return id
   }
 
+  clearPendingInputs() {
+    this.pendingEdges.jump = false
+    this.pendingEdges.firePressed = false
+    this.pendingEdges.interactPressed = false
+    this.pendingEdges.cannonPressed = false
+    this.pendingEdges.plasmaPressed = false
+  }
+
   frame(dt: number, input: PlayerInput): number {
     dt = Math.min(dt, MAX_FRAME_DT)
-    if (this.state !== 'playing') return 0
+    if (this.state !== 'playing') {
+      this.clearPendingInputs()
+      return 0
+    }
+    if (input.jump) this.pendingEdges.jump = true
+    if (input.firePressed) this.pendingEdges.firePressed = true
+    if (input.interactPressed) this.pendingEdges.interactPressed = true
+    if (input.cannonPressed) this.pendingEdges.cannonPressed = true
+    if (input.plasmaPressed) this.pendingEdges.plasmaPressed = true
+
     this.acc += dt
     let steps = 0
     while (this.acc >= STEP_SEC) {
       this.acc -= STEP_SEC
-      this.fixedStep(STEP_SEC, input)
+      const si = this.stepInputScratch
+      si.moveX = input.moveX
+      si.moveZ = input.moveZ
+      si.sprint = input.sprint
+      si.jumpHeld = input.jumpHeld
+      si.fireHeld = input.fireHeld
+      si.interactHeld = input.interactHeld
+      si.pickRadius = input.pickRadius
+      if (steps === 0) {
+        si.jump = this.pendingEdges.jump
+        si.firePressed = this.pendingEdges.firePressed
+        si.interactPressed = this.pendingEdges.interactPressed
+        si.cannonPressed = this.pendingEdges.cannonPressed
+        si.plasmaPressed = this.pendingEdges.plasmaPressed
+      } else {
+        si.jump = false
+        si.firePressed = false
+        si.interactPressed = false
+        si.cannonPressed = false
+        si.plasmaPressed = false
+      }
+      this.clearPendingInputs()
+      this.fixedStep(STEP_SEC, si)
       input.jump = false
       input.firePressed = false
       input.interactPressed = false
       input.cannonPressed = false
+      input.plasmaPressed = false
       steps += 1
-      if (this.state !== 'playing') break
+      if (this.state !== 'playing') {
+        this.clearPendingInputs()
+        break
+      }
     }
     return steps
   }
@@ -561,7 +900,9 @@ export class GameSession {
     if (this.escape && tool.fire) this.escape.registerHit(hit)
     const push = Math.min(tool.radiusM * 0.6, 0.15)
     const cx = hit.x + dx * push, cy = hit.y + dy * push, cz = hit.z + dz * push
-    const { removed, reach } = this.clear(cx, cy, cz, tool.radiusM, ticks, hit.idx >= 0 ? hit.idx : undefined, src, dx, dy, dz)
+    // Straw-bundle hits carry a negative id the grid ignores but the siege body uses as fallback.
+    const fallback = hit.idx >= 0 || hit.runnerId !== undefined ? hit.idx : undefined
+    const { removed, reach } = this.clear(cx, cy, cz, tool.radiusM, ticks, fallback, src, dx, dy, dz)
     if (removed > 0) {
       this.events.push({
         type: 'HayRemoved',
@@ -728,6 +1069,20 @@ export class GameSession {
       }
     }
 
+    // Overload Blue-Flame Plasma Cannon (10s CD)
+    if (this.plasmaCooldown > 0) {
+      this.plasmaCooldown = Math.max(0, this.plasmaCooldown - dt)
+    }
+    if (input.plasmaPressed && this.plasmaAvailable()) {
+      const pRes = this.firePlasmaCannon()
+      if (!pRes.ok && pRes.wait) {
+        this.events.push({ type: 'PlasmaCooldown', wait: pRes.wait })
+      }
+    }
+    if (this.plasmaOrbs.length > 0) {
+      this.updatePlasmaOrbs(dt)
+    }
+
     this.animals.update(
       dt,
       (ax, ay, az, ar, at, src) => this.clear(ax, ay, az, ar, at, undefined, src).removed,
@@ -800,6 +1155,21 @@ export class GameSession {
     if (this.siege) this.siege.advance(dt)
     this.tickCountdown()
 
+    if (this.mechaTrialSec > 0 && this.state === 'playing') {
+      this.mechaTrialSec = Math.max(0, this.mechaTrialSec - dt)
+      if (this.mechaTrialSec <= 0) {
+        if (this.mechaTempGrant && !this.mechaActive) {
+          delete this.eco.levels.T05
+          const fallback = this.eco.owned(this.mechaPrevTool) ? this.mechaPrevTool : 'T00'
+          this.eco.equip(fallback)
+          this.tools.sync()
+        }
+        this.mechaTempGrant = false
+        this.wantSave = true
+        this.events.push({ type: 'MechaTrialEnded' })
+      }
+    }
+
     this.autosaveTimer += dt
     if (this.autosaveTimer >= AUTOSAVE_SEC) {
       this.autosaveTimer = 0
@@ -836,6 +1206,59 @@ export class GameSession {
     return null
   }
 
+  // Capture only state touched by the six reward actions. Restore in place so the
+  // renderer, controllers, and input keep their live references and transient state.
+  captureRewardRollback(restoreGrid = false): () => void {
+    const economy = this.eco.snapshot()
+    const chest = this.chestBonus.snapshot()
+    const boom = this.boom ? { ...this.boom } : null
+    const escape = this.escape ? { ...this.escape } : null
+    const disaster = this.disaster ? { ...this.disaster } : null
+    const player = { ...this.player }, tools = { ...this.tools }
+    const cannon = { ...this.cannon }, countdown = this.countdown ? { ...this.countdown } : null
+    const state = this.state, wantSave = this.wantSave, eventCount = this.events.length
+    const mechaSnap = {
+      mechaActive: this.mechaActive,
+      mechaTrialSec: this.mechaTrialSec,
+      mechaTrialUsed: this.mechaTrialUsed,
+      mechaTempGrant: this.mechaTempGrant,
+      mechaPrevTool: this.mechaPrevTool,
+    }
+    const adRewards = JSON.parse(JSON.stringify(this.adRewards)) as DurableAdState
+    const rollbackBuffs = this.crates.captureBuffRollback()
+    const endless = this.adSource
+    const endlessState = endless ? JSON.parse(JSON.stringify(endless.snapshot())) : null
+    const density = restoreGrid ? this.grid.D.slice() : null
+    const remaining = this.grid.remaining
+    return () => {
+      this.eco.restore(economy)
+      this.chestBonus.restore(chest)
+      if (this.boom && boom) Object.assign(this.boom, boom)
+      if (this.escape && escape) Object.assign(this.escape, escape)
+      if (this.disaster && disaster) Object.assign(this.disaster, disaster)
+      Object.assign(this.player, player)
+      Object.assign(this.tools, tools)
+      Object.assign(this.cannon, cannon)
+      if (this.countdown && countdown) Object.assign(this.countdown, countdown)
+      this.state = state
+      this.wantSave = wantSave
+      this.mechaActive = mechaSnap.mechaActive
+      this.mechaTrialSec = mechaSnap.mechaTrialSec
+      this.mechaTrialUsed = mechaSnap.mechaTrialUsed
+      this.mechaTempGrant = mechaSnap.mechaTempGrant
+      this.mechaPrevTool = mechaSnap.mechaPrevTool
+      this.adRewards = adRewards
+      this.events.length = eventCount
+      rollbackBuffs()
+      if (endless && endlessState) Object.assign(endless, endlessState)
+      if (density) {
+        this.grid.D.set(density)
+        this.grid.remaining = remaining
+        this.grid.markAllDirty()
+      }
+    }
+  }
+
   snapshot() {
     return {
       v: 5,
@@ -858,6 +1281,7 @@ export class GameSession {
       crates: this.crates.snapshot(),
       animals: this.animals.snapshot(),
       chestBonus: this.chestBonus.snapshot(),
+      adRewards: JSON.parse(JSON.stringify(this.adRewards)) as DurableAdState,
       boom: this.boom ? this.boom.snapshot() : null,
       escape: this.escape ? this.escape.snapshot() : null,
       siege: this.siege ? this.siege.snapshot() : null,
@@ -868,6 +1292,13 @@ export class GameSession {
       player: this.player.snapshot(),
       cannon: { ...this.cannon },
       countdown: this.countdown ? { ...this.countdown } : null,
+      mechaTrial: {
+        sec: this.mechaTrialSec,
+        used: this.mechaTrialUsed,
+        tempGrant: this.mechaTempGrant,
+        prevTool: this.mechaPrevTool,
+        plasmaCd: this.plasmaCooldown,
+      },
     }
   }
 
@@ -890,6 +1321,16 @@ export class GameSession {
     s.crates.restore(snap.crates)
     s.animals.restore(snap.animals)
     s.chestBonus.restore(snap.chestBonus)
+    if (snap.adRewards && typeof snap.adRewards === 'object' && !Array.isArray(snap.adRewards)) {
+      const validId = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
+      s.adRewards.grantedAdIds = Array.from(new Set<string>(
+        Array.isArray(snap.adRewards.grantedAdIds) ? snap.adRewards.grantedAdIds.filter(validId) : [],
+      ))
+      const last = snap.adRewards.lastAdReward
+      if (last && validId(last.requestId)) {
+        s.adRewards.lastAdReward = { requestId: last.requestId, rewardCode: last.rewardCode, quantity: last.quantity }
+      }
+    }
     if (s.boom && snap.boom) s.boom.restore(snap.boom)
     if (s.escape && snap.escape) s.escape.restore(snap.escape)
     if (s.siege && snap.siege) s.siege.restore(snap.siege)
@@ -904,6 +1345,13 @@ export class GameSession {
     if (snap.countdown && s.countdown) {
       Object.assign(s.countdown, snap.countdown)
     }
+    if (snap.mechaTrial && typeof snap.mechaTrial === 'object') {
+      s.mechaTrialSec = Math.max(0, Number(snap.mechaTrial.sec) || 0)
+      s.mechaTrialUsed = Boolean(snap.mechaTrial.used)
+      s.mechaTempGrant = Boolean(snap.mechaTrial.tempGrant)
+      if (typeof snap.mechaTrial.prevTool === 'string') s.mechaPrevTool = snap.mechaTrial.prevTool
+      s.plasmaCooldown = Math.max(0, Number(snap.mechaTrial.plasmaCd) || 0)
+    }
     s.playTime = snap.playTime || 0
     if (snap.stats) Object.assign(s.stats, snap.stats)
     s.postClear = Boolean(snap.postClear)
@@ -912,4 +1360,6 @@ export class GameSession {
   }
 }
 
+export const PLASMA_CANNON_CD = 10
+export const PLASMA_ARM_SEC = 0.5
 const ENDLESS_HOURGLASS_PER_LV = 0.10
