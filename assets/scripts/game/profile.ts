@@ -109,6 +109,7 @@ export interface ProfileCounters {
   charges: number
   stampedes: number
   monsterInterrupts: number
+  rogueBestFloor?: number
   buffs: Record<string, number>
 }
 
@@ -257,7 +258,7 @@ export interface StorageLike {
 export function emptyCounters(): ProfileCounters {
   return {
     needles: 0, hay: 0, fireHay: 0, animalHay: 0, playSec: 0, coins: 0, crates: 0,
-    animals: 0, charges: 0, stampedes: 0, monsterInterrupts: 0, buffs: {},
+    animals: 0, charges: 0, stampedes: 0, monsterInterrupts: 0, rogueBestFloor: 0, buffs: {},
   }
 }
 
@@ -465,10 +466,21 @@ export class ProfileStore {
     return { recorded: true, mode: c.mode, ms: c.ms, pb, prevBestMs, titles: this.checkTitles(c.at) }
   }
 
-  /** Each endless stage returns a needle. */
+  /** Each endless / rogue floor returns a needle. */
   recordNeedle() {
     this.data.counters.needles += 1
     this.touch()
+  }
+
+  /** Tracks highest cleared floor in 无尽海草塔. */
+  recordRogueFloor(clearedFloor: number) {
+    const prev = this.data.counters.rogueBestFloor || 0
+    if (clearedFloor > prev) {
+      this.data.counters.rogueBestFloor = clearedFloor
+      this.touch()
+      return true
+    }
+    return false
   }
 
   /** Endless run result; recorded once per (run, stage count). */

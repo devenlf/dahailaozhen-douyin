@@ -651,7 +651,14 @@ export class Animals {
     }
   }
 
-  fire(lo: CannonLoadout, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, aim: RayHit | null, groundY: number): number {
+  fire(
+    lo: CannonLoadout,
+    ox: number, oy: number, oz: number,
+    dx: number, dy: number, dz: number,
+    aim: RayHit | null,
+    groundY: number,
+    spawnOrigin?: { x: number; y: number; z: number; flightMul?: number },
+  ): number {
     if (!lo.best) return 0
     const C = SKILL_TREE.cannon
     this.shots += 1
@@ -664,7 +671,10 @@ export class Animals {
       tx = ox + dx * reach; ty = oy + dy * reach; tz = oz + dz * reach
       ty = this.grid.supportY(tx, Math.max(ty, 0.1), tz)
     }
-    const sx = ox + dx * 0.5, sy = oy - 0.25, sz = oz + dz * 0.5
+    const sx = spawnOrigin ? spawnOrigin.x : ox + dx * 0.5
+    const sy = spawnOrigin ? spawnOrigin.y : oy - 0.25
+    const sz = spawnOrigin ? spawnOrigin.z : oz + dz * 0.5
+    const flightMul = spawnOrigin?.flightMul ?? 1.0
     const n = 1 + lo.extra
     const spawned: AnimalEntity[] = []
     const yaw0 = (Math.atan2(dx, dz) * 180) / Math.PI
@@ -686,7 +696,7 @@ export class Animals {
         ax = ox + Math.sin(ang) * d; az = oz + Math.cos(ang) * d
         ay = this.grid.supportY(ax, Math.max(ty + 1.5, 0.1), az)
       }
-      spawned.push(this.spawn(kind, lo, rng, sx, sy, sz, ax, ay, az, C.flight * (0.9 + 0.08 * i)))
+      spawned.push(this.spawn(kind, lo, rng, sx, sy, sz, ax, ay, az, C.flight * flightMul * (0.9 + 0.08 * i)))
     }
 
     const stampede = rng.float() < lo.stampede

@@ -162,6 +162,33 @@ export class World {
   private readonly aliveTornadoSet = new Set<number>()
   private readonly aliveCurioSet = new Set<string>()
   private readonly aliveDecoySet = new Set<string>()
+  private rogueLaserBeam!: Node
+  private rogueLaserBeamDual!: Node
+  private rogueLaserSideBeams: Node[] = []
+  private rogueLaserMuzzleOrb!: Node
+  private rogueLaserHitOrb!: Node
+  private laserSparkAcc = 0
+  private matLaserCore!: Material
+  private matLaserBeam!: Material
+  private matLaserGlow!: Material
+  private matLaserMark!: Material
+  private matRollingHay!: Material
+  private matBossShell!: Material
+  private matNeedleBeacon!: Material
+  private rogueSphereMesh!: Mesh
+  private rogueBeamMesh!: Mesh
+  private rogueBeamCoreMesh!: Mesh
+  private rogueBeamOuterMesh!: Mesh
+  private readonly laserMarkViews = new Map<number, Node>()
+  private readonly rollingHayViews = new Map<number, Node>()
+  private readonly fakeNeedleViews = new Map<string, Node>()
+  private readonly fieldViews = new Map<number, Node>()
+  private rogueBossShell!: Node
+  private rogueNeedleBeacon!: Node
+  private readonly aliveLaserSet = new Set<number>()
+  private readonly aliveRollingSet = new Set<number>()
+  private readonly aliveFakeSet = new Set<string>()
+  private readonly aliveFieldSet = new Set<number>()
   private readonly hayClumps: {
     node: Node; x: number; y: number; z: number; vx: number; vy: number; vz: number;
     rx: number; ry: number; rz: number; spin: number; age: number; max: number; scale: number; bounced: number; active: boolean
@@ -174,6 +201,8 @@ export class World {
   private readonly arcs: { node: Node; t: number; active: boolean }[] = []
   private arcIdx = 0
   private arcTimer = 0
+  private readonly boltSegs: { node: Node; t: number; life: number; w: number; len: number; active: boolean }[] = []
+  private boltSegIdx = 0
   private jetpackNode!: Node
   private jetFlames: Node[] = []
   private jetSparkAcc = 0
@@ -467,6 +496,22 @@ export class World {
       this.arcs.push({ node, t: 0, active: false })
     }
 
+    // Two-layer jagged Lightning Bolt segment pool (opaque pure-white core + electric sky-blue glow sheath)
+    const boltCoreMesh = utils.MeshUtils.createMesh(primitives.cylinder(0.011, 0.011, 1.0, { radialSegments: 8 }))
+    const boltHaloMesh = utils.MeshUtils.createMesh(primitives.cylinder(0.032, 0.032, 1.0, { radialSegments: 10 }))
+    const matBoltCore = unlitMat(0xf4feff, undefined, false, 0)
+    const matBoltHalo = unlitMat(0x38ceff, undefined, false, 2)
+    this.ownedMeshes.push(boltCoreMesh, boltHaloMesh)
+    this.ownedMats.push(matBoltCore, matBoltHalo)
+    for (let i = 0; i < 72; i++) {
+      const root = new Node('ThunderSeg_' + i)
+      root.parent = this.fxRoot
+      attachRenderer(root, 'Core', boltCoreMesh, matBoltCore).node.setRotationFromEuler(90, 0, 0)
+      attachRenderer(root, 'Halo', boltHaloMesh, matBoltHalo).node.setRotationFromEuler(90, 0, 0)
+      root.active = false
+      this.boltSegs.push({ node: root, t: 0, life: 0.25, w: 1, len: 1, active: false })
+    }
+
     // 3D tumbling golden hay clumps blasted sky-high on PlasmaBoom
     const clumpMeshes = [
       utils.MeshUtils.createMesh(primitives.box({ width: 0.34, height: 0.16, length: 0.22 })),
@@ -528,6 +573,55 @@ export class World {
     this.matDecoy = unlitMat(0x7c5138)
     this.ownedMeshes.push(this.tornadoConeMesh, this.curioMesh, this.curioBeamMesh, this.decoyMesh)
     this.ownedMats.push(this.matTornadoFire, this.matTornadoWind, this.matCurio, this.matCurioBeam, this.matDecoy)
+
+    // Rogue Tower 3D VFX (Sleek Multi-layer Laser beam & 1-3s melt marks, Rolling hay balls, Stasis fields, Boss shell, Needle beacon)
+    this.rogueSphereMesh = utils.MeshUtils.createMesh(primitives.sphere(0.5, { segments: 14 }))
+    this.rogueBeamCoreMesh = utils.MeshUtils.createMesh(primitives.cylinder(0.0085, 0.0085, 1.0, { radialSegments: 10 }))
+    this.rogueBeamMesh = utils.MeshUtils.createMesh(primitives.cylinder(0.020, 0.020, 1.0, { radialSegments: 12 }))
+    this.rogueBeamOuterMesh = utils.MeshUtils.createMesh(primitives.cylinder(0.036, 0.036, 1.0, { radialSegments: 12 }))
+    this.matLaserCore = unlitMat(0xfff9de, undefined, false, 0)
+    this.matLaserBeam = unlitMat(0xff2618, undefined, false, 2)
+    this.matLaserGlow = unlitMat(0xff5e1f, undefined, false, 2)
+    this.matLaserMark = unlitMat(0xff5a22, undefined, false, 2)
+    this.matRollingHay = unlitMat(0xc89a44)
+    this.matBossShell = unlitMat(0xffaa38, undefined, false, 2)
+    this.matNeedleBeacon = unlitMat(0xffe066, undefined, false, 2)
+    this.ownedMeshes.push(this.rogueSphereMesh, this.rogueBeamCoreMesh, this.rogueBeamMesh, this.rogueBeamOuterMesh)
+    this.ownedMats.push(this.matLaserCore, this.matLaserBeam, this.matLaserGlow, this.matLaserMark, this.matRollingHay, this.matBossShell, this.matNeedleBeacon)
+
+    const makeLaserBeam = (name: string) => {
+      const root = new Node(name)
+      root.parent = this.fxRoot
+      const core = attachRenderer(root, 'Core', this.rogueBeamCoreMesh, this.matLaserCore).node
+      core.setRotationFromEuler(90, 0, 0)
+      const mid = attachRenderer(root, 'Inner', this.rogueBeamMesh, this.matLaserBeam).node
+      mid.setRotationFromEuler(90, 0, 0)
+      const outer = attachRenderer(root, 'Outer', this.rogueBeamOuterMesh, this.matLaserGlow).node
+      outer.setRotationFromEuler(90, 0, 0)
+      root.active = false
+      return root
+    }
+
+    this.rogueLaserBeam = makeLaserBeam('RogueLaserBeam')
+    this.rogueLaserBeamDual = makeLaserBeam('RogueLaserBeamDual')
+    this.rogueLaserSideBeams = [makeLaserBeam('RogueLaserSideA'), makeLaserBeam('RogueLaserSideB')]
+
+    this.rogueLaserMuzzleOrb = new Node('RogueLaserMuzzleOrb')
+    this.rogueLaserMuzzleOrb.parent = this.fxRoot
+    attachRenderer(this.rogueLaserMuzzleOrb, 'Core', this.rogueSphereMesh, this.matLaserCore).node.setScale(0.024, 0.024, 0.024)
+    attachRenderer(this.rogueLaserMuzzleOrb, 'Halo', this.rogueSphereMesh, this.matLaserBeam).node.setScale(0.058, 0.058, 0.058)
+    this.rogueLaserMuzzleOrb.active = false
+
+    this.rogueLaserHitOrb = new Node('RogueLaserHitOrb')
+    this.rogueLaserHitOrb.parent = this.fxRoot
+    attachRenderer(this.rogueLaserHitOrb, 'Core', this.rogueSphereMesh, this.matLaserCore).node.setScale(0.095, 0.095, 0.095)
+    attachRenderer(this.rogueLaserHitOrb, 'Halo', this.rogueSphereMesh, this.matLaserGlow).node.setScale(0.24, 0.24, 0.24)
+    this.rogueLaserHitOrb.active = false
+
+    this.rogueBossShell = attachRenderer(this.fxRoot, 'RogueBossShell', this.rogueSphereMesh, this.matBossShell).node
+    this.rogueBossShell.active = false
+    this.rogueNeedleBeacon = attachRenderer(this.fxRoot, 'RogueNeedleBeacon', this.curioBeamMesh, this.matNeedleBeacon).node
+    this.rogueNeedleBeacon.active = false
   }
 
   private createPlasmaOrbView() {
@@ -662,6 +756,13 @@ export class World {
           break
         case 'CannonFired':
           sfxToPlay.push('launch')
+          this.props.animalLaunchKick()
+          if (this.props.getMuzzleWorldPos(this.scratchVecB, false)) {
+            const mx = this.scratchVecB.x, my = this.scratchVecB.y, mz = -this.scratchVecB.z
+            this.props.puff(mx, my, mz, 0.34, 48)
+            this.props.sparksAt(mx, my, mz, 7, 1.4, 1.5, false)
+            this.props.debris(mx, my, mz, 5, 'feather', 2.0)
+          }
           break
         case 'PlasmaFired':
           sfxToPlay.push('launch')
@@ -721,6 +822,71 @@ export class World {
         case 'TornadoSpawned':
           sfxToPlay.push('launch')
           this.spawnShockRing(e.x, e.y + 0.1, e.z, (e.radius || 1.75) * 1.1, [1.0, 0.56, 0.20])
+          break
+        case 'LaserBurnDetonate':
+          sfxToPlay.push('explosion')
+          this.spawnShockRing(e.x, e.y + 0.1, e.z, (e.r || 1.1) * 1.25, e.evo ? [1.0, 0.85, 0.30] : [1.0, 0.32, 0.20])
+          this.props.sparksAt(e.x, e.y + 0.2, e.z, e.evo ? 16 : 9, 2.5, 2.2, false)
+          break
+        case 'ThunderArc': {
+          sfxToPlay.push('confirm')
+          this.spawnFlash(e.x, e.y + 0.08, e.z, 0.9, [0.58, 0.94, 1.0])
+          this.spawnShockRing(e.x, e.y + 0.1, e.z, (e.r || 1.5) * 1.15, [0.45, 0.85, 1.0])
+          this.props.sparksAt(e.x, e.y + 0.25, e.z, 12, 2.8, 2.5, true)
+          const hasTip = this.props.getMuzzleWorldPos(this.scratchVecB, false)
+          if (hasTip) {
+            const mx = this.scratchVecB.x, my = this.scratchVecB.y, mz = this.scratchVecB.z
+            this.spawnLightningBolt(mx, my, mz, e.x, e.y, e.z, e.evo ? 1.5 : 1.15, 0.26, 2, true)
+            this.props.sparksAt(mx, my, -mz, 5, 1.1, 1.2, true)
+          } else {
+            this.spawnLightningBolt(run.player.x, run.player.y + 1.45, run.player.z, e.x, e.y, e.z, 1.1, 0.26, 2, false)
+          }
+          if (e.dual && this.props.getMuzzleWorldPos(this.scratchVecB, true)) {
+            this.spawnLightningBolt(
+              this.scratchVecB.x, this.scratchVecB.y, this.scratchVecB.z,
+              e.x, e.y, e.z, e.evo ? 1.35 : 1.0, 0.24, 1, true,
+            )
+          }
+          if (Array.isArray(e.hops)) {
+            for (let hi = 0; hi < Math.min(3, e.hops.length); hi++) {
+              const hp = e.hops[hi]
+              this.spawnLightningBolt(e.x, e.y, e.z, hp.x, hp.y, hp.z, 0.72, 0.20, 0, false)
+            }
+          }
+          break
+        }
+        case 'ThunderBolt':
+          sfxToPlay.push('explosion')
+          this.spawnFlash(e.x, e.y + 0.3, e.z, 1.6, [0.75, 0.96, 1.0])
+          this.spawnShockRing(e.x, e.y + 0.15, e.z, (e.r || 1.8) * 1.5, [0.65, 0.94, 1.0])
+          this.props.sparksAt(e.x, e.y + 1.2, e.z, 22, 3.6, 3.5, true)
+          this.spawnLightningBolt(
+            e.x + (Math.random() - 0.5) * 0.7, e.y + 8.5, e.z + (Math.random() - 0.5) * 0.7,
+            e.x, e.y, e.z, 2.1, 0.34, 3, false,
+          )
+          break
+        case 'RollingHayDestroyed':
+        case 'FakeNeedleBroken':
+        case 'RogueBlast':
+          sfxToPlay.push('explosion')
+          this.spawnShockRing(e.x, e.y + 0.1, e.z, (e.r || 1.4) * 1.2, [1.0, 0.72, 0.25])
+          this.props.debris(e.x, e.y + 0.2, e.z, 10, 'hay_stalk', 3.0)
+          break
+        case 'MagnetPulse':
+          sfxToPlay.push('confirm')
+          this.spawnShockRing(e.x, e.y + 0.1, e.z, (e.r || 1.8) * 1.2, [0.35, 0.82, 1.0])
+          break
+        case 'NeedleTrail':
+          this.props.sparksAt(e.x, e.y, e.z, 4, 0.9, 1.2, false)
+          break
+        case 'NeedleBlinked':
+          sfxToPlay.push('launch')
+          this.spawnShockRing(e.fromX, e.fromY + 0.1, e.fromZ, 1.5, [1.0, 0.85, 0.35])
+          this.props.sparksAt(e.fromX, e.fromY + 0.2, e.fromZ, 14, 2.2, 2.2, false)
+          break
+        case 'BossShellBroken':
+        case 'DualNeedleNext':
+          sfxToPlay.push('success')
           break
         case 'ToolPurchased':
           sfxToPlay.push('confirm')
@@ -827,6 +993,91 @@ export class World {
     put(g.node, x, y + 0.08, z)
     g.t = 0; g.life = 0.48; g.r = r; g.col = col
     g.active = true; g.node.active = true
+  }
+
+  private emitBoltSegmentCocos(
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    w: number, life: number,
+  ) {
+    const dx = bx - ax, dy = by - ay, dz = bz - az
+    this.scratchVecA.set(dx, dy, dz)
+    const len = this.scratchVecA.length()
+    if (len < 0.025) return
+    const seg = this.boltSegs[this.boltSegIdx]
+    this.boltSegIdx = (this.boltSegIdx + 1) % this.boltSegs.length
+    seg.node.setPosition((ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5)
+    this.scratchVecA.multiplyScalar(1 / len)
+    Quat.rotationTo(this.scratchQuat, this.zUnitVec, this.scratchVecA)
+    seg.node.setRotation(this.scratchQuat)
+    seg.node.setScale(w, w, len * 1.04)
+    seg.node.active = true
+    seg.active = true
+    seg.t = 0
+    seg.life = life
+    seg.w = w
+    seg.len = len * 1.04
+  }
+
+  private spawnLightningBolt(
+    fx: number, fy: number, fz: number,
+    tx: number, ty: number, tz: number,
+    thickness: number, life: number, branches: number, fromCocos = false,
+  ) {
+    const sx = fx, sy = fy, sz = fromCocos ? fz : -fz
+    const ex = tx, ey = ty, ez = -tz
+    const dx = ex - sx, dy = ey - sy, dz = ez - sz
+    const dist = Math.hypot(dx, dy, dz)
+    if (dist < 0.08) return
+    const nx = dx / dist, ny = dy / dist, nz = dz / dist
+    // Orthonormal basis (u, v) perpendicular to bolt direction
+    let ux = Math.abs(ny) < 0.9 ? -nz : 0
+    let uy = Math.abs(ny) < 0.9 ? 0 : -nz
+    let uz = Math.abs(ny) < 0.9 ? nx : ny
+    const ul = Math.hypot(ux, uy, uz) || 1
+    ux /= ul; uy /= ul; uz /= ul
+    const vx = ny * uz - nz * uy
+    const vy = nz * ux - nx * uz
+    const vz = nx * uy - ny * ux
+
+    const steps = Math.max(5, Math.min(9, Math.round(dist * 2.0)))
+    const amp = Math.min(0.42, 0.11 + dist * 0.045)
+    const pts: [number, number, number][] = [[sx, sy, sz]]
+    for (let i = 1; i < steps; i++) {
+      const k = i / steps
+      const env = Math.sin(k * Math.PI)
+      const jitterU = (Math.random() - 0.5) * 2 * amp * env
+      const jitterV = (Math.random() - 0.5) * 2 * amp * env
+      pts.push([
+        sx + dx * k + ux * jitterU + vx * jitterV,
+        sy + dy * k + uy * jitterU + vy * jitterV,
+        sz + dz * k + uz * jitterU + vz * jitterV,
+      ])
+    }
+    pts.push([ex, ey, ez])
+
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p0 = pts[i], p1 = pts[i + 1]
+      const segW = thickness * (0.85 + 0.3 * Math.sin(((i + 0.5) / steps) * Math.PI))
+      this.emitBoltSegmentCocos(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], segW, life)
+    }
+
+    // Crackling side fork branches splitting off interior vertices
+    for (let b = 0; b < branches; b++) {
+      const idx = 1 + Math.floor(Math.random() * Math.max(1, pts.length - 3))
+      const base = pts[idx]
+      const bLen = dist * (0.20 + Math.random() * 0.18)
+      const sideU = (Math.random() < 0.5 ? -1 : 1) * (0.55 + Math.random() * 0.6)
+      const sideV = (Math.random() - 0.5) * 0.9
+      const mx = base[0] + (nx * 0.55 + ux * sideU + vx * sideV) * bLen * 0.5
+      const my = base[1] + (ny * 0.55 + uy * sideU + vy * sideV) * bLen * 0.5
+      const mz = base[2] + (nz * 0.55 + uz * sideU + vz * sideV) * bLen * 0.5
+      const tipX = mx + (nx * 0.4 + ux * sideU * 0.7 + vx * (Math.random() - 0.5)) * bLen * 0.5
+      const tipY = my + (ny * 0.4 + uy * sideU * 0.7 + vy * (Math.random() - 0.5)) * bLen * 0.5
+      const tipZ = mz + (nz * 0.4 + uz * sideU * 0.7 + vz * (Math.random() - 0.5)) * bLen * 0.5
+      this.emitBoltSegmentCocos(base[0], base[1], base[2], mx, my, mz, thickness * 0.62, life * 0.85)
+      this.emitBoltSegmentCocos(mx, my, mz, tipX, tipY, tipZ, thickness * 0.42, life * 0.75)
+    }
   }
 
   private burstPlasmaBoom(e: any) {
@@ -1399,10 +1650,17 @@ export class World {
       put(v.node, x, y, z)
 
       if (a.phase === 'fly') {
-        const grow = Math.min(1, 0.25 + a.t / 0.28)
-        v.node.setScale(s * grow, s * grow, s * grow)
-        v.node.setRotationFromEuler((a.t * v.spin) % 360, -a.yaw, 0)
+        const flyProg = Math.min(1, a.t / Math.max(0.18, a.flight))
+        const popArc = 1.25 + 0.85 * Math.sin(flyProg * Math.PI)
+        v.node.setScale(s * popArc, s * popArc, s * popArc)
+        v.node.setRotationFromEuler((a.t * 480) % 360, -a.yaw, Math.sin(a.t * 14 + a.id) * 24)
         v.shell.active = false
+        v.chewT -= dt
+        if (v.chewT <= 0) {
+          v.chewT = 0.048
+          this.props.sparksAt(x, y + 0.12, z, 1, 0.6, 0.7, false)
+          if (a.kind !== 'BOMB') this.props.debris(x, y + 0.08, z, 1, 'feather', 1.1)
+        }
       } else {
         let bob = 0, sq = 1
         if (a.phase === 'warn') {
@@ -1605,6 +1863,192 @@ export class World {
       if (!aliveDecoys.has(id)) { dv.node.destroy(); this.decoyViews.delete(id) }
     }
 
+    // 1e. Rogue Tower 3D VFX (Laser Beam, 1-3s Melt Marks, Rolling Hay, Fake Needles, Stasis Fields, Boss Shell, Beacon)
+    const rt = run.rogue
+    const placeBeamCocos = (node: Node, fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, width: number) => {
+      const dx = tx - fx, dy = ty - fy, dz = tz - fz
+      this.scratchVecA.set(dx, dy, dz)
+      const len = this.scratchVecA.length()
+      if (len > 0.04) {
+        node.setPosition((fx + tx) * 0.5, (fy + ty) * 0.5, (fz + tz) * 0.5)
+        this.scratchVecA.multiplyScalar(1 / len)
+        Quat.rotationTo(this.scratchQuat, this.zUnitVec, this.scratchVecA)
+        node.setRotation(this.scratchQuat)
+        node.setScale(width, width, len)
+        node.active = true
+      } else {
+        node.active = false
+      }
+    }
+    if (rt) {
+      // Active Laser Beam (shooting straight from real first-person gun muzzle!)
+      if (rt.activeBeam) {
+        const bm = rt.activeBeam
+        const hasMuzzle = this.props.getMuzzleWorldPos(this.scratchVecB, false)
+        const fx = hasMuzzle ? this.scratchVecB.x : bm.ox
+        const fy = hasMuzzle ? this.scratchVecB.y : bm.oy
+        const fz = hasMuzzle ? this.scratchVecB.z : -bm.oz
+        const tx = bm.tx, ty = bm.ty, tz = -bm.tz
+        const pulse = 0.92 + 0.18 * Math.sin(this.time * 58)
+        const w = (bm.evo ? 1.65 : 1.05) * pulse
+        placeBeamCocos(this.rogueLaserBeam, fx, fy, fz, tx, ty, tz, w)
+
+        this.rogueLaserMuzzleOrb.setPosition(fx, fy, fz)
+        const ms = (bm.evo ? 1.35 : 1.0) * (0.88 + 0.24 * Math.sin(this.time * 66))
+        this.rogueLaserMuzzleOrb.setScale(ms, ms, ms)
+        this.rogueLaserMuzzleOrb.active = true
+
+        this.rogueLaserHitOrb.setPosition(tx, ty, tz)
+        const hs = (bm.evo ? 1.45 : 1.0) * (0.90 + 0.25 * Math.sin(this.time * 54 + 1.1))
+        this.rogueLaserHitOrb.setScale(hs, hs, hs)
+        this.rogueLaserHitOrb.active = true
+
+        this.laserSparkAcc -= dt
+        if (this.laserSparkAcc <= 0) {
+          this.laserSparkAcc = 0.055
+          this.props.sparksAt(bm.tx, bm.ty + 0.06, bm.tz, bm.evo ? 4 : 2, 1.5, 1.8, false)
+        }
+
+        // Optional dual beam when RS_DUAL is active
+        if (bm.dualTarget && this.props.getMuzzleWorldPos(this.scratchVecB, true)) {
+          placeBeamCocos(
+            this.rogueLaserBeamDual,
+            this.scratchVecB.x, this.scratchVecB.y, this.scratchVecB.z,
+            bm.dualTarget.x, bm.dualTarget.y, -bm.dualTarget.z,
+            w * 0.92,
+          )
+        } else {
+          this.rogueLaserBeamDual.active = false
+        }
+
+        // Optional Lv6 Tri-Prism / RS_SPLIT flanking beams
+        const sides = bm.sideTargets
+        for (let si = 0; si < this.rogueLaserSideBeams.length; si++) {
+          const stTarget = sides && sides[si]
+          if (stTarget) {
+            placeBeamCocos(this.rogueLaserSideBeams[si], fx, fy, fz, stTarget.x, stTarget.y, -stTarget.z, w * 0.62)
+          } else {
+            this.rogueLaserSideBeams[si].active = false
+          }
+        }
+      } else {
+        this.rogueLaserBeam.active = false
+        this.rogueLaserBeamDual.active = false
+        for (const sb of this.rogueLaserSideBeams) sb.active = false
+        this.rogueLaserMuzzleOrb.active = false
+        this.rogueLaserHitOrb.active = false
+      }
+
+      // 1-3s Thermal Melt Marks (glowing molten ember core + outer burn halo pulsing faster as timer -> 0!)
+      const aliveL = this.aliveLaserSet
+      aliveL.clear()
+      for (const m of rt.laserMarks) {
+        aliveL.add(m.id)
+        let node = this.laserMarkViews.get(m.id)
+        if (!node) {
+          node = new Node('LaserMark_' + m.id)
+          node.parent = this.fxRoot
+          attachRenderer(node, 'Outer', this.rogueSphereMesh, this.matLaserMark)
+          attachRenderer(node, 'Core', this.rogueSphereMesh, this.matLaserCore).node.setScale(0.45, 0.45, 0.45)
+          this.laserMarkViews.set(m.id, node)
+        }
+        put(node, m.x, m.y + 0.08, m.z)
+        const prog = 1 - Math.max(0, Math.min(1, m.timer / Math.max(0.1, m.delay)))
+        const sc = (0.42 + prog * 0.82) * (0.9 + 0.20 * Math.sin(this.time * (14 + prog * 34)))
+        node.setScale(sc, sc * 0.58, sc)
+      }
+      for (const [id, node] of this.laserMarkViews) {
+        if (!aliveL.has(id)) { node.destroy(); this.laserMarkViews.delete(id) }
+      }
+
+      // Rolling Hay Balls
+      const aliveR = this.aliveRollingSet
+      aliveR.clear()
+      for (const b of rt.rollingHay) {
+        aliveR.add(b.id)
+        let node = this.rollingHayViews.get(b.id)
+        if (!node) {
+          node = attachRenderer(this.playspace, 'RollingHay_' + b.id, this.rogueSphereMesh, this.matRollingHay).node
+          this.rollingHayViews.set(b.id, node)
+        }
+        put(node, b.x, b.y, b.z)
+        const d = b.r * 2
+        node.setScale(d, d, d)
+        node.setRotationFromEuler((this.time * 210) % 360, (b.id * 47) % 360, 0)
+      }
+      for (const [id, node] of this.rollingHayViews) {
+        if (!aliveR.has(id)) { node.destroy(); this.rollingHayViews.delete(id) }
+      }
+
+      // Exposed Fake Needles
+      const aliveF = this.aliveFakeSet
+      aliveF.clear()
+      for (const fn of rt.fakeNeedles) {
+        if (fn.state !== 'exposed') continue
+        aliveF.add(fn.id)
+        let node = this.fakeNeedleViews.get(fn.id)
+        if (!node) {
+          node = attachRenderer(this.playspace, 'FakeNeedle_' + fn.id, this.decoyMesh, this.matDecoy).node
+          this.fakeNeedleViews.set(fn.id, node)
+        }
+        put(node, fn.x, fn.y + 0.14, fn.z)
+        node.setScale(0.22, 0.22, 1.35)
+        node.setRotationFromEuler(0, (this.time * 65) % 360, 12)
+      }
+      for (const [id, node] of this.fakeNeedleViews) {
+        if (!aliveF.has(id)) { node.destroy(); this.fakeNeedleViews.delete(id) }
+      }
+
+      // Plasma Stasis Fields
+      const aliveP = this.aliveFieldSet
+      aliveP.clear()
+      for (const pf of rt.plasmaFields) {
+        aliveP.add(pf.id)
+        let node = this.fieldViews.get(pf.id)
+        if (!node) {
+          node = attachRenderer(this.fxRoot, 'PlasmaField_' + pf.id, this.plasmaRingMesh, this.matPlasmaShell).node
+          this.fieldViews.set(pf.id, node)
+        }
+        put(node, pf.x, pf.y + 0.35, pf.z)
+        const sc = pf.r * 3.8
+        node.setScale(sc, 2.2, sc)
+        node.setRotationFromEuler(0, (this.time * 180) % 360, 0)
+      }
+      for (const [id, node] of this.fieldViews) {
+        if (!aliveP.has(id)) { node.destroy(); this.fieldViews.delete(id) }
+      }
+
+      // Boss Shell around Needle
+      if (rt.bossShellHp > 0 && (run.needle.state === 'buried' || run.needle.state === 'exposed')) {
+        put(this.rogueBossShell, run.needle.x, run.needle.y + 0.35, run.needle.z)
+        const pulse = 1.6 + 0.14 * Math.sin(this.time * 10)
+        this.rogueBossShell.setScale(pulse, pulse, pulse)
+        this.rogueBossShell.active = true
+      } else {
+        this.rogueBossShell.active = false
+      }
+
+      // RB_NEEDLE_EYE Golden Beacon visible through hay when within needleGlowRange!
+      const st = rt.build.computeStats()
+      const nd = Math.hypot(run.needle.x - run.player.x, run.needle.z - run.player.z)
+      if (st.needleGlowRange > 0 && (run.needle.state === 'buried' || run.needle.state === 'exposed') && nd <= st.needleGlowRange) {
+        put(this.rogueNeedleBeacon, run.needle.x, run.needle.y + 1.8, run.needle.z)
+        const s = 0.8 + 0.18 * Math.sin(this.time * 8)
+        this.rogueNeedleBeacon.setScale(s, 1.0, s)
+        this.rogueNeedleBeacon.active = true
+      } else {
+        this.rogueNeedleBeacon.active = false
+      }
+    } else {
+      this.rogueLaserBeam.active = false
+      this.rogueLaserBeamDual.active = false
+      for (const sb of this.rogueLaserSideBeams) sb.active = false
+      this.rogueLaserMuzzleOrb.active = false
+      this.rogueLaserHitOrb.active = false
+      this.rogueBossShell.active = false
+      this.rogueNeedleBeacon.active = false
+    }
+
     // 2. Flashes & ShockRings
     for (const f of this.flashes) {
       if (!f.active) continue
@@ -1629,7 +2073,20 @@ export class World {
       g.mat.setProperty('mainColor', this.scratchColor)
     }
 
-    // 3. M02 Electric Aura Lightning Arcs
+    // 3. M02 Electric Aura Lightning Arcs + Jagged Thunder Staff Lightning Bolts
+    for (const seg of this.boltSegs) {
+      if (!seg.active) continue
+      seg.t += dt
+      if (seg.t >= seg.life) {
+        seg.active = false
+        seg.node.active = false
+        continue
+      }
+      const fade = 1 - seg.t / seg.life
+      const flicker = 0.78 + 0.38 * Math.sin(this.time * 95 + seg.len * 17)
+      const sc = seg.w * fade * flicker
+      seg.node.setScale(sc, sc, seg.len)
+    }
     for (const s of this.arcs) {
       if (!s.active) continue
       s.t -= dt
@@ -1830,6 +2287,21 @@ export class World {
     this.curioViews.clear()
     for (const dv of this.decoyViews.values()) dv.node.destroy()
     this.decoyViews.clear()
+    for (const n of this.laserMarkViews.values()) n.destroy()
+    this.laserMarkViews.clear()
+    for (const n of this.rollingHayViews.values()) n.destroy()
+    this.rollingHayViews.clear()
+    for (const n of this.fakeNeedleViews.values()) n.destroy()
+    this.fakeNeedleViews.clear()
+    for (const n of this.fieldViews.values()) n.destroy()
+    this.fieldViews.clear()
+    if (this.rogueLaserBeam) this.rogueLaserBeam.active = false
+    if (this.rogueLaserBeamDual) this.rogueLaserBeamDual.active = false
+    for (const sb of this.rogueLaserSideBeams) sb.active = false
+    if (this.rogueLaserMuzzleOrb) this.rogueLaserMuzzleOrb.active = false
+    if (this.rogueLaserHitOrb) this.rogueLaserHitOrb.active = false
+    if (this.rogueBossShell) this.rogueBossShell.active = false
+    if (this.rogueNeedleBeacon) this.rogueNeedleBeacon.active = false
 
     for (const p of this.planks) { p.active = false; p.node.active = false }
     for (const hc of this.hayClumps) { hc.active = false; hc.node.active = false }
@@ -1838,6 +2310,7 @@ export class World {
     for (const f of this.flashes) { f.active = false; f.node.active = false }
     for (const g of this.shockRings) { g.active = false; g.node.active = false }
     for (const a of this.arcs) { a.active = false; a.node.active = false }
+    for (const seg of this.boltSegs) { seg.active = false; seg.node.active = false }
     this.glows.length = 0
     this.glowBatch?.hide()
     this.bubbleBatch?.hide()

@@ -7,6 +7,9 @@ export type AdPlacement =
   | 'disaster-aid'
   | 'mecha-trial'
   | 'storm-trial'
+  | 'rogue-reroll'
+  | 'rogue-double'
+  | 'rogue-revive'
 
 export type RewardedAdResult = 'completed' | 'dismissed' | 'unavailable' | 'failed'
 
@@ -18,6 +21,9 @@ export const endlessRevive: AdPlacement = 'endless-revive'
 export const disasterAid: AdPlacement = 'disaster-aid'
 export const mechaTrial: AdPlacement = 'mecha-trial'
 export const stormTrial: AdPlacement = 'storm-trial'
+export const rogueReroll: AdPlacement = 'rogue-reroll'
+export const rogueDouble: AdPlacement = 'rogue-double'
+export const rogueRevive: AdPlacement = 'rogue-revive'
 
 export const ACTIVE_PLACEMENTS: readonly AdPlacement[] = [
   coinSupport,
@@ -28,6 +34,9 @@ export const ACTIVE_PLACEMENTS: readonly AdPlacement[] = [
   disasterAid,
   mechaTrial,
   stormTrial,
+  rogueReroll,
+  rogueDouble,
+  rogueRevive,
 ]
 
 const REWARD_VIDEO = 1
@@ -200,6 +209,12 @@ function validateAdRewardQuantity(rewardCode: AdPlacement, quantity: number) {
   }
   if (rewardCode === stormTrial && quantity !== 60) {
     throw Error('Invalid storm trial duration')
+  }
+  if ((rewardCode === rogueReroll || rewardCode === rogueDouble) && quantity !== 1) {
+    throw Error('Invalid rogue draft reward quantity')
+  }
+  if (rewardCode === rogueRevive && quantity !== 45) {
+    throw Error('Invalid rogue revive duration')
   }
 }
 

@@ -882,6 +882,9 @@ export interface LevelConfig {
   monster?: boolean
   treasure?: boolean
   daily?: boolean
+  rogue?: boolean
+  rogueFloor?: number
+  rogueHardMul?: number
   startTools?: string[]
   loot?: Partial<LootConfig>
   guide?: { pile: { x: number; y: number; z: number }; crate: { id: string; coins: number; buff: string } }

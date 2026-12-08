@@ -174,6 +174,8 @@ export interface EffectiveToolDef {
   windLevel?: number
   icon: string
   mechaSkin?: boolean
+  rogueHoldId?: string
+  rogueKind?: 'animal' | 'plasma' | 'thunder' | 'fire' | 'wind' | 'laser'
 }
 
 export class Tools {

@@ -153,18 +153,19 @@ export function trackUiFunnel(action: UiFunnelAction, source: UiFunnelSource) {
 const LEVEL_NAMES = [
   'barn_test', 'barn_main', 'barn_boom', 'farm_main', 'farm_boom',
   'escape_field', 'siege_classic', 'siege_boom', 'disaster_v1', 'straw_monster',
-  'treasure_main', 'treasure_boom', 'daily_challenge',
+  'treasure_main', 'treasure_boom', 'daily_challenge', 'rogue_tower',
   'E01', 'E02', 'E03', 'E04', 'E05', 'E06', 'E07',
 ] as const
-const PAGE_NAMES = ['loading', 'error', 'home', 'scenes', 'playing', 'intro', 'pause', 'shop', 'boost', 'reward', 'endless', 'result', 'confirm', 'leaderboard', 'saves']
+const PAGE_NAMES = ['loading', 'error', 'home', 'scenes', 'playing', 'intro', 'pause', 'shop', 'boost', 'reward', 'endless', 'rogue_draft', 'result', 'confirm', 'leaderboard', 'saves']
 const GUIDE_NAMES = ['g_intro', 'g_walk', 'g_clear', 'g_match', 'g_burn', 'g_lighter', 'g_spray', 'g_crate', 'g_pickup', 'g_mouse', 'g_fire', 'g_find', 'g_pick', 'g_return']
-const PLACEMENT_NAMES = ['coin-support', 'boom-supply', 'boom-firepower', 'escape-supply', 'endless-revive', 'disaster-aid', 'mecha-trial', 'storm-trial']
+const PLACEMENT_NAMES = ['coin-support', 'boom-supply', 'boom-firepower', 'escape-supply', 'endless-revive', 'disaster-aid', 'mecha-trial', 'storm-trial', 'rogue-reroll', 'rogue-double', 'rogue-revive']
 const VISIT_KEY = 'needle-haystack.analytics.visited.v1'
 const seconds = (ms: number) => Math.max(0, Math.round(ms / 1000))
-const levelName = (raw: string) => (LEVEL_NAMES as readonly string[]).indexOf(raw) >= 0 ? raw : 'other'
+const levelName = (raw: string) => raw.startsWith('rogue_f') ? 'rogue_tower' : ((LEVEL_NAMES as readonly string[]).indexOf(raw) >= 0 ? raw : 'other')
 const modeName = (raw: string) => {
   const level = levelName(raw)
   if (/^E0[1-7]$/.test(level)) return 'endless'
+  if (level === 'rogue_tower') return 'rogue'
   if (level === 'barn_test') return 'tutorial'
   if (level === 'escape_field') return 'escape'
   if (level.startsWith('siege_')) return 'siege'

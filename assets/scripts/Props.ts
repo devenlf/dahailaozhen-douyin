@@ -45,6 +45,15 @@ const HOLDS: Record<string, HoldDef> = {
     name: 'fan_nozzle', position: [0.19, -0.11, 0.34], rotation: [-4, -10, 0], muzzle: [0, 0.01, 0.44], scale: 0.52,
     jet: { r: 0.34, len: 3.4, core: [0.68, 0.98, 0.92], outer: [0.20, 0.78, 0.96] },
   },
+  RW_ANIMAL: {
+    name: 'fan_nozzle', position: [0.22, -0.14, 0.36], rotation: [-4, -18, 0], muzzle: [0, 0.02, 0.35], scale: 0.62,
+  },
+  RW_THUNDER: {
+    name: 'blowtorch', position: [0.22, -0.17, 0.36], rotation: [22, -16, 10], muzzle: [0, 0.31, 0.0], scale: 0.80,
+  },
+  RW_LASER: {
+    name: 'flamethrower', position: [0.20, -0.11, 0.36], rotation: [-3, -8, 0], muzzle: [-0.019, 0.011, 0.51], scale: 0.40,
+  },
 }
 
 const ALL_PROPS: PropModelName[] = [
@@ -434,6 +443,12 @@ interface SmokeParticle {
   age: number; life: number; s0: number; s1: number
 }
 
+interface CuteCannonRig {
+  ears: Node[]
+  passengerRoot: Node
+  animals: Node[]
+}
+
 interface ToolSlotNodes {
   node: Node
   tip: Node
@@ -443,6 +458,8 @@ interface ToolSlotNodes {
   dualFlame?: Node
   energyRings?: Node[]
   dualEnergyRings?: Node[]
+  cuteCannon?: CuteCannonRig
+  dualCuteCannon?: CuteCannonRig
 }
 
 export class Props {
@@ -469,6 +486,8 @@ export class Props {
   private time = 0
   private swingAt = -1
   private plasmaShotAt = -10
+  private animalLaunchAt = -10
+  private animalShotCount = 0
   private nextSwing = 0
   private equipAt = 0
   private firing = false
@@ -591,14 +610,255 @@ export class Props {
       return [r1, r2]
     }
 
+    const mkColorMat = (r: number, g: number, b: number, lit = false) => {
+      const m = new Material()
+      m.initialize({ effectName: 'builtin-unlit', defines: lit ? { USE_VERTEX_COLOR: true } : undefined })
+      m.setProperty('mainColor', new Color(r, g, b, 255))
+      this.extraMats.push(m)
+      return m
+    }
+    const mkShadedMesh = (geo: any) => {
+      const nrm = geo.normals as number[] | undefined
+      const vc = (geo.positions.length / 3) | 0
+      const colors: number[] = []
+      for (let i = 0; i < vc; i++) {
+        const nx = nrm ? nrm[i * 3] : 0
+        const ny = nrm ? nrm[i * 3 + 1] : 1
+        const nz = nrm ? nrm[i * 3 + 2] : 0
+        const k = Math.max(0, Math.min(1, 0.5 + 0.5 * (ny * 0.72 - nx * 0.38 + nz * 0.36)))
+        const shade = 0.70 + 0.32 * k
+        colors.push(shade, shade * 0.99, shade * 0.98, 1)
+      }
+      return utils.MeshUtils.createMesh({ ...geo, colors })
+    }
+
+    const matLaserRed = mkColorMat(255, 68, 42)
+    const matLaserHot = mkColorMat(255, 232, 196)
+    const matLaserMetal = mkColorMat(56, 48, 56)
+    const laserCollarMesh = utils.MeshUtils.createMesh(primitives.cylinder(0.056, 0.062, 0.16, { radialSegments: 20 }))
+    const laserTipOrbMesh = utils.MeshUtils.createMesh(primitives.sphere(0.028, { segments: 14 }))
+
+    // Sleek Shaded Thunder Staff (Lightning Scepter) procedural meshes & materials
+    const staffShaftMesh = mkShadedMesh(primitives.cylinder(0.015, 0.019, 0.44, { radialSegments: 16 }))
+    const staffRingMesh = mkShadedMesh(primitives.torus(0.023, 0.006, { radialSegments: 10, tubularSegments: 20 }))
+    const staffGuardMesh = mkShadedMesh(primitives.cylinder(0.044, 0.022, 0.045, { radialSegments: 8 }))
+    const staffProngMesh = mkShadedMesh(primitives.box({ width: 0.011, height: 0.135, length: 0.018 }))
+    const staffCrystalConeMesh = mkShadedMesh(primitives.cone(0.028, 0.062, { radialSegments: 6 }))
+    const staffGyroMesh = utils.MeshUtils.createMesh(primitives.torus(0.056, 0.0042, { radialSegments: 8, tubularSegments: 24 }))
+    const staffCoilMesh = utils.MeshUtils.createMesh(primitives.torus(0.032, 0.0045, { radialSegments: 8, tubularSegments: 22 }))
+
+    // Cute Pastel Toy Animal Cannon procedural meshes (soft-toon vertex shaded!) & materials
+    const cuteBarrelMesh = mkShadedMesh(primitives.cylinder(0.088, 0.106, 0.31, { radialSegments: 24 }))
+    const cuteRearCapMesh = mkShadedMesh(primitives.sphere(0.105, { segments: 18 }))
+    const cuteLipMesh = mkShadedMesh(primitives.torus(0.093, 0.024, { radialSegments: 16, tubularSegments: 28 }))
+    const cuteBoreMesh = mkShadedMesh(primitives.cylinder(0.078, 0.078, 0.02, { radialSegments: 20 }))
+    const cuteBandMesh = mkShadedMesh(primitives.torus(0.099, 0.012, { radialSegments: 12, tubularSegments: 28 }))
+    const cuteEarMesh = mkShadedMesh(primitives.sphere(0.032, { segments: 14 }))
+    const cuteDotMesh = mkShadedMesh(primitives.sphere(0.012, { segments: 10 }))
+    this.extraMeshes.push(
+      laserCollarMesh, laserTipOrbMesh,
+      staffShaftMesh, staffRingMesh, staffGuardMesh, staffProngMesh, staffCrystalConeMesh, staffGyroMesh, staffCoilMesh,
+      cuteBarrelMesh, cuteRearCapMesh, cuteLipMesh, cuteBoreMesh, cuteBandMesh, cuteEarMesh, cuteDotMesh,
+    )
+
+    const matStaffNavy = mkColorMat(44, 62, 102, true)
+    const matStaffGold = mkColorMat(248, 198, 72, true)
+    const matStaffSilver = mkColorMat(195, 224, 248, true)
+    const matStaffCrystal = mkColorMat(210, 250, 255)
+    const matStaffBolt = mkColorMat(72, 218, 255)
+    const matStaffGoldGlow = mkColorMat(255, 232, 118)
+
+    const buildThunderStaff = (root: Node): Node[] => {
+      // Midnight-navy steel shaft with royal-gold grip bands and sculpted collar guard
+      const shaft = attachRenderer(root, 'StaffShaft', staffShaftMesh, matStaffNavy).node
+      shaft.setPosition(0, 0.02, 0)
+
+      for (const gy of [-0.08, 0.04, 0.14]) {
+        const gRing = attachRenderer(root, 'GripGold', staffRingMesh, matStaffGold).node
+        gRing.setPosition(0, gy, 0)
+      }
+      const guard = attachRenderer(root, 'StaffGuard', staffGuardMesh, matStaffGold).node
+      guard.setPosition(0, 0.225, 0)
+
+      // Glowing cyan Tesla coil rings near the top of the shaft
+      for (const cy of [0.175, 0.205]) {
+        const coil = attachRenderer(root, 'TeslaCoil', staffCoilMesh, matStaffBolt).node
+        coil.setPosition(0, cy, 0)
+      }
+
+      // Twin sculpted metallic-gold lightning cradle prongs curving around the storm crystal
+      for (const side of [-1, 1]) {
+        const lower = attachRenderer(root, 'ProngLow', staffProngMesh, matStaffGold).node
+        lower.setPosition(side * 0.046, 0.275, 0)
+        lower.setRotationFromEuler(0, 0, -side * 24)
+        const upper = attachRenderer(root, 'ProngTip', staffProngMesh, matStaffSilver).node
+        upper.setPosition(side * 0.056, 0.355, 0)
+        upper.setRotationFromEuler(0, 0, side * 18)
+        upper.setScale(0.85, 0.72, 0.85)
+      }
+
+      // Floating faceted diamond storm crystal core (octahedron = twin 6-sided cones)
+      const crystalRoot = new Node('StormCrystal')
+      crystalRoot.parent = root
+      crystalRoot.setPosition(0, 0.315, 0)
+      const topCone = attachRenderer(crystalRoot, 'Top', staffCrystalConeMesh, matStaffCrystal).node
+      topCone.setPosition(0, 0.031, 0)
+      const botCone = attachRenderer(crystalRoot, 'Bot', staffCrystalConeMesh, matStaffBolt).node
+      botCone.setPosition(0, -0.031, 0)
+      botCone.setRotationFromEuler(180, 0, 0)
+
+      // Twin thin gyroscopic lightning rings orbiting the storm crystal
+      const gyroA = attachRenderer(root, 'GyroCyan', staffGyroMesh, matStaffBolt).node
+      gyroA.setPosition(0, 0.315, 0)
+      const gyroB = attachRenderer(root, 'GyroGold', staffGyroMesh, matStaffGoldGlow).node
+      gyroB.setPosition(0, 0.315, 0)
+      gyroB.setScale(0.82, 0.82, 0.82)
+
+      return [crystalRoot, gyroA, gyroB]
+    }
+
+    const matCutePink = mkColorMat(255, 148, 178, true)
+    const matCuteBlush = mkColorMat(255, 204, 220, true)
+    const matCuteCheek = mkColorMat(255, 102, 146, true)
+    const matCuteCream = mkColorMat(255, 245, 232, true)
+    const matCuteGold = mkColorMat(255, 212, 104, true)
+    const matCuteBore = mkColorMat(72, 38, 56, true)
+    const matCuteEye = mkColorMat(44, 26, 22, true)
+    const matCuteMint = mkColorMat(152, 234, 210, true)
+
+    const buildCuteAnimalCannon = (root: Node): CuteCannonRig => {
+      // Plump pastel-pink rounded cannon barrel + cream rear cap + butter-gold belly ring
+      const barrel = attachRenderer(root, 'CuteBarrel', cuteBarrelMesh, matCutePink).node
+      barrel.setPosition(0, 0, -0.15)
+      barrel.setRotationFromEuler(90, 0, 0)
+
+      const rear = attachRenderer(root, 'CuteRearCap', cuteRearCapMesh, matCuteCream).node
+      rear.setPosition(0, 0, 0.005)
+
+      const band = attachRenderer(root, 'CuteGoldBand', cuteBandMesh, matCuteGold).node
+      band.setPosition(0, 0, -0.13)
+      band.setRotationFromEuler(90, 0, 0)
+
+      const mintBand = attachRenderer(root, 'CuteMintBand', cuteBandMesh, matCuteMint).node
+      mintBand.setPosition(0, 0, -0.22)
+      mintBand.setRotationFromEuler(90, 0, 0)
+      mintBand.setScale(0.95, 0.95, 0.95)
+
+      const lip = attachRenderer(root, 'CuteCreamLip', cuteLipMesh, matCuteCream).node
+      lip.setPosition(0, 0, -0.305)
+      lip.setRotationFromEuler(90, 0, 0)
+
+      const bore = attachRenderer(root, 'CuteBore', cuteBoreMesh, matCuteBore).node
+      bore.setPosition(0, 0, -0.285)
+      bore.setRotationFromEuler(90, 0, 0)
+
+      // Adorable floppy bunny ears on top
+      const ears: Node[] = []
+      for (const side of [-1, 1]) {
+        const earPivot = new Node(side < 0 ? 'CuteEarL' : 'CuteEarR')
+        earPivot.parent = root
+        earPivot.setPosition(side * 0.052, 0.088, -0.12)
+        earPivot.setRotationFromEuler(-10, 0, -side * 18)
+        const outer = attachRenderer(earPivot, 'Outer', cuteEarMesh, matCutePink).node
+        outer.setPosition(0, 0.056, 0)
+        outer.setScale(0.85, 2.35, 0.62)
+        const inner = attachRenderer(earPivot, 'Inner', cuteEarMesh, matCuteBlush).node
+        inner.setPosition(0, 0.054, -0.011)
+        inner.setScale(0.56, 1.75, 0.36)
+        ears.push(earPivot)
+      }
+
+      // Kawaii bead eyes, rosy blush cheeks & golden nose/star button on the side facing player
+      for (const zEye of [-0.225, -0.160]) {
+        const eye = attachRenderer(root, 'CuteEye', cuteDotMesh, matCuteEye).node
+        eye.setPosition(-0.089, 0.036, zEye)
+        eye.setScale(0.65, 0.95, 0.95)
+        const glint = attachRenderer(root, 'CuteEyeGlint', cuteDotMesh, matCuteCream).node
+        glint.setPosition(-0.095, 0.041, zEye - 0.004)
+        glint.setScale(0.28, 0.32, 0.32)
+      }
+      for (const zCheek of [-0.244, -0.141]) {
+        const cheek = attachRenderer(root, 'CuteCheek', cuteDotMesh, matCuteCheek).node
+        cheek.setPosition(-0.091, 0.015, zCheek)
+        cheek.setScale(0.45, 0.72, 1.32)
+      }
+      const nose = attachRenderer(root, 'CuteNose', cuteDotMesh, matCuteGold).node
+      nose.setPosition(-0.094, 0.025, -0.193)
+      nose.setScale(0.55, 0.65, 0.90)
+
+      // Live cute 3D mini-animal peeking clearly right out of the cannon mouth!
+      const passengerRoot = new Node('CannonPassenger')
+      passengerRoot.parent = root
+      passengerRoot.setPosition(0, 0.01, -0.35)
+      const animals: Node[] = []
+      const specs: { prop: PropModelName; sc: number; yOff: number }[] = [
+        { prop: 'mech_mouse', sc: 0.78, yOff: -0.02 },
+        { prop: 'wreck_duck', sc: 0.64, yOff: -0.03 },
+        { prop: 'hungry_horse', sc: 0.44, yOff: -0.04 },
+      ]
+      for (let i = 0; i < specs.length; i++) {
+        const sp = specs[i]
+        const am = this.models.get(sp.prop)!
+        const aNode = attachRenderer(passengerRoot, 'Mini_' + sp.prop, am.mesh, am.mat).node
+        aNode.setPosition(0, sp.yOff, 0)
+        aNode.setScale(sp.sc, sp.sc, sp.sc)
+        aNode.setRotationFromEuler(0, 32, 0)
+        aNode.active = i === 0
+        animals.push(aNode)
+      }
+      return { ears, passengerRoot, animals }
+    }
+
+    const mountRogueAccents = (id: string, gunNode: Node): Node[] | undefined => {
+      if (id === 'RW_LASER') {
+        const bx = -0.019, by = 0.011
+        const collar = attachRenderer(gunNode, 'LaserSleeve', laserCollarMesh, matLaserMetal).node
+        collar.setPosition(bx, by, -0.41)
+        collar.setRotationFromEuler(90, 0, 0)
+        const coilA = attachRenderer(gunNode, 'LaserCoilA', throatRingMesh, matLaserRed).node
+        coilA.setPosition(bx, by, -0.36)
+        coilA.setRotationFromEuler(90, 0, 0)
+        coilA.setScale(1.18, 1.18, 1.18)
+        const coilB = attachRenderer(gunNode, 'LaserCoilB', shroudRingMesh, matLaserRed).node
+        coilB.setPosition(bx, by, -0.46)
+        coilB.setRotationFromEuler(90, 0, 0)
+        coilB.setScale(0.92, 0.92, 0.92)
+        const tipOrb = attachRenderer(gunNode, 'LaserTipOrb', laserTipOrbMesh, matLaserHot).node
+        tipOrb.setPosition(bx, by, -0.505)
+        return [coilA, coilB, tipOrb]
+      }
+      return undefined
+    }
+
     for (const id of Object.keys(HOLDS)) {
       const h = HOLDS[id]
       const mdl = this.models.get(h.name)!
       const isOverload = id === 'T05_MECHA'
       const isVacuum = id === 'T06'
+      const isCuteCannon = id === 'RW_ANIMAL'
+      const isThunderStaff = id === 'RW_THUNDER'
       const mesh = isOverload ? overloadMesh : mdl.mesh
-      const mat = isOverload ? blueIncMat : isVacuum ? this.tinted('fan_nozzle', 'vacuum', 155, 245, 232) : mdl.mat
-      const node = attachRenderer(this.camera, 'Tool_' + id, mesh, mat).node
+      const mat = isOverload
+        ? blueIncMat
+        : isVacuum
+        ? this.tinted('fan_nozzle', 'vacuum', 155, 245, 232)
+        : id === 'RW_LASER'
+        ? this.tinted('flamethrower', 'laser_cannon', 225, 88, 82)
+        : mdl.mat
+      let node: Node
+      let cuteCannon: CuteCannonRig | undefined
+      let staffRings: Node[] | undefined
+      if (isCuteCannon) {
+        node = new Node('Tool_' + id)
+        node.parent = this.camera
+        cuteCannon = buildCuteAnimalCannon(node)
+      } else if (isThunderStaff) {
+        node = new Node('Tool_' + id)
+        node.parent = this.camera
+        staffRings = buildThunderStaff(node)
+      } else {
+        node = attachRenderer(this.camera, 'Tool_' + id, mesh, mat).node
+      }
       const s = h.scale * VIEW_MODEL_SCALE
       node.setScale(s, s, s)
       node.active = false
@@ -607,14 +867,32 @@ export class Props {
       tip.parent = node
       tip.setPosition(h.muzzle[0], h.muzzle[1], -h.muzzle[2])
       const flame = makeMuzzleFlame(node, h.muzzle)
-      const energyRings = isOverload ? mountOverloadAccents(node) : isVacuum ? mountVacuumRings(node) : undefined
+      const energyRings = isOverload
+        ? mountOverloadAccents(node)
+        : isVacuum
+        ? mountVacuumRings(node)
+        : isThunderStaff
+        ? staffRings
+        : mountRogueAccents(id, node)
 
       let dual: Node | undefined
       let dualTip: Node | undefined
       let dualFlame: Node | undefined
       let dualEnergyRings: Node[] | undefined
+      let dualCuteCannon: CuteCannonRig | undefined
       if (id !== 'T00' && id !== 'T01') {
-        dual = attachRenderer(this.camera, 'Dual_' + id, mesh, mat).node
+        let dualStaffRings: Node[] | undefined
+        if (isCuteCannon) {
+          dual = new Node('Dual_' + id)
+          dual.parent = this.camera
+          dualCuteCannon = buildCuteAnimalCannon(dual)
+        } else if (isThunderStaff) {
+          dual = new Node('Dual_' + id)
+          dual.parent = this.camera
+          dualStaffRings = buildThunderStaff(dual)
+        } else {
+          dual = attachRenderer(this.camera, 'Dual_' + id, mesh, mat).node
+        }
         dual.setScale(-s, s, s)
         dual.active = false
         dualTip = new Node('DualTip')
@@ -623,8 +901,13 @@ export class Props {
         dualFlame = makeMuzzleFlame(dual, h.muzzle)
         if (isOverload) dualEnergyRings = mountOverloadAccents(dual)
         else if (isVacuum) dualEnergyRings = mountVacuumRings(dual)
+        else if (isThunderStaff) dualEnergyRings = dualStaffRings
+        else dualEnergyRings = mountRogueAccents(id, dual)
       }
-      this.toolNodes.set(id, { node, tip, flame, dual, dualTip, dualFlame, energyRings, dualEnergyRings })
+      this.toolNodes.set(id, {
+        node, tip, flame, dual, dualTip, dualFlame,
+        energyRings, dualEnergyRings, cuteCannon, dualCuteCannon,
+      })
     }
 
     // 5. Held needle on left side of camera when carried
@@ -707,6 +990,20 @@ export class Props {
 
   plasmaKick() {
     this.plasmaShotAt = this.time
+  }
+
+  animalLaunchKick() {
+    this.animalLaunchAt = this.time
+    this.animalShotCount += 1
+  }
+
+  getMuzzleWorldPos(out: Vec3, dual = false): boolean {
+    const slot = this.toolNodes.get(this.current)
+    if (!slot || !slot.node.active) return false
+    const tip = dual ? slot.dualTip : slot.tip
+    if (!tip || (dual && (!slot.dual || !slot.dual.active))) return false
+    out.set(tip.worldPosition)
+    return true
   }
 
   debris(x: number, y: number, z: number, count: number, kind: ChipParticle['kind'], speed = 3.2) {
@@ -819,8 +1116,8 @@ export class Props {
     }
 
     const toolDef = run.toolDef()
-    const isMecha = Boolean(toolDef.mechaSkin && run.eco.equipped === 'T05')
-    const id = isMecha ? 'T05_MECHA' : run.eco.equipped
+    const isMecha = Boolean(toolDef.mechaSkin && (run.eco.equipped === 'T05' || toolDef.rogueHoldId === 'T05_MECHA'))
+    const id = toolDef.rogueHoldId ? toolDef.rogueHoldId : (isMecha ? 'T05_MECHA' : run.eco.equipped)
     const slot = this.toolNodes.get(id)
     const hold = HOLDS[id]
     if (!slot || !hold) return
@@ -852,28 +1149,40 @@ export class Props {
     this.firing = firing
 
     const s = Math.min(1, Math.max(0, (time - this.swingAt) * 4))
-    const push = Math.sin(s * Math.PI) * (1 - 0.3 * s)
+    const push = id === 'RW_ANIMAL' ? 0 : Math.sin(s * Math.PI) * (1 - 0.3 * s)
     const pRecoilT = Math.min(1, Math.max(0, (time - this.plasmaShotAt) * 3.4))
     const pKick = pRecoilT > 0 && pRecoilT < 1 ? Math.sin(pRecoilT * Math.PI) * (1 - 0.5 * pRecoilT) : 0
+    const aElapsed = Math.max(0, time - this.animalLaunchAt)
+    const aTossT = id === 'RW_ANIMAL' ? Math.min(1, aElapsed / 0.34) : 1
+    const aToss = aTossT < 1 ? Math.sin(aTossT * Math.PI) * (1 - 0.35 * aTossT) : 0
     const lift = Math.min(1, (time - this.equipAt) * 5) - 1
     const [bx, by, bz] = hold.position
-    const bobY = Math.sin(this.bob) * 0.006
-    const shake = firing && hold.jet ? Math.sin(time * 47) * 0.6 : 0
+    const bobY = Math.sin(this.bob) * 0.006 + (id === 'RW_ANIMAL' ? Math.sin(time * 4.2) * 0.004 : 0)
+    const shake = firing && (hold.jet || id === 'RW_LASER') ? Math.sin(time * 52) * 0.45 : 0
+
+    const baseScale = hold.scale * VIEW_MODEL_SCALE
+    if (id === 'RW_ANIMAL') {
+      const sqX = 1 + aToss * 0.14
+      const sqY = 1 - aToss * 0.10
+      const sqZ = 1 - aToss * 0.14
+      slot.node.setScale(baseScale * sqX, baseScale * sqY, baseScale * sqZ)
+      if (slot.dual && wantDual) slot.dual.setScale(-baseScale * sqX, baseScale * sqY, baseScale * sqZ)
+    }
 
     slot.node.setPosition(
-      VIEW_MODEL_SCALE * (bx - push * 0.03 + pKick * 0.015),
-      VIEW_MODEL_SCALE * (by + bobY + lift * 0.12 - push * 0.02 + pKick * 0.018),
-      -VIEW_MODEL_SCALE * (bz + push * 0.08 - pKick * 0.085),
+      VIEW_MODEL_SCALE * (bx - push * 0.03 + pKick * 0.015 - aToss * 0.012),
+      VIEW_MODEL_SCALE * (by + bobY + lift * 0.12 - push * 0.02 + pKick * 0.018 + aToss * 0.042),
+      -VIEW_MODEL_SCALE * (bz + push * 0.08 - pKick * 0.085 - aToss * 0.045),
     )
-    slot.node.setRotation(poseQuat(this.orient, hold.rotation, 18 * push + shake - 11 * pKick))
+    slot.node.setRotation(poseQuat(this.orient, hold.rotation, 18 * push + shake - 11 * pKick - 22 * aToss))
 
     if (slot.dual && wantDual) {
       slot.dual.setPosition(
-        VIEW_MODEL_SCALE * (-bx + push * 0.03 - pKick * 0.015),
-        VIEW_MODEL_SCALE * (by - bobY + lift * 0.12 - push * 0.02 + pKick * 0.018),
-        -VIEW_MODEL_SCALE * (bz + push * 0.08 - pKick * 0.085),
+        VIEW_MODEL_SCALE * (-bx + push * 0.03 - pKick * 0.015 + aToss * 0.012),
+        VIEW_MODEL_SCALE * (by - bobY + lift * 0.12 - push * 0.02 + pKick * 0.018 + aToss * 0.042),
+        -VIEW_MODEL_SCALE * (bz + push * 0.08 - pKick * 0.085 - aToss * 0.045),
       )
-      slot.dual.setRotation(poseQuat(this.orient, [hold.rotation[0], -hold.rotation[1], -hold.rotation[2]], 18 * push - shake - 11 * pKick))
+      slot.dual.setRotation(poseQuat(this.orient, [hold.rotation[0], -hold.rotation[1], -hold.rotation[2]], 18 * push - shake - 11 * pKick - 22 * aToss))
     }
 
     if (isMecha && slot.energyRings) {
@@ -895,10 +1204,89 @@ export class Props {
       }
       spinRings(slot.energyRings)
       if (wantDual && slot.dualEnergyRings) spinRings(slot.dualEnergyRings)
+    } else if (id === 'RW_THUNDER' && slot.energyRings) {
+      const surge = Math.max(0, 1 - (time - this.swingAt) * 4.5)
+      const spin = (time * (firing || surge > 0 ? 640 : 210)) % 360
+      const crystalPulse = 1.0 + 0.08 * Math.sin(time * 9) + surge * 0.42
+      const gyroPulse = 1.0 + 0.05 * Math.sin(time * 12) + surge * 0.25
+      for (const rings of wantDual && slot.dualEnergyRings ? [slot.energyRings, slot.dualEnergyRings] : [slot.energyRings]) {
+        // rings[0] = floating faceted storm crystal; rings[1..2] = twin gyroscopic electric rings
+        if (rings[0]) {
+          rings[0].setPosition(0, 0.315 + Math.sin(time * 6.5) * 0.009 + surge * 0.015, 0)
+          rings[0].setRotationFromEuler(0, (time * 160) % 360, 0)
+          rings[0].setScale(crystalPulse, crystalPulse, crystalPulse)
+        }
+        if (rings[1]) {
+          rings[1].setRotationFromEuler(32 + spin * 0.6, spin, 25)
+          rings[1].setScale(gyroPulse, gyroPulse, gyroPulse)
+        }
+        if (rings[2]) {
+          rings[2].setRotationFromEuler(-40 - spin * 0.8, -spin * 1.2, -35)
+          rings[2].setScale(0.82 * gyroPulse, 0.82 * gyroPulse, 0.82 * gyroPulse)
+        }
+      }
+    } else if (id === 'RW_LASER' && slot.energyRings) {
+      const spin = (time * (firing ? 540 : 140)) % 360
+      const ringPulse = firing ? 1.08 + 0.06 * Math.sin(time * 42) : 1.0 + 0.02 * Math.sin(time * 6)
+      const tipPulse = firing ? 1.45 + 0.25 * Math.sin(time * 58) : 0.88 + 0.08 * Math.sin(time * 7)
+      for (const rings of wantDual && slot.dualEnergyRings ? [slot.energyRings, slot.dualEnergyRings] : [slot.energyRings]) {
+        if (rings[0]) {
+          rings[0].setRotationFromEuler(90, 0, spin)
+          rings[0].setScale(1.18 * ringPulse, 1.18 * ringPulse, 1.18 * ringPulse)
+        }
+        if (rings[1]) {
+          rings[1].setRotationFromEuler(90, 0, -spin * 1.3)
+          rings[1].setScale(0.92 * ringPulse, 0.92 * ringPulse, 0.92 * ringPulse)
+        }
+        if (rings[2]) {
+          rings[2].setScale(tipPulse, tipPulse, tipPulse)
+        }
+      }
+    } else if (id === 'RW_ANIMAL' && slot.cuteCannon) {
+      // Cute bunny-ear flop + perched mini-animal popping out on fire & next animal hopping in!
+      const lv = run.rogue?.build.weaponLv ?? 1
+      const unlocked = lv >= 4 ? 3 : lv >= 2 ? 2 : 1
+      const activeIdx = this.animalShotCount % unlocked
+      const animateCuteRig = (rig: CuteCannonRig) => {
+        const earWiggle = Math.sin(time * 5.2) * 5 + aToss * 26
+        rig.ears[0]?.setRotationFromEuler(-10 - aToss * 22, 0, 18 + earWiggle)
+        rig.ears[1]?.setRotationFromEuler(-10 - aToss * 22, 0, -18 - earWiggle)
+        for (let i = 0; i < rig.animals.length; i++) {
+          rig.animals[i].active = i === activeIdx
+        }
+        if (aElapsed < 0.14) {
+          // Mini-animal visibly shoots forward & upward out of the cannon muzzle!
+          const k = aElapsed / 0.14
+          rig.passengerRoot.active = true
+          rig.passengerRoot.setPosition(0, 0.01 + k * 0.14, -0.35 - k * 0.38)
+          rig.passengerRoot.setRotationFromEuler(-k * 165, 0, k * 25)
+          const sc = Math.max(0.3, 1.0 - k * 0.65)
+          rig.passengerRoot.setScale(sc, sc, sc)
+        } else if (aElapsed < 0.21) {
+          rig.passengerRoot.active = false
+        } else if (aElapsed < 0.46) {
+          // Next cute animal hops up into the barrel with springy overshoot!
+          const k = (aElapsed - 0.21) / 0.25
+          const overshoot = 1 + Math.sin(k * Math.PI) * 0.22
+          const sc = Math.min(1.22, k * 1.15) * overshoot
+          rig.passengerRoot.active = true
+          rig.passengerRoot.setPosition(0, -0.02 + k * 0.03, -0.24 - k * 0.11)
+          rig.passengerRoot.setRotationFromEuler(0, 0, Math.sin(k * Math.PI * 2) * 10)
+          rig.passengerRoot.setScale(sc, sc, sc)
+        } else {
+          // Cheerful idle bob peeking clearly out of the cannon!
+          rig.passengerRoot.active = true
+          rig.passengerRoot.setPosition(0, 0.01 + Math.sin(time * 6.5) * 0.014, -0.35)
+          rig.passengerRoot.setRotationFromEuler(Math.sin(time * 3.2) * 4, 0, Math.sin(time * 3.8) * 7)
+          rig.passengerRoot.setScale(1, 1, 1)
+        }
+      }
+      animateCuteRig(slot.cuteCannon)
+      if (wantDual && slot.dualCuteCannon) animateCuteRig(slot.dualCuteCannon)
     }
 
-    // Muzzle small flame
-    const cont = id !== 'T00' && id !== 'T01'
+    // Muzzle small flame (suppress generic match flame on custom rogue weapons)
+    const cont = id !== 'T00' && id !== 'T01' && id !== 'RW_ANIMAL' && id !== 'RW_LASER' && id !== 'RW_THUNDER'
     const showFlame = (cont && firing) || (id === 'T01' && (s < 0.85 || firing))
     slot.flame.active = showFlame && !hold.jet
     if (slot.flame.active) {

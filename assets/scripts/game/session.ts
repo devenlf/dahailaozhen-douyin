@@ -21,6 +21,8 @@ import {
   applyDailyStart, DAILY_MUTATOR_BY_ID, StormSystem, TreasureHunt,
   type DailyState, type DetectorSignal,
 } from './storm_season'
+import { RogueBuild, type RogueComputedStats } from './rogue_cards'
+import { RogueFloorRuntime, type RogueFloorSpec } from './rogue_tower'
 import type { DurableAdState } from '../Ads'
 
 /** Maker views.needleGoal: where to go next once the needle matters (direction is relative to view). */
@@ -84,6 +86,7 @@ export class GameSession {
   disaster: DisasterController | null = null
   treasure: TreasureHunt | null = null
   daily: DailyState | null = null
+  rogue: RogueFloorRuntime | null = null
   guide: Guide | null = null
   tutorial: Tutorial | null = null
   adSource: EndlessRun | null = null
@@ -187,9 +190,16 @@ export class GameSession {
     ranked?: boolean
     tutorialDone?: string[]
     dateKey?: number
+    rogueSpec?: RogueFloorSpec
+    rogueBuild?: RogueBuild
   }) {
-    this.levelId = LEVELS[opts.levelId] ? opts.levelId : 'barn_main'
-    this.level = LEVELS[this.levelId]
+    if (opts.rogueSpec) {
+      this.levelId = opts.rogueSpec.level.id
+      this.level = opts.rogueSpec.level
+    } else {
+      this.levelId = LEVELS[opts.levelId] ? opts.levelId : 'barn_main'
+      this.level = LEVELS[this.levelId]
+    }
     this.venue = VENUES[this.level.venue] || VENUES.barn
     this.seed = (opts.seed ?? Math.floor(Math.random() * 0xffffffff)) >>> 0
     this.runId = `${this.levelId}-${deriveSeed(this.seed, 'run').toString(16)}`
@@ -232,6 +242,9 @@ export class GameSession {
     this.chestBonus = new ChestBonus()
     this.storm = new StormSystem(this.grid, this.seed, this.venue.walls)
     if (this.level.treasure) this.treasure = new TreasureHunt(this)
+    if (opts.rogueSpec) {
+      this.rogue = new RogueFloorRuntime(opts.rogueSpec, opts.rogueBuild || new RogueBuild(), this.seed)
+    }
 
     if (this.level.boom) {
       this.boom = new BoomState()
@@ -268,6 +281,7 @@ export class GameSession {
         this.crates.placeRaised(this.level)
         this.crates.placeTimers(this.level, this.needle, this.venue)
         if (this.treasure) this.treasure.place(this.needle)
+        if (this.rogue) this.rogue.placeHazards(this)
         if (this.level.daily) applyDailyStart(this, opts.dateKey)
       }
       this.player.teleport(sp.x, sp.y, sp.z, sp.yaw)
@@ -304,7 +318,9 @@ export class GameSession {
   }
 
   totalCoinMul(): number {
-    return (this.crates.hasBuff('B02') ? SKILL_TREE.coinBuffMul : 1) * this.boomCoinMul()
+    const base = (this.crates.hasBuff('B02') ? SKILL_TREE.coinBuffMul : 1) * this.boomCoinMul()
+    if (this.rogue) return base * this.rogue.build.computeStats().coinMul
+    return base
   }
 
   chestBonusOpen(): boolean {
@@ -332,6 +348,29 @@ export class GameSession {
   }
 
   toolDef(): EffectiveToolDef {
+    if (this.rogue) {
+      const st = this.rogue.build.computeStats()
+      const w = st.weaponDef
+      const isContinuous = w.kind === 'fire' || w.kind === 'wind' || w.kind === 'laser'
+      return {
+        id: w.id,
+        name: st.weaponEvo ? w.evoName : `${w.name} Lv${st.weaponLv}`,
+        rateUPerSec: Math.round(w.baseRate * st.rateMul),
+        radiusM: w.baseRadius * st.radiusMul,
+        rangeM: w.baseRange * st.rangeMul,
+        cadence: isContinuous ? null : Math.max(0.16, w.baseCadence * st.cadenceMul),
+        fire: w.kind === 'fire',
+        wind: w.kind === 'wind',
+        magnetR: w.kind === 'wind' ? 9.0 + st.magnetRadiusBonus : undefined,
+        dual: st.dualMul > 0,
+        flameLevel: w.kind === 'fire' ? st.weaponLv : 0,
+        windLevel: w.kind === 'wind' ? st.weaponLv : 0,
+        icon: w.imgIcon || 'icon_incinerator.png',
+        mechaSkin: w.kind === 'plasma',
+        rogueHoldId: w.holdId,
+        rogueKind: w.kind,
+      }
+    }
     const frenzy = this.crates.hasBuff('B03')
     const d = this.tools.def(frenzy)
     if (d.id === 'T05' && this.isMechaActive()) {
@@ -348,7 +387,7 @@ export class GameSession {
   }
 
   supportsMecha(): boolean {
-    return !this.level.tutorial && !this.level.escape
+    return !this.level.tutorial && !this.level.escape && !this.rogue
   }
 
   isMechaActive(): boolean {
@@ -388,7 +427,7 @@ export class GameSession {
   }
 
   supportsStorm(): boolean {
-    return !this.level.tutorial && !this.level.escape
+    return !this.level.tutorial && !this.level.escape && !this.rogue
   }
 
   isStormActive(): boolean {
@@ -555,6 +594,29 @@ export class GameSession {
         this.openCrate(cr)
       }
     }
+    if (this.rogue) {
+      const st = this.rogue.build.computeStats()
+      this.rogue.damageRollingHayNear(cx, cz, blastR * 1.25, 80 * st.rateMul, this, st, e => this.events.push(e))
+      if (this.rogue.bossShellHp > 0 && Math.hypot(cx - this.needle.x, cz - this.needle.z) <= blastR + 1.1) {
+        this.rogue.damageBossShell(55 * st.hardHayMul, e => this.events.push(e))
+      }
+      if (st.weaponDef.id === 'RW_PLASMA' && st.weaponLv >= 3) {
+        // Lv3+ 감电余震: 2 arc sub-blasts around impact
+        for (const ang of [0, Math.PI]) {
+          const sx = cx + Math.cos(ang) * blastR * 0.9
+          const sz = cz + Math.sin(ang) * blastR * 0.9
+          this.clear(sx, cy, sz, blastR * 0.52, 65, undefined, 'blast', 0, 1, 0)
+        }
+      }
+      if (st.weaponDef.id === 'RW_PLASMA' && st.weaponLv >= 6) {
+        this.rogue.addDelayedBlast(cx + blastR * 0.7, cy, cz, blastR * 0.65, 95, 0.25, 'chain')
+        this.rogue.addDelayedBlast(cx - blastR * 0.7, cy, cz, blastR * 0.65, 95, 0.25, 'chain')
+      }
+      if (st.weaponDef.id === 'RW_PLASMA' && st.weaponEvo) {
+        this.rogue.addPlasmaField(cx, cy, cz, blastR * 1.25, 3.0)
+      }
+      if (st.scorchSec > 0) this.rogue.addScorchZone(cx, cz, blastR * 1.1, st.scorchSec)
+    }
     this.events.push({
       type: 'PlasmaBoom',
       x: fxX,
@@ -688,6 +750,40 @@ export class GameSession {
 
   applyPerks() {
     const ch = SKILL_TREE.charge, jp = SKILL_TREE.jump
+    if (this.rogue) {
+      const st = this.rogue.build.computeStats()
+      // Mirror classic eco levels so Loot / Crates / Aura / Detector subsystems stay unified
+      this.eco.levels.M01 = Math.min(5, st.midasLv)
+      this.eco.levels.M02 = st.auraLv > 0 ? 1 : 0
+      this.eco.levels.M03 = st.detectorLv > 0 ? 1 : 0
+      this.eco.levels.M04 = st.detectorLv >= 3 ? 1 : 0
+      this.eco.levels.X01 = Math.min(5, st.crateLv)
+      this.eco.levels.X02 = st.crateLv >= 2 ? 1 : 0
+      this.eco.levels.C01 = st.sprintLv > 0 ? 1 : 0
+      this.eco.levels.C04 = st.sprintLv >= 3 ? 1 : 0
+      this.eco.levels.J01 = st.jetpackLv >= 1 ? 1 : 0
+      this.eco.levels.J02 = st.jetpackLv >= 2 ? 1 : 0
+      this.player.speedMul = st.moveSpeedMul
+      this.player.setPerks({
+        charge: st.sprintLv > 0,
+        chargeSpeed: ch.speed * st.moveSpeedMul,
+        stamina: st.sprintLv > 0 ? ch.stamina + st.staminaBonusSec : 0,
+        regen: ch.regen * st.staminaRegenMul,
+        regenDelay: ch.regenDelay,
+        restartFrac: ch.restartFrac,
+        bulldoze: st.sprintLv >= 3,
+        airJumps: st.jetpackLv >= 1 ? jp.airJumps : 0,
+        airApex: jp.airApex,
+        jetpack: st.jetpackLv >= 2,
+        jetFuel: st.jetpackFuelSec || jp.jetFuel,
+        jetAccel: jp.jetAccel,
+        jetMaxUp: jp.jetMaxUp,
+        jetRefill: jp.jetRefill * st.staminaRegenMul,
+        jetHoldDelay: jp.jetHoldDelay,
+        ceilingY: this.venue.ceilingY || jp.ceilingY,
+      })
+      return
+    }
     const c2 = this.eco.level('C02'), c3 = this.eco.level('C03')
     if (this.siege) this.player.speedMul = 1 + 0.08 * this.eco.level('S01')
     this.player.setPerks({
@@ -756,6 +852,22 @@ export class GameSession {
     if (this.escape || !this.needle.placeOnStand()) return false
     this.canPlaceNeedle = false
     this.events.push({ type: 'NeedleStateChanged', from: 'picked', to: 'placed', x: this.stand.x, y: this.stand.topY, z: this.stand.z })
+    if (this.rogue) {
+      this.rogue.needlesReturned += 1
+      if (this.rogue.needlesReturned < this.rogue.spec.needlesRequired) {
+        // Dual-needle Boss floor: place the 2nd golden needle inside remaining hay!
+        this.needle.place(this.level, deriveSeed(this.seed, `rogue_n_${this.rogue.needlesReturned}`))
+        this.rogue.blinkCount = 0
+        this.rogue.blinkExposeT = 0
+        this.events.push({
+          type: 'DualNeedleNext',
+          done: this.rogue.needlesReturned,
+          total: this.rogue.spec.needlesRequired,
+        })
+        this.wantSave = true
+        return true
+      }
+    }
     if (this.disaster) this.disaster.deposited()
     else this.onSuccess()
     return true
@@ -786,6 +898,11 @@ export class GameSession {
 
   clear(cx: number, cy: number, cz: number, r: number, ticks: number, fallbackIdx: number | undefined, src: string, dx = 0, dy = -1, dz = 0): { removed: number; reach: number } {
     if (ticks <= 0) return { removed: 0, reach: 0 }
+    if (this.rogue && this.rogue.spec.hardMul > 1.0) {
+      const st = this.rogue.build.computeStats()
+      const effHard = Math.max(1.0, this.rogue.spec.hardMul / st.hardHayMul)
+      ticks = Math.max(1, Math.round(ticks / effHard))
+    }
     let bodyRemoved = 0, bodyReward = 0
     if (this.siege) {
       const dmg = this.siege.damage(cx, cy, cz, r, ticks, src, fallbackIdx)
@@ -964,6 +1081,304 @@ export class GameSession {
     return h
   }
 
+  private stepRogueWeapon(
+    dt: number,
+    ox: number, oy: number, oz: number,
+    dx: number, dy: number, dz: number,
+    hit: RayHit | null,
+    fireHeld: boolean,
+    firePressed: boolean,
+    tool: EffectiveToolDef,
+  ) {
+    const rt = this.rogue!
+    const st = rt.build.computeStats()
+    const w = st.weaponDef
+    const wantFire = fireHeld || firePressed
+    const dmax = HAY_CFG.densityMax
+    const hl = Math.hypot(dx, dz)
+    const rx = hl > 1e-4 ? dz / hl : 1
+    const rz = hl > 1e-4 ? -dx / hl : 0
+
+    // Helper for passive procs shared across all 6 Rogue weapons
+    const triggerRogueProcs = (hx: number, hy: number, hz: number, removed: number) => {
+      if (removed <= 0) return
+      if (st.scorchSec > 0) rt.addScorchZone(hx, hz, tool.radiusM * 1.1, st.scorchSec)
+      if (st.stormLv > 0) {
+        const effW1 = st.weaponDef.id === 'RW_VACUUM' ? Math.max(1, st.stormLv + 1) : st.stormLv
+        this.storm.onWindHit({ i: 0, j: 0, k: 0, idx: 0, x: hx, y: hy, z: hz, nx: 0, ny: 1, nz: 0, t: 1 }, dx, dz, removed, effW1)
+      }
+      if (st.beastLv > 0) {
+        rt.beastCharge += removed
+        const thresh = Math.max(4500, Math.round(14000 / (1 + st.beastLv * 0.18)))
+        if (rt.beastCharge >= thresh) {
+          rt.beastCharge -= thresh
+          const owned: ('A01' | 'A02' | 'A03')[] = st.beastLv >= 3 ? ['A01', 'A02'] : ['A01']
+          const extra = st.beastLv >= 6 ? 2 : st.beastLv >= 5 ? 1 : 0
+          const lo = { owned, best: owned[owned.length - 1], extra, stampede: 0, red: st.beastLv >= 6, gene: false, homing: true, backoff: Math.min(2, Math.floor(st.beastLv / 2)), free: true }
+          this.animals.fire(lo, ox, oy, oz, dx, dy, dz, hit, this.player.y)
+        }
+      }
+      if (st.chainBoomLv > 0) {
+        rt.chainCharge += removed
+        const thresh = Math.max(5500, Math.round(16000 * (1 - st.chainBoomLv * 0.08)))
+        if (rt.chainCharge >= thresh) {
+          rt.chainCharge -= thresh
+          rt.addDelayedBlast(hx, hy + 0.2, hz, 1.3 + st.chainBoomLv * 0.22, 75 + st.chainBoomLv * 18, 0.08, 'chain')
+        }
+      }
+      if (st.fusionLv > 0 && w.kind !== 'laser' && Math.random() < 0.14 + st.fusionLv * 0.05) {
+        rt.addDelayedBlast(hx, hy, hz, 1.0 + st.fusionLv * 0.18, 45 + st.fusionLv * 14, 1.5, 'fusion')
+      }
+      if (st.voltLv > 0 && w.kind !== 'thunder' && Math.random() < 0.12 + st.voltLv * 0.07) {
+        const hops = Math.min(6, 1 + st.voltLv)
+        for (let k = 0; k < hops; k++) {
+          const ang = (k / hops) * Math.PI * 2 + this.playTime
+          const jx = hx + Math.cos(ang) * 1.8
+          const jz = hz + Math.sin(ang) * 1.8
+          this.clear(jx, hy, jz, 0.75, Math.round(22 * dmax), undefined, 'aura', 0, 1, 0)
+          rt.damageRollingHayNear(jx, jz, 1.4, 38, this, st, e => this.events.push(e))
+        }
+        this.events.push({ type: 'ThunderArc', x: hx, y: hy + 0.2, z: hz, r: 2.0 })
+      }
+    }
+
+    if (w.kind === 'animal') {
+      if (wantFire && rt.weaponCd <= 0) {
+        rt.weaponCd = Math.max(0.28, w.baseCadence * st.cadenceMul)
+        rt.shotCount += 1
+        const owned: ('A01' | 'A02' | 'A03')[] = ['A01']
+        if (st.weaponLv >= 2) owned.push('A02')
+        if (st.weaponLv >= 4) owned.push('A03')
+        const baseExtra = st.weaponLv >= 6 ? 2 : st.weaponLv >= 3 ? 1 : 0
+        const bonusExtra = (st.beastLv >= 6 ? 1 : 0) + (st.dualMul > 0 ? 1 : 0) + (st.splitCount > 0 && Math.random() < st.splitChance ? 1 : 0)
+        const triggerStampede = st.weaponEvo && rt.shotCount % 3 === 0
+        const lo = {
+          owned,
+          best: owned[owned.length - 1],
+          extra: baseExtra + bonusExtra,
+          stampede: triggerStampede ? 1.0 : 0,
+          red: st.weaponLv >= 6 || st.weaponEvo,
+          gene: st.weaponLv >= 5,
+          homing: true,
+          backoff: st.weaponLv >= 5 ? 2 : st.weaponLv >= 3 ? 1 : 0,
+          free: true,
+        }
+        const n = this.animals.fire(lo, ox, oy, oz, dx, dy, dz, hit, this.player.y, {
+          x: ox + rx * 0.20 + dx * 0.52,
+          y: oy - 0.14 + dy * 0.30,
+          z: oz + rz * 0.20 + dz * 0.52,
+          flightMul: 1.55,
+        })
+        if (n > 0) {
+          this.stats.shots += 1
+          this.stats.animalsFired += n
+          this.events.push({ type: 'Swing', tool: w.id })
+          if (hit) {
+            rt.damageRollingHayNear(hit.x, hit.z, 2.0, 45 * st.hardHayMul, this, st, e => this.events.push(e))
+            if (rt.bossShellHp > 0 && Math.hypot(hit.x - this.needle.x, hit.z - this.needle.z) <= 2.4) {
+              rt.damageBossShell(30 * st.hardHayMul, e => this.events.push(e))
+            }
+          }
+        }
+      }
+      return
+    }
+
+    if (w.kind === 'plasma') {
+      if (wantFire && rt.weaponCd <= 0) {
+        rt.weaponCd = Math.max(0.35, w.baseCadence * st.cadenceMul)
+        const maxDist = tool.rangeM
+        const targetHit = this.raycast(ox, oy, oz, dx, dy, dz, maxDist)
+        const tx = targetHit ? targetHit.x : ox + dx * maxDist
+        const ty = targetHit ? targetHit.y : oy + dy * maxDist
+        const tz = targetHit ? targetHit.z : oz + dz * maxDist
+        const sx = ox + dx * 0.42 + rx * 0.14
+        const sy = oy + dy * 0.42 - 0.10
+        const sz = oz + dz * 0.42 + rz * 0.14
+        let vx = tx - sx, vy = ty - sy, vz = tz - sz
+        const vLen = Math.hypot(vx, vy, vz) || 1
+        const speed = 24.0
+        vx = (vx / vLen) * speed; vy = (vy / vLen) * speed; vz = (vz / vLen) * speed
+        const armDur = st.weaponLv >= 2 ? 0.35 : 0.50
+        const blastR = tool.radiusM * (st.dualMul > 0 ? 1.15 : 1.0)
+        this.stats.shots += 1
+        this.events.push({ type: 'PlasmaFired', x: sx, y: sy, z: sz })
+        this.plasmaOrbs.push({
+          id: this.plasmaSeq++,
+          phase: 'fly',
+          x: sx, y: sy, z: sz,
+          px: sx, py: sy, pz: sz,
+          bx: sx, by: sy, bz: sz,
+          vx, vy, vz,
+          age: 0,
+          maxAge: Math.min(1.6, vLen / speed + 0.12),
+          armTime: 0,
+          armDuration: armDur,
+          blastR,
+        })
+      }
+      return
+    }
+
+    if (w.kind === 'thunder') {
+      if (wantFire && rt.weaponCd <= 0) {
+        rt.weaponCd = Math.max(0.16, w.baseCadence * st.cadenceMul)
+        rt.swingCount += 1
+        this.stats.swings += 1
+        this.events.push({ type: 'Swing', tool: w.id })
+        const reach = tool.rangeM
+        const cx = hit ? hit.x : ox + dx * Math.min(reach, 4.2)
+        const cy = hit ? hit.y : Math.max(0.35, oy + dy * Math.min(reach, 4.2))
+        const cz = hit ? hit.z : oz + dz * Math.min(reach, 4.2)
+        const swingTicks = Math.round(tool.rateUPerSec * rt.weaponCd * dmax * (1 + st.dualMul * 0.65))
+        let totalRem = this.clear(cx, cy, cz, tool.radiusM, swingTicks, hit?.idx, 'aura', dx, dy, dz).removed
+        // Side fan arcs
+        for (const side of [-1, 1]) {
+          const sx = cx + rx * side * tool.radiusM * 0.72
+          const sz = cz + rz * side * tool.radiusM * 0.72
+          totalRem += this.clear(sx, cy, sz, tool.radiusM * 0.75, Math.round(swingTicks * 0.5), undefined, 'aura', dx, dy, dz).removed
+        }
+        // Chain lightning hops
+        const hops = (st.weaponLv >= 5 ? 4 : st.weaponLv >= 2 ? 2 : 1) * (st.voltLv >= 6 ? 2 : 1) + st.voltLv
+        const hopPoints: { x: number; y: number; z: number }[] = []
+        for (let k = 0; k < Math.min(8, hops); k++) {
+          const ang = (k / Math.max(1, hops)) * Math.PI * 2 + rt.swingCount
+          const jx = cx + Math.cos(ang) * (1.4 + (k % 3) * 0.7)
+          const jz = cz + Math.sin(ang) * (1.4 + (k % 3) * 0.7)
+          if (k < 4) hopPoints.push({ x: jx, y: cy + 0.15, z: jz })
+          totalRem += this.clear(jx, cy, jz, 0.85 * st.radiusMul, Math.round(swingTicks * 0.35), undefined, 'aura', 0, 1, 0).removed
+          rt.damageRollingHayNear(jx, jz, 1.5, 55 * st.hardHayMul, this, st, e => this.events.push(e))
+        }
+        rt.damageRollingHayNear(cx, cz, tool.radiusM * 1.4, 70 * st.hardHayMul, this, st, e => this.events.push(e))
+        if (rt.bossShellHp > 0 && Math.hypot(cx - this.needle.x, cz - this.needle.z) <= tool.radiusM + 1.4) {
+          rt.damageBossShell(42 * st.hardHayMul, e => this.events.push(e))
+        }
+        this.events.push({
+          type: 'ThunderArc',
+          x: cx, y: cy + 0.15, z: cz,
+          r: tool.radiusM * (st.weaponEvo ? 1.5 : 1.0),
+          hops: hopPoints,
+          dual: st.dualMul > 0,
+          evo: st.weaponEvo,
+        })
+        // Lv3+: Every 4th swing (Lv6: every 3rd swing) summons vertical Sky Lightning Bolt!
+        const boltEvery = st.weaponLv >= 6 ? 3 : 4
+        if (st.weaponLv >= 3 && rt.swingCount % boltEvery === 0) {
+          const bolts = st.weaponLv >= 6 ? 2 : 1
+          for (let b = 0; b < bolts; b++) {
+            const bx = cx + (b === 0 ? 0 : rx * 1.8)
+            const bz = cz + (b === 0 ? 0 : rz * 1.8)
+            for (let yStep = 0.5; yStep <= 4.5; yStep += 1.0) {
+              totalRem += this.clear(bx, yStep, bz, tool.radiusM * 0.9, Math.round(swingTicks * 0.8), undefined, 'blast', 0, -1, 0).removed
+            }
+            this.events.push({ type: 'ThunderBolt', x: bx, y: 0.2, z: bz, r: tool.radiusM })
+          }
+        }
+        // EVO 360-degree storm pulse around player
+        if (st.weaponEvo) {
+          totalRem += this.clear(this.player.x, this.player.y + 0.8, this.player.z, tool.radiusM * 1.6, Math.round(swingTicks * 0.65), undefined, 'blast', 0, 1, 0).removed
+          rt.addScorchZone(cx, cz, tool.radiusM * 1.4, 10)
+        }
+        triggerRogueProcs(cx, cy, cz, totalRem)
+      }
+      return
+    }
+
+    if (w.kind === 'laser') {
+      // 激光巨枪：射出高亮红光束，不是立刻烧，1–3 秒后整条光轨轰然熔断塌陷！
+      if (fireHeld) {
+        const range = tool.rangeM
+        const lHit = this.raycast(ox, oy, oz, dx, dy, dz, range)
+        const tx = lHit ? lHit.x : ox + dx * range
+        const ty = lHit ? lHit.y : oy + dy * range
+        const tz = lHit ? lHit.z : oz + dz * range
+        const sideTargets: { x: number; y: number; z: number }[] = []
+        let dualTarget: { x: number; y: number; z: number } | undefined
+        if (st.dualMul > 0) {
+          const dOff = 0.55 + tool.radiusM * 0.35
+          const hDual = this.subRay(ox, oy, oz, tx - rx * dOff, ty, tz - rz * dOff, range + 0.5)
+          dualTarget = hDual
+            ? { x: hDual.x, y: hDual.y, z: hDual.z }
+            : { x: tx - rx * dOff, y: ty, z: tz - rz * dOff }
+        }
+        this.tools.firing = true
+        if (lHit) {
+          const maxMarks = st.weaponLv >= 4 ? 64 : 42
+          const colH = this.grid.colH[lHit.i + this.grid.nx * lHit.k] || 2
+          const thicknessScale = colH <= 2 ? 0.72 : colH >= 6 ? 1.22 : 1.0
+          const delaySec = Math.max(0.95, Math.min(3.0, st.laserDelaySec * thicknessScale))
+          const powerU = tool.rateUPerSec * 0.55 * (1 + st.dualMul * 0.5)
+          rt.addLaserMark(
+            lHit.x, lHit.y, lHit.z,
+            tool.radiusM, powerU, delaySec, st.laserFocusMul,
+            st.weaponEvo, st.weaponLv >= 3, maxMarks, dt,
+          )
+          // Lv6 Tri-Prism or RS_SPLIT: paint 2 offset parallel thermal lines!
+          const wantSideBeams = st.weaponLv >= 6 || st.weaponEvo || (st.splitCount > 0 && Math.random() < st.splitChance)
+          if (wantSideBeams) {
+            const off = tool.radiusM * 1.25
+            for (const s of [-1, 1]) {
+              const hs = this.subRay(ox, oy, oz, lHit.x + rx * off * s, lHit.y, lHit.z + rz * off * s, range + 0.5)
+              if (hs) {
+                sideTargets.push({ x: hs.x, y: hs.y, z: hs.z })
+                rt.addLaserMark(
+                  hs.x, hs.y, hs.z,
+                  tool.radiusM * 0.85, powerU * 0.8, delaySec, st.laserFocusMul,
+                  st.weaponEvo, st.weaponLv >= 3, maxMarks, dt,
+                )
+              }
+            }
+          }
+          rt.damageRollingHayNear(lHit.x, lHit.z, tool.radiusM * 1.1, 40 * dt * st.rateMul, this, st, e => this.events.push(e))
+        }
+        rt.activeBeam = {
+          ox, oy: oy - 0.08, oz, tx, ty, tz,
+          evo: st.weaponEvo, ttl: 0.09,
+          dualTarget,
+          sideTargets: sideTargets.length > 0 ? sideTargets : undefined,
+        }
+      } else {
+        this.tools.firing = false
+      }
+      return
+    }
+
+    // Continuous RW_INCIN (fire) & RW_VACUUM (wind)
+    this.tools.firing = Boolean(fireHeld)
+    if (fireHeld && hit) {
+      const src = w.kind === 'wind' ? 'wind' : 'fire'
+      const ticks = Math.max(1, Math.round(tool.rateUPerSec * dt * dmax * this.tools.multiplier))
+      let rem = this.applyHit(hit, dx, dy, dz, tool, ticks, src)
+      if (w.kind === 'fire' && rem > 0) this.storm.recordFireHit(hit.x, hit.y, hit.z)
+      if (w.kind === 'wind' && rem > 0 && (st.weaponLv >= 3 || st.stormLv > 0)) {
+        this.storm.onWindHit(hit, dx, dz, rem, Math.max(1, st.stormLv || 1))
+      }
+      if (st.dualMul > 0) {
+        const off = SKILL_TREE.flame.dualOffset + tool.radiusM * 0.4
+        const h2 = this.subRay(ox, oy, oz, hit.x - rx * off, hit.y, hit.z - rz * off, tool.rangeM + 0.5)
+        if (h2) {
+          this.aim2 = h2
+          rem += this.applyHit(h2, h2.dx || dx, h2.dy || dy, h2.dz || dz, tool, Math.max(1, Math.round(ticks * st.dualMul)), src)
+        }
+      }
+      if (st.splitCount > 0 && Math.random() < st.splitChance) {
+        const off = tool.radiusM * 1.15
+        for (const s of [-1, 1]) {
+          const hs = this.subRay(ox, oy, oz, hit.x + rx * off * s, hit.y, hit.z + rz * off * s, tool.rangeM + 0.5)
+          if (hs) {
+            this.sideAims.push(hs)
+            rem += this.applyHit(hs, hs.dx || dx, hs.dy || dy, hs.dz || dz, tool, Math.max(1, Math.round(ticks * 0.35)), src)
+          }
+        }
+      }
+      rt.damageRollingHayNear(hit.x, hit.z, tool.radiusM * 1.2, 75 * dt * st.rateMul, this, st, e => this.events.push(e))
+      if (rt.bossShellHp > 0 && Math.hypot(hit.x - this.needle.x, hit.z - this.needle.z) <= tool.radiusM + 1.2) {
+        rt.damageBossShell(55 * dt * st.rateMul * st.hardHayMul, e => this.events.push(e))
+      }
+      triggerRogueProcs(hit.x, hit.y, hit.z, rem)
+    }
+  }
+
   private applyHit(hit: RayHit, dx: number, dy: number, dz: number, tool: EffectiveToolDef, ticks: number, src: string): number {
     if (this.escape && tool.fire) this.escape.registerHit(hit)
     const push = Math.min(tool.radiusM * 0.6, 0.15)
@@ -1036,52 +1451,55 @@ export class GameSession {
       this.aimCrate = null
     }
 
-    const ticks = this.tools.update(dt, Boolean(input.fireHeld), Boolean(input.firePressed), hit !== null)
-    if (this.escape && ticks === 0 && hit && tool.fire && tool.cadence !== null && input.fireHeld && this.tools.switchTimer <= 0) {
-      this.escape.registerHit(hit)
-    }
-    if (this.tools.swing) {
-      this.stats.swings += 1
-      this.events.push({ type: 'Swing', tool: tool.id })
-    }
-
     this.aim2 = null
     this.sideAims = []
-    if (this.monster) {
-      this.monster.fireStep(dt, Boolean((tool.fire || tool.wind) && input.fireHeld && this.tools.switchTimer <= 0), ox, oy, oz, dx, dy, dz, tool.rangeM)
-    }
-
-    if (hit && ticks > 0) {
-      const src = tool.fire ? 'fire' : tool.wind ? 'wind' : 'hand'
-      const remMain = this.applyHit(hit, dx, dy, dz, tool, ticks, src)
-      if (tool.fire && remMain > 0) this.storm.recordFireHit(hit.x, hit.y, hit.z)
-      if (tool.wind && remMain > 0) this.storm.onWindHit(hit, dx, dz, remMain, this.eco.level('W01'))
-      const hl = Math.hypot(dx, dz)
-      const rx = hl > 1e-4 ? dz / hl : 1
-      const rz = hl > 1e-4 ? -dx / hl : 0
-      let ux = -rz * dy, uy = rz * dx - rx * dz, uz = rx * dy
-      const ul = Math.hypot(ux, uy, uz)
-      if (ul > 1e-4) { ux /= ul; uy /= ul; uz /= ul } else { ux = 0; uy = 1; uz = 0 }
-      if (uy < 0) { ux = -ux; uy = -uy; uz = -uz }
-
-      if (tool.dual && this.tools.firing) {
-        const off = SKILL_TREE.flame.dualOffset + tool.radiusM * 0.4
-        const h2 = this.subRay(ox, oy, oz, hit.x - rx * off, hit.y, hit.z - rz * off, tool.rangeM + 0.5)
-        if (h2) {
-          this.aim2 = h2
-          const rem2 = this.applyHit(h2, h2.dx || dx, h2.dy || dy, h2.dz || dz, tool, ticks, src)
-          if (tool.wind && rem2 > 0) this.storm.onWindHit(h2, h2.dx || dx, h2.dz || dz, rem2, this.eco.level('W01'))
-        }
+    if (this.rogue) {
+      this.stepRogueWeapon(dt, ox, oy, oz, dx, dy, dz, hit, Boolean(input.fireHeld), Boolean(input.firePressed), tool)
+    } else {
+      const ticks = this.tools.update(dt, Boolean(input.fireHeld), Boolean(input.firePressed), hit !== null)
+      if (this.escape && ticks === 0 && hit && tool.fire && tool.cadence !== null && input.fireHeld && this.tools.switchTimer <= 0) {
+        this.escape.registerHit(hit)
       }
-      if (star && (tool.fire || tool.wind)) {
-        const sideTicks = Math.max(1, Math.round(ticks * 0.25))
-        const off = tool.radiusM * 1.3 + 0.2
-        const dirs: Point3[] = [[rx, 0, rz], [-rx, 0, -rz], [ux, uy, uz], [-ux, -uy, -uz]]
-        for (const o of dirs) {
-          const hs = this.subRay(ox, oy, oz, hit.x + o[0] * off, hit.y + o[1] * off, hit.z + o[2] * off, tool.rangeM + 0.8)
-          if (hs) {
-            this.sideAims.push(hs)
-            this.applyHit(hs, hs.dx || dx, hs.dy || dy, hs.dz || dz, tool, sideTicks, src)
+      if (this.tools.swing) {
+        this.stats.swings += 1
+        this.events.push({ type: 'Swing', tool: tool.id })
+      }
+      if (this.monster) {
+        this.monster.fireStep(dt, Boolean((tool.fire || tool.wind) && input.fireHeld && this.tools.switchTimer <= 0), ox, oy, oz, dx, dy, dz, tool.rangeM)
+      }
+
+      if (hit && ticks > 0) {
+        const src = tool.fire ? 'fire' : tool.wind ? 'wind' : 'hand'
+        const remMain = this.applyHit(hit, dx, dy, dz, tool, ticks, src)
+        if (tool.fire && remMain > 0) this.storm.recordFireHit(hit.x, hit.y, hit.z)
+        if (tool.wind && remMain > 0) this.storm.onWindHit(hit, dx, dz, remMain, this.eco.level('W01'))
+        const hl = Math.hypot(dx, dz)
+        const rx = hl > 1e-4 ? dz / hl : 1
+        const rz = hl > 1e-4 ? -dx / hl : 0
+        let ux = -rz * dy, uy = rz * dx - rx * dz, uz = rx * dy
+        const ul = Math.hypot(ux, uy, uz)
+        if (ul > 1e-4) { ux /= ul; uy /= ul; uz /= ul } else { ux = 0; uy = 1; uz = 0 }
+        if (uy < 0) { ux = -ux; uy = -uy; uz = -uz }
+
+        if (tool.dual && this.tools.firing) {
+          const off = SKILL_TREE.flame.dualOffset + tool.radiusM * 0.4
+          const h2 = this.subRay(ox, oy, oz, hit.x - rx * off, hit.y, hit.z - rz * off, tool.rangeM + 0.5)
+          if (h2) {
+            this.aim2 = h2
+            const rem2 = this.applyHit(h2, h2.dx || dx, h2.dy || dy, h2.dz || dz, tool, ticks, src)
+            if (tool.wind && rem2 > 0) this.storm.onWindHit(h2, h2.dx || dx, h2.dz || dz, rem2, this.eco.level('W01'))
+          }
+        }
+        if (star && (tool.fire || tool.wind)) {
+          const sideTicks = Math.max(1, Math.round(ticks * 0.25))
+          const off = tool.radiusM * 1.3 + 0.2
+          const dirs: Point3[] = [[rx, 0, rz], [-rx, 0, -rz], [ux, uy, uz], [-ux, -uy, -uz]]
+          for (const o of dirs) {
+            const hs = this.subRay(ox, oy, oz, hit.x + o[0] * off, hit.y + o[1] * off, hit.z + o[2] * off, tool.rangeM + 0.8)
+            if (hs) {
+              this.sideAims.push(hs)
+              this.applyHit(hs, hs.dx || dx, hs.dy || dy, hs.dz || dz, tool, sideTicks, src)
+            }
           }
         }
       }
@@ -1116,13 +1534,15 @@ export class GameSession {
       }
     }
 
-    // M02 Electric Aura
-    if (this.eco.level('M02') > 0) {
+    // M02 Electric Aura (supports RB_AURA expanded radius in Rogue mode)
+    const auraR = this.rogue ? this.rogue.build.computeStats().auraRadius : (this.eco.level('M02') > 0 ? SKILL_TREE.aura.radius : 0)
+    if (auraR > 0) {
       this.auraTimer += dt
       if (this.auraTimer >= SKILL_TREE.aura.tick) {
         this.auraTimer -= SKILL_TREE.aura.tick
-        const b = Math.floor(SKILL_TREE.aura.rateU * SKILL_TREE.aura.tick * HAY_CFG.densityMax)
-        const { removed } = this.clear(p.x, p.y + 0.9, p.z, SKILL_TREE.aura.radius, b, undefined, 'aura')
+        const rateMul = this.rogue ? 1 + this.rogue.build.computeStats().auraLv * 0.35 : 1
+        const b = Math.floor(SKILL_TREE.aura.rateU * rateMul * SKILL_TREE.aura.tick * HAY_CFG.densityMax)
+        const { removed } = this.clear(p.x, p.y + 0.9, p.z, auraR, b, undefined, 'aura')
         if (removed > 0) this.events.push({ type: 'AuraZap', removed })
       }
     }
@@ -1194,17 +1614,43 @@ export class GameSession {
       this.escape.collectNear(e => this.events.push(e))
     }
 
+    // Rogue Floor Dynamic Hazards (laser burn, rolling hay, regrowth, moving/blinking needle)
+    if (this.rogue) {
+      this.rogue.update(dt, this, this.rogue.build.computeStats(), e => this.events.push(e))
+    }
+
     // Needle reveal & pick & place
+    if (this.rogue && this.needle.state === 'buried') {
+      const rSt = this.rogue.build.computeStats()
+      if (rSt.needleRevealBonus > 0) {
+        const [ni, nj, nk] = this.grid.cellOf(this.needle.x, this.needle.y, this.needle.z)
+        const sum = this.grid.get(ni, nj, nk) + this.grid.get(ni, Math.min(this.grid.ny - 1, nj + 1), nk)
+        if (sum <= 2 + Math.round(rSt.needleRevealBonus * 2)) {
+          this.needle.state = 'exposed'
+          this.events.push({ type: 'NeedleStateChanged', from: 'buried', to: 'exposed', x: this.needle.x, y: this.needle.y, z: this.needle.z })
+          this.wantSave = true
+        }
+      }
+    }
     if (this.needle.update() === 'exposed') {
       this.events.push({ type: 'NeedleStateChanged', from: 'buried', to: 'exposed', x: this.needle.x, y: this.needle.y, z: this.needle.z })
       this.wantSave = true
     }
-    this.canPickNeedle = this.needle.canPick(ox, oy, oz, dx, dy, dz, input.pickRadius)
+    const bossLocked = Boolean(this.rogue && this.rogue.bossShellHp > 0)
+    const rogueEye = this.rogue ? this.rogue.build.computeStats() : null
+    const autoPickDist = rogueEye && rogueEye.needleEyeLv > 0 && this.needle.state === 'exposed' && !bossLocked
+      ? Math.hypot(this.needle.x - p.x, this.needle.z - p.z)
+      : Infinity
+    this.canPickNeedle = !bossLocked && (
+      this.needle.canPick(ox, oy, oz, dx, dy, dz, input.pickRadius) ||
+      (rogueEye !== null && autoPickDist <= rogueEye.needlePickRange)
+    )
     if (this.canPickNeedle && this.escape) {
       this.canPickNeedle = this.escape.lineClear(ox, oy, oz, this.needle.x, this.needle.y, this.needle.z)
     }
     let placedPress = false
-    if (this.canPickNeedle && input.interactPressed && this.needle.pick()) {
+    const autoMagnetPick = Boolean(rogueEye && rogueEye.needleEyeLv >= 5 && autoPickDist <= rogueEye.needlePickRange * 0.72)
+    if (this.canPickNeedle && (input.interactPressed || autoMagnetPick) && this.needle.pick()) {
       this.events.push({ type: 'NeedleStateChanged', from: 'exposed', to: 'picked', x: this.needle.x, y: this.needle.y, z: this.needle.z })
       this.stats.needlePickedAt = this.playTime
       this.wantSave = true
@@ -1218,12 +1664,14 @@ export class GameSession {
 
     if (this.monster) this.monster.update(dt)
 
-    // M03 Metal Detector (+ M04 Sonar Filter in Treasure Hunt)
-    if (!this.escape && this.eco.level('M03') > 0 && (this.needle.state === 'buried' || this.needle.state === 'exposed' || this.treasure !== null)) {
+    // M03 Metal Detector (+ M04 Sonar Filter in Treasure Hunt + RB_DETECTOR in Rogue Tower)
+    if (!this.escape && this.eco.level('M03') > 0 && (this.needle.state === 'buried' || this.needle.state === 'exposed' || this.treasure !== null || this.rogue !== null)) {
       this.detTimer -= dt
       if (this.detTimer <= 0) {
-        this.detTimer = SKILL_TREE.detector.refresh
-        if (this.treasure) {
+        this.detTimer = this.rogue && this.rogue.build.baseLv('RB_DETECTOR') >= 2 ? 0.14 : SKILL_TREE.detector.refresh
+        if (this.rogue) {
+          this.detector = this.rogue.detectorSignal(p.x, p.y, p.z, p.yaw, this.needle, this.rogue.build.computeStats())
+        } else if (this.treasure) {
           this.detector = this.treasure.detectorSignal(p.x, p.y, p.z, this.eco.level('M04') > 0)
         } else if (this.needle.state === 'buried' || this.needle.state === 'exposed') {
           const d = Math.hypot(this.needle.x - p.x, this.needle.y - (p.y + 1.0), this.needle.z - p.z)
@@ -1417,6 +1865,13 @@ export class GameSession {
       storm: this.storm.snapshot(),
       treasure: this.treasure ? this.treasure.snapshot() : null,
       daily: this.daily ? { ...this.daily } : null,
+      rogue: this.rogue
+        ? {
+            spec: this.rogue.spec,
+            build: this.rogue.build.snapshot(),
+            runtime: this.rogue.snapshot(),
+          }
+        : null,
       guide: this.guide ? this.guide.snapshot() : null,
       tutorial: this.tutorial ? this.tutorial.snapshot() : null,
       player: this.player.snapshot(),
@@ -1449,6 +1904,8 @@ export class GameSession {
       restore: true,
       ranked: Boolean(snap.ranked),
       tutorialDone: snap.guide || snap.tutorial,
+      rogueSpec: snap.rogue?.spec || undefined,
+      rogueBuild: snap.rogue?.build ? RogueBuild.fromSnapshot(snap.rogue.build) : undefined,
     })
     s.grid.restore(snap.grid.rle, snap.grid.initialTicks || 0)
     s.eco.restore(snap.economy)
@@ -1475,6 +1932,7 @@ export class GameSession {
     if (s.disaster && snap.disaster) s.disaster.restore(snap.disaster)
     if (snap.storm) s.storm.restore(snap.storm)
     if (s.treasure && snap.treasure) s.treasure.restore(snap.treasure)
+    if (s.rogue && snap.rogue?.runtime) s.rogue.restore(snap.rogue.runtime)
     if (s.level.daily && snap.daily && typeof snap.daily === 'object') {
       s.daily = { dateKey: Number(snap.daily.dateKey) || 0, mutatorId: String(snap.daily.mutatorId || '') }
     }

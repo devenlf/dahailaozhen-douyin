@@ -3,7 +3,8 @@ import {
 } from 'cc'
 import {
   boomFirepower, boomSupply, coinSupport, disabledAds, disasterAid, endlessRevive, escapeSupply,
-  hasGrantedAdReward, loadRewardedAds, mechaTrial, newAdRewardRequest, persistAdReward, stormTrial,
+  hasGrantedAdReward, loadRewardedAds, mechaTrial, newAdRewardRequest, persistAdReward,
+  rogueDouble, rogueReroll, rogueRevive, stormTrial,
   type AdPlacement, type AdRewardRequest, type DurableAdState, type RewardedAds,
 } from './Ads'
 import {
@@ -21,6 +22,7 @@ import {
   LEGACY_LEADERBOARD_KEY, ProfileStore, recordModeOf, RunTracker, TITLE_BY_ID, type ClearOutcome,
 } from './game/profile'
 import { RelicStore } from './game/relics'
+import { ROGUE_AFFIX_META, RogueTowerRun } from './game/rogue_tower'
 import { GameSession } from './game/session'
 import { dailyDateKey, dailySpec } from './game/storm_season'
 import type { PlayerInput } from './game/systems'
@@ -32,6 +34,7 @@ const SETTINGS_KEY = 'needle-haystack.v2.settings'
 const SAVE_PREFIX = 'needle-haystack.v2.save.'
 const ENDLESS_KEY = 'needle-haystack.v2.endless'
 const ENDLESS_STAGE_KEY = 'needle-haystack.v2.endless.stage'
+const ROGUE_KEY = 'needle-haystack.v2.rogue'
 const AD_LEDGER_KEY = 'needle-haystack.v2.adledger'
 
 const SAVABLE_LEVELS = [
@@ -107,9 +110,11 @@ export class Boot extends Component {
   private settings: GameSettings = { ...DEFAULT_SETTINGS }
   private readonly saves: Record<string, any> = {}
   private endlessSave: any | null = null
+  private rogueSave: any | null = null
 
   private run: GameSession | null = null
   private endlessRun: EndlessRun | null = null
+  private rogueRun: RogueTowerRun | null = null
 
   private page: UiPage = 'loading'
   private overlayReturn: UiPage = 'playing'
@@ -264,6 +269,13 @@ export class Boot extends Component {
       onEndlessNextStage: () => this.advanceEndlessStage(),
       onEndlessRetryPractice: () => this.retryEndlessPractice(),
       onEndlessFinish: () => this.finishEndlessRun(),
+      onStartRogueTower: fresh => this.startRogueTower(fresh),
+      onPickRogueCard: idx => this.pickRogueCard(idx),
+      onRerollRogueCoins: () => this.rerollRogueCoins(),
+      onWatchRogueReroll: () => { void this.watchRogueReroll() },
+      onWatchRogueDouble: () => { void this.watchRogueDouble() },
+      onWatchRogueRevive: () => { void this.watchRogueRevive() },
+      onFinishRogueRun: () => this.finishRogueRun(),
       onContinuePostClear: () => {
         if (!this.run) return
         this.run.continueAfterClear()
@@ -435,6 +447,13 @@ export class Boot extends Component {
       if (rawEndless) this.endlessSave = JSON.parse(rawEndless)
     } catch {
       this.endlessSave = null
+    }
+
+    try {
+      const rawRogue = sys.localStorage.getItem(ROGUE_KEY)
+      if (rawRogue) this.rogueSave = JSON.parse(rawRogue)
+    } catch {
+      this.rogueSave = null
     }
 
     this.initProfile()
@@ -1076,11 +1095,248 @@ export class Boot extends Component {
     }
     this.clearEndlessStorage()
     this.endlessRun = null
+    this.rogueRun = null
     this.run = null
     this.resetAutoSaveState()
     this.world.reset()
     this.world.setMenuPose()
     this.changePage('home', '')
+  }
+
+  // ==================== 无尽海草塔 (Roguelite Infinite Tower) ====================
+  private startRogueTower(fresh: boolean) {
+    this.funnel.chooseMode('rogue_tower')
+    this.endlessRun = null
+    if (!fresh && this.rogueSave) {
+      try {
+        const rr = RogueTowerRun.fromSnapshot(this.rogueSave)
+        this.rogueRun = rr
+        if (rr.pendingDraft) {
+          this.run = null
+          this.world.reset()
+          this.world.setMenuPose()
+          this.changePage('rogue_draft', '')
+          return
+        }
+        if (rr.stageSnapshot) {
+          const restored = GameSession.fromSnapshot(rr.stageSnapshot)
+          this.run = restored
+          this.resetAutoSaveState()
+          this.world.reset()
+          this.shownStraws = restored.displayRemaining()
+          this.nextCountRefresh = 0
+          trackLevelStart('rogue_tower', true)
+          this.funnel.beginRun('rogue_tower', true, restored.clearedPercent(), undefined, restored.state === 'timeup' ? 'timeup' : 'playing')
+          this.changePage(restored.state === 'timeup' ? 'result' : 'playing', '')
+          return
+        }
+        this.enterRogueFloor()
+        return
+      } catch {
+        // Fallback to fresh rogue tower run
+      }
+    }
+
+    const rr = new RogueTowerRun(freshSeed(), {
+      paidMecha: this.hasMechaSkin(),
+      paidStorm: this.hasStormVacuum(),
+    })
+    rr.startOpeningDraft()
+    this.rogueRun = rr
+    this.run = null
+    this.shouts.length = 0
+    this.toastText = ''
+    this.world.reset()
+    this.world.setMenuPose()
+    this.saveRogue()
+    this.changePage('rogue_draft', '')
+  }
+
+  private enterRogueFloor() {
+    if (!this.rogueRun) return
+    const spec = this.rogueRun.currentFloorSpec()
+    const session = new GameSession({
+      levelId: spec.level.id,
+      seed: (this.rogueRun.seed ^ (spec.floor * 2654435761)) >>> 0,
+      ranked: true,
+      rogueSpec: spec,
+      rogueBuild: this.rogueRun.build,
+    })
+    if (this.rogueRun.coins > 0) session.eco.credit(this.rogueRun.coins)
+    this.run = session
+    this.resetAutoSaveState()
+    this.shouts.length = 0
+    this.world.reset()
+    this.shownStraws = session.displayRemaining()
+    this.nextCountRefresh = 0
+    this.saveRogue()
+    trackLevelStart(`rogue_f${spec.floor}`, false)
+    this.funnel.beginRun('rogue_tower', false)
+    const affixText = spec.affixes.length
+      ? `【${spec.affixes.map(a => ROGUE_AFFIX_META[a].name).join(' · ')}】`
+      : '快速清草找针！'
+    this.showToast(`🏰 无尽海草塔 · ${spec.title} ${affixText}`, 3.6)
+    this.changePage('playing', '')
+  }
+
+  private pickRogueCard(index: number) {
+    if (!this.rogueRun || !this.rogueRun.pendingDraft) return
+    const res = this.rogueRun.pickDraftOption(index)
+    if (!res.picked) return
+    this.sfx.play('confirm')
+    if (res.picked.kind === 'weapon_evo') {
+      this.showToast(`✨ 超武进化成功！「${res.picked.name}」火力全开！`, 3.6)
+    } else if (res.picked.toLv === 6) {
+      this.showToast(`🌟 「${res.picked.name}」已升至满级 Lv6！`, 2.6)
+    }
+    this.saveRogue()
+    if (res.status === 'ready') {
+      this.enterRogueFloor()
+    } else {
+      this.domUi.invalidate()
+    }
+  }
+
+  private rerollRogueCoins() {
+    if (!this.rogueRun || !this.rogueRun.pendingDraft) return
+    if (!this.rogueRun.rerollDraft(false)) {
+      this.showToast(`金币不足，刷新需要 ${this.rogueRun.rerollCost()} 金币`, 2.0)
+      return
+    }
+    this.sfx.play('confirm')
+    this.saveRogue()
+    this.domUi.invalidate()
+  }
+
+  private async watchRogueReroll() {
+    if (!this.rogueRun || !this.rogueRun.pendingDraft || this.rogueRun.pendingDraft.adRerollUsed) return
+    if (this.activeReward) return
+    if (this.hasAdFreePass()) {
+      trackAdFreeClaim(rogueReroll, 1)
+      this.rogueRun.rerollDraft(true)
+      this.sfx.play('confirm')
+      this.saveRogue()
+      this.showToast('免广告卡特权：已免费刷新本轮三选一！', 2.4)
+      this.domUi.invalidate()
+      return
+    }
+    if (!this.ads.available(rogueReroll)) {
+      this.showToast('激励视频暂不可用，请使用金币刷新或稍后再试', 2.4)
+      return
+    }
+    const req = newAdRewardRequest(rogueReroll, 1)
+    this.activeReward = req
+    trackAd('request', rogueReroll, 1)
+    this.domUi.invalidate()
+    try {
+      const outcome = await this.ads.show(rogueReroll)
+      if (!this.isValid || this.activeReward !== req) return
+      if (outcome === 'completed') {
+        trackAd('complete', rogueReroll, 1)
+        this.rogueRun?.rerollDraft(true)
+        this.sfx.play('confirm')
+        this.saveRogue()
+        this.showToast('已免费刷新本轮三选一！', 2.2)
+      } else {
+        trackAd(outcome === 'dismissed' ? 'dismiss' : 'fail', rogueReroll, 1)
+        this.showToast('未完整观看视频，未刷新抽卡', 2.0)
+      }
+    } finally {
+      if (this.activeReward === req) this.activeReward = null
+      this.domUi.invalidate()
+    }
+  }
+
+  private async watchRogueDouble() {
+    if (!this.rogueRun || !this.rogueRun.pendingDraft || !this.rogueRun.pendingDraft.isBossReward || this.rogueRun.doubleUsed) return
+    if (this.activeReward) return
+    if (this.hasAdFreePass()) {
+      trackAdFreeClaim(rogueDouble, 1)
+      this.rogueRun.activateBossDoublePick()
+      this.sfx.play('confirm')
+      this.saveRogue()
+      this.showToast('免广告卡特权：Boss 关三选二已激活，请任选 2 张！', 2.8)
+      this.domUi.invalidate()
+      return
+    }
+    if (!this.ads.available(rogueDouble)) {
+      this.showToast('激励视频暂不可用，请稍后再试', 2.2)
+      return
+    }
+    const req = newAdRewardRequest(rogueDouble, 1)
+    this.activeReward = req
+    trackAd('request', rogueDouble, 1)
+    this.domUi.invalidate()
+    try {
+      const outcome = await this.ads.show(rogueDouble)
+      if (!this.isValid || this.activeReward !== req) return
+      if (outcome === 'completed') {
+        trackAd('complete', rogueDouble, 1)
+        this.rogueRun?.activateBossDoublePick()
+        this.sfx.play('confirm')
+        this.saveRogue()
+        this.showToast('Boss 关三选二已激活，可连续选择 2 张！', 2.6)
+      } else {
+        trackAd(outcome === 'dismissed' ? 'dismiss' : 'fail', rogueDouble, 1)
+      }
+    } finally {
+      if (this.activeReward === req) this.activeReward = null
+      this.domUi.invalidate()
+    }
+  }
+
+  private async watchRogueRevive() {
+    if (!this.rogueRun || !this.run || !this.run.rogue || this.rogueRun.reviveUsed) return
+    await this.runRewardedAdFlow(
+      rogueRevive,
+      45,
+      target => {
+        const ok = target.addTime(45, 'revive')
+        if (ok && this.rogueRun) this.rogueRun.reviveUsed = true
+        return ok
+      },
+      '复活成功！已加时 +45 秒，继续冲关！',
+      'playing',
+    )
+  }
+
+  private finishRogueRun() {
+    this.funnel.leaveRun('endless_finish')
+    if (this.rogueRun && this.rogueRun.clearedFloors > 0) {
+      this.profile.recordRogueFloor(this.rogueRun.clearedFloors)
+      this.saveProfile()
+    }
+    this.clearRogueStorage()
+    this.rogueRun = null
+    this.run = null
+    this.resetAutoSaveState()
+    this.world.reset()
+    this.world.setMenuPose()
+    this.changePage('home', '')
+  }
+
+  private saveRogue(): boolean {
+    if (!this.rogueRun) return false
+    try {
+      const snap = this.rogueRun.snapshot(this.run && this.run.rogue ? this.run.snapshot() : null)
+      sys.localStorage.setItem(ROGUE_KEY, JSON.stringify(snap))
+      this.rogueSave = snap
+      if (this.run) this.run.wantSave = false
+      this.resetAutoSaveState()
+      this.lastAutoSaveAt = this.time
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private clearRogueStorage() {
+    this.rogueSave = null
+    try {
+      sys.localStorage.removeItem(ROGUE_KEY)
+    } catch {
+      // ignore
+    }
   }
 
   private clearEndlessStorage() {
@@ -1098,6 +1354,12 @@ export class Boot extends Component {
       this.clearEndlessStorage()
       if (this.endlessRun) {
         this.endlessRun = null
+        this.run = null
+      }
+    } else if (slotKey === '__rogue__') {
+      this.clearRogueStorage()
+      if (this.rogueRun) {
+        this.rogueRun = null
         this.run = null
       }
     } else {
@@ -1130,6 +1392,9 @@ export class Boot extends Component {
   }
 
   private saveCurrent(): boolean {
+    if (this.rogueRun && (!this.run || this.run.rogue)) {
+      return this.saveRogue()
+    }
     if (!this.run) return false
     if (this.endlessRun && this.run.adSource === this.endlessRun) {
       return this.saveEndless()
@@ -1169,6 +1434,7 @@ export class Boot extends Component {
       this.saveCurrent()
     }
     this.endlessRun = null
+    this.rogueRun = null
     this.run = null
     this.resetAutoSaveState()
     this.shouts.length = 0
@@ -1179,6 +1445,10 @@ export class Boot extends Component {
 
   private openShop() {
     if (!this.run || this.run.level.escape) return
+    if (this.run.rogue) {
+      this.pauseGame()
+      return
+    }
     if (this.page === 'playing' || this.page === 'pause') {
       this.overlayReturn = this.page
     }
@@ -2002,6 +2272,29 @@ export class Boot extends Component {
       }
     }
 
+    // 3c. Rogue Tower Exposed Fake Needles & Decoys & Boss Shell
+    if (run.rogue) {
+      if (run.rogue.bossShellHp > 0 && (run.needle.state === 'buried' || run.needle.state === 'exposed')) {
+        const proj = this.world.projectToScreen(run.needle.x, run.needle.y + 0.95, run.needle.z, vw, vh)
+        if (proj.front) {
+          tags.push({
+            key: 'rogue_boss_shell',
+            x: proj.x,
+            y: proj.y,
+            text: `🛡️ 护针硬壳 · 剩余 ${Math.ceil(run.rogue.bossShellHp)}`,
+            tone: 'gold',
+          })
+        }
+      }
+      for (const fn of run.rogue.fakeNeedles) {
+        if (fn.state !== 'exposed') continue
+        const proj = this.world.projectToScreen(fn.x, fn.y + 0.45, fn.z, vw, vh)
+        if (proj.front) {
+          tags.push({ key: 'fn_' + fn.id, x: proj.x, y: proj.y, text: '🪞 疑似金针…', tone: 'cream' })
+        }
+      }
+    }
+
     // 4. Floating animal / parade shouts
     for (const sh of this.shouts) {
       const proj = this.world.projectToScreen(sh.x, sh.y + 0.45 + sh.age * 0.7, sh.z, vw, vh)
@@ -2043,6 +2336,8 @@ export class Boot extends Component {
       saves: this.saves,
       endlessSave: this.endlessSave,
       endlessRun: this.endlessRun,
+      rogueSave: this.rogueSave,
+      rogueRun: this.rogueRun,
       run: this.run,
       profile: this.profile,
       relics: this.relics,
@@ -2144,7 +2439,7 @@ export class Boot extends Component {
       if (run.guide) this.funnel.guide(run.guide.done)
 
       const tDef = run.toolDef()
-      firingNow = Boolean((tDef.fire || tDef.wind) && tDef.cadence === null && fireHeld && run.tools.switchTimer <= 0)
+      firingNow = Boolean((tDef.fire || tDef.wind || tDef.rogueKind === 'laser') && tDef.cadence === null && fireHeld && run.tools.switchTimer <= 0)
       this.sfx.setFlame(firingNow)
 
       // Effects, audio and autosave must never stop the result switch below.
@@ -2206,6 +2501,14 @@ export class Boot extends Component {
             this.showToast(`💥 炸碎生锈废铁「${ev.name}」+${ev.coins} 金币`, 2.6)
           } else if (ev.type === 'TornadoSpawned') {
             this.showToast(ev.reason === 'combo' ? '🔥🌪 余烬联动！掀起移动烈焰龙卷！' : '🔥🌪 暴风蓄满！烈焰龙卷出击！', 2.4)
+          } else if (ev.type === 'BossShellBroken') {
+            this.showToast('🛡️ 护针硬壳已击碎！快把金针拿回去！', 3.0)
+          } else if (ev.type === 'NeedleBlinked') {
+            this.showToast(ev.leftBlinks > 0 ? `💨 金针受惊逃跑了！（还会逃 ${ev.leftBlinks} 次，磁力锚定可定身）` : '💨 金针最后一次瞬移后已精疲力竭，快去抓它！', 3.4)
+          } else if (ev.type === 'FakeNeedleBroken') {
+            this.showToast(`🪞 识破铜色幻影假针！+${ev.coins} 金币`, 2.2)
+          } else if (ev.type === 'DualNeedleNext') {
+            this.showToast(`🔱 已放回第 ${ev.done}/${ev.total} 根金针！快找下一根！`, 3.2)
           }
         }
 
@@ -2262,6 +2565,23 @@ export class Boot extends Component {
       // state is already 'result' here (resumed from pause, restored save, or an earlier
       // frame that threw before switching). Clear bookkeeping runs once per session.
       if (run.state === 'result') {
+        if (run.rogue && this.rogueRun) {
+          if (this.resultHandledFor !== run) {
+            this.resultHandledFor = run
+            this.funnel.outcome('complete')
+            this.sfx.setFlame(false)
+            this.profile.recordNeedle()
+            this.profile.recordRogueFloor(this.rogueRun.floor)
+            this.announceTitles(this.profile.checkTitles())
+            this.saveProfile()
+            trackEndlessStageClear(this.rogueRun.floor, `rogue_f${this.rogueRun.floor}`)
+            this.rogueRun.onFloorClear(run.playTime, run.eco.balance)
+            this.run = null
+            this.saveRogue()
+          }
+          this.changePage('rogue_draft', '')
+          return
+        }
         const endless = Boolean(this.endlessRun && run.adSource === this.endlessRun)
         if (this.resultHandledFor !== run) {
           this.resultHandledFor = run
@@ -2302,6 +2622,11 @@ export class Boot extends Component {
         this.funnel.outcome('failed')
         this.sfx.setFlame(false)
         trackLevelTimeup(run.levelId)
+        if (run.rogue && this.rogueRun) {
+          this.saveRogue()
+          this.changePage('result', '')
+          return
+        }
         if (this.endlessRun && run.adSource === this.endlessRun) {
           this.endlessRun.onTimeUp(run)
           this.saveEndless()
