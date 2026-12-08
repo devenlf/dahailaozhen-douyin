@@ -20,14 +20,17 @@ const {
   IAP_SDK_SCRIPT_ID,
   IAP_SDK_URL,
   MECHA_SKIN_PRODUCT,
+  STORM_VACUUM_PRODUCT,
   buildClientPayInfo,
   classifyPayResult,
   extractPayResultCode,
   hasAdFreeEntitlement,
   hasMechaSkinEntitlement,
+  hasStormVacuumEntitlement,
   iapAccountKey,
   persistAdFreeEntitlement,
   persistMechaSkinEntitlement,
+  persistStormVacuumEntitlement,
 } = await import('data:text/javascript;base64,' + Buffer.from(js.outputFiles[0].contents).toString('base64'))
 
 function memoryStorage() {
@@ -38,7 +41,7 @@ function memoryStorage() {
 // 1. Real identifiers and product configuration
 assert.equal(IAP_APP_KEY, '10000079638')
 assert.equal(IAP_CP_ID, '112068707')
-assert.equal(IAP_PRODUCTS.length, 2)
+assert.equal(IAP_PRODUCTS.length, 3)
 assert.equal(AD_FREE_PRODUCT.productCode, 'ad_free_permanent')
 assert.equal(AD_FREE_PRODUCT.price, 290)
 assert.equal(AD_FREE_PRODUCT.priceText, '¥2.9')
@@ -46,6 +49,10 @@ assert.equal(MECHA_SKIN_PRODUCT.productCode, 'mecha_blue_flame')
 assert.equal(MECHA_SKIN_PRODUCT.price, 190)
 assert.equal(MECHA_SKIN_PRODUCT.priceText, '¥1.9')
 assert.ok(MECHA_SKIN_PRODUCT.description.includes(`买 ${AD_FREE_PRODUCT.priceText} 永久免广告卡`))
+assert.equal(STORM_VACUUM_PRODUCT.productCode, 'storm_vacuum')
+assert.equal(STORM_VACUUM_PRODUCT.price, 190)
+assert.equal(STORM_VACUUM_PRODUCT.priceText, '¥1.9')
+assert.ok(STORM_VACUUM_PRODUCT.description.includes(`买 ${AD_FREE_PRODUCT.priceText} 永久免广告卡`))
 assert.equal(IAP_SDK_URL, 'https://wstatic-01-ali.233leyuan.com/common/h5API/mta-h5-api.js')
 
 // 2. Strict SDK result code extraction & classification (Section 7)
@@ -183,8 +190,27 @@ mechaOnly = persistAdFreeEntitlement(mechaOnly, 'adfree_upgrade_1', 'u_233_999',
 })
 assert.equal(hasAdFreeEntitlement(mechaOnly, 'u_233_999'), true)
 assert.equal(hasMechaSkinEntitlement(mechaOnly, 'u_233_999'), true)
+assert.equal(hasStormVacuumEntitlement(mechaOnly, 'u_233_999'), true)
 assert.equal(mechaOnly.mechaOrderId, 'mecha_ord_1')
 assert.equal(mechaWrites, 2)
+
+// Storm-only purchase grants storm_vacuum only (not ad-free, not mecha), while ad-free grants BOTH weapons
+let stormOnly = {}
+stormOnly = persistStormVacuumEntitlement(stormOnly, 'storm_ord_1', 'u_233_storm', next => {
+  stormOnly = JSON.parse(JSON.stringify(next))
+})
+assert.equal(hasStormVacuumEntitlement(stormOnly, 'u_233_storm'), true)
+assert.equal(hasMechaSkinEntitlement(stormOnly, 'u_233_storm'), false)
+assert.equal(hasAdFreeEntitlement(stormOnly, 'u_233_storm'), false)
+assert.equal(hasStormVacuumEntitlement(stormOnly, 'other_uid'), false)
+const stormPay = buildClientPayInfo(STORM_VACUUM_PRODUCT, 'u_233_storm')
+assert.equal(stormPay.productCode, 'storm_vacuum')
+assert.equal(stormPay.price, 190)
+assert.match(stormPay.cpOrderId, /^storm_[a-z0-9]+_[a-f0-9]{32}$/)
+// Legacy ad-free account (adFreePermanent without stormVacuum field) automatically receives BOTH weapons
+const legacyAdFree = { adFreePermanent: true, adFreeUid: 'u_legacy', adFreeOrderId: 'adfree_legacy_1' }
+assert.equal(hasMechaSkinEntitlement(legacyAdFree, 'u_legacy'), true)
+assert.equal(hasStormVacuumEntitlement(legacyAdFree, 'u_legacy'), true)
 
 // Idempotent replay with same cpOrderId does not write again
 stored = persistAdFreeEntitlement(stored, r1.cpOrderId, 'u_233_999', writeOk)

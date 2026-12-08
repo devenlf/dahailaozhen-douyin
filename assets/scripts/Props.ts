@@ -41,6 +41,10 @@ const HOLDS: Record<string, HoldDef> = {
     name: 'incinerator', position: [0.225, -0.122, 0.42], rotation: [-2, -19, 4], muzzle: [0.075, -0.080, 0.53], scale: 0.36,
     jet: { r: 0.34, len: 3.55, core: [0.52, 0.80, 1.0], outer: [0.04, 0.44, 1.0] },
   },
+  T06: {
+    name: 'fan_nozzle', position: [0.19, -0.11, 0.34], rotation: [-4, -10, 0], muzzle: [0, 0.01, 0.44], scale: 0.52,
+    jet: { r: 0.34, len: 3.4, core: [0.68, 0.98, 0.92], outer: [0.20, 0.78, 0.96] },
+  },
 }
 
 const ALL_PROPS: PropModelName[] = [
@@ -575,12 +579,25 @@ export class Props {
       return rings
     }
 
+    const mountVacuumRings = (gunNode: Node): Node[] => {
+      const r1 = attachRenderer(gunNode, 'VacuumRingA', shroudRingMesh, matPlasmaCyan).node
+      r1.setPosition(0, 0.01, -0.34)
+      r1.setRotationFromEuler(90, 0, 0)
+      r1.setScale(1.45, 1.45, 1.45)
+      const r2 = attachRenderer(gunNode, 'VacuumRingB', throatRingMesh, matPlasmaCore).node
+      r2.setPosition(0, 0.01, -0.43)
+      r2.setRotationFromEuler(90, 0, 0)
+      r2.setScale(1.75, 1.75, 1.75)
+      return [r1, r2]
+    }
+
     for (const id of Object.keys(HOLDS)) {
       const h = HOLDS[id]
       const mdl = this.models.get(h.name)!
       const isOverload = id === 'T05_MECHA'
+      const isVacuum = id === 'T06'
       const mesh = isOverload ? overloadMesh : mdl.mesh
-      const mat = isOverload ? blueIncMat : mdl.mat
+      const mat = isOverload ? blueIncMat : isVacuum ? this.tinted('fan_nozzle', 'vacuum', 155, 245, 232) : mdl.mat
       const node = attachRenderer(this.camera, 'Tool_' + id, mesh, mat).node
       const s = h.scale * VIEW_MODEL_SCALE
       node.setScale(s, s, s)
@@ -590,7 +607,7 @@ export class Props {
       tip.parent = node
       tip.setPosition(h.muzzle[0], h.muzzle[1], -h.muzzle[2])
       const flame = makeMuzzleFlame(node, h.muzzle)
-      const energyRings = isOverload ? mountOverloadAccents(node) : undefined
+      const energyRings = isOverload ? mountOverloadAccents(node) : isVacuum ? mountVacuumRings(node) : undefined
 
       let dual: Node | undefined
       let dualTip: Node | undefined
@@ -605,6 +622,7 @@ export class Props {
         dualTip.setPosition(h.muzzle[0], h.muzzle[1], -h.muzzle[2])
         dualFlame = makeMuzzleFlame(dual, h.muzzle)
         if (isOverload) dualEnergyRings = mountOverloadAccents(dual)
+        else if (isVacuum) dualEnergyRings = mountVacuumRings(dual)
       }
       this.toolNodes.set(id, { node, tip, flame, dual, dualTip, dualFlame, energyRings, dualEnergyRings })
     }
@@ -864,6 +882,19 @@ export class Props {
       if (wantDual && slot.dualEnergyRings) {
         for (const rNode of slot.dualEnergyRings) rNode.setScale(pulse, 1, pulse)
       }
+    } else if (id === 'T06' && slot.energyRings) {
+      const spin = (time * (firing ? 620 : 140)) % 360
+      const pulse = firing ? 1.55 + 0.14 * Math.sin(time * 28) : 1.45
+      const spinRings = (rings: Node[]) => {
+        for (let i = 0; i < rings.length; i++) {
+          const rNode = rings[i]
+          rNode.setRotationFromEuler(90, 0, i % 2 === 0 ? spin : -spin)
+          const base = i === 0 ? pulse : pulse * 1.18
+          rNode.setScale(base, base, base)
+        }
+      }
+      spinRings(slot.energyRings)
+      if (wantDual && slot.dualEnergyRings) spinRings(slot.dualEnergyRings)
     }
 
     // Muzzle small flame

@@ -77,6 +77,8 @@ export interface ToolBaseDef {
   rangeM: number
   cadence: number | null
   fire: boolean
+  wind?: boolean
+  magnetR?: number
   icon: string
 }
 
@@ -87,6 +89,7 @@ export const TOOLS: ToolBaseDef[] = [
   { id: 'T03', name: '喷灯', rateUPerSec: 45, radiusM: 0.65, rangeM: 4.0, cadence: null, fire: true, icon: 'icon_blowtorch.png' },
   { id: 'T04', name: '火焰喷射器', rateUPerSec: 100, radiusM: 1.00, rangeM: 5.5, cadence: null, fire: true, icon: 'icon_flamethrower.png' },
   { id: 'T05', name: '焚烧器', rateUPerSec: 180, radiusM: 1.35, rangeM: 6.5, cadence: null, fire: true, icon: 'icon_incinerator.png' },
+  { id: 'T06', name: '飓风吸草器', rateUPerSec: 145, radiusM: 1.55, rangeM: 7.0, cadence: null, fire: false, wind: true, magnetR: 9.0, icon: 'icon_vacuum.png' },
 ]
 export const TOOL_SWITCH_SEC = 0.2
 
@@ -205,14 +208,15 @@ export const SKILL_TREE = {
   cardW: 150,
   cardH: 60,
   canvasW: 1110,
-  canvasH: 820,
+  canvasH: 1020,
   groups: [
     { id: 'charge', name: '冲锋', x: 0, y: 0, w: 482 },
     { id: 'crate', name: '箱子', x: 726, y: 0, w: 384 },
     { id: 'fire', name: '火焰升级', x: 0, y: 300, w: 340 },
     { id: 'animal', name: '动物大炮', x: 376, y: 300, w: 340 },
     { id: 'ability', name: '能力', x: 752, y: 300, w: 358 },
-    { id: 'siege', name: '围攻专属 · 仅本局', x: 752, y: 600, w: 358, scene: 'siege' },
+    { id: 'siege', name: '围攻专属 · 仅本局', x: 752, y: 656, w: 358, scene: 'siege' },
+    { id: 'wind', name: '暴风吸草', x: 0, y: 812, w: 340 },
   ] as SkillGroup[],
   nodes: [
     { id: 'H00', group: 'pickup', name: '单根拾取', icon: '✋', imgIcon: 'icon_hand.png', kind: 'hand', chain: 'hand', free: true, x: 529, y: 0, desc: '一根一根地拔。按住清理键会自动重复。', effect: '徒手 2 U/s' },
@@ -248,11 +252,16 @@ export const SKILL_TREE = {
     { id: 'M01', group: 'ability', name: '点石成金', icon: '🪙', imgIcon: 'icon_coin.png', kind: 'upgrade', prereq: null, levels: 5, cost: [25, 35, 50, 65, 80], x: 752, y: 340, desc: '清出的金币有几率变成大金币。', effect: '每级 6% 几率金币价值 ×3' },
     { id: 'M02', group: 'ability', name: '电流光环', icon: '⚡', kind: 'upgrade', prereq: 'M01', cost: 75, x: 752, y: 416, desc: '人形电钻：身边的草被电得噼啪作响自己消失。', effect: '周身 1.1 m 持续清草，吸金币范围 +1 m' },
     { id: 'M03', group: 'ability', name: '金属探测器', icon: '📡', kind: 'upgrade', prereq: 'M02', cost: 150, x: 752, y: 492, desc: '嘀……嘀……嘀嘀嘀！提示你离针有多远。', effect: '四档距离信号，每 0.25 秒刷新' },
+    { id: 'M04', group: 'ability', name: '声呐滤波', icon: '🛰', kind: 'upgrade', prereq: 'M03', cost: 180, x: 752, y: 568, desc: '升级高精声呐：寻宝仓内自动过滤生锈废铁，精准分辨真金针与传家奇物！', effect: '过滤废铁干扰，区分金针/奇物信号' },
     { id: 'J01', group: 'ability', name: '二段跳', icon: '🦘', imgIcon: 'ui_jump.png', kind: 'ability', prereq: null, cost: 30, x: 960, y: 340, desc: '空中再跳一次。', effect: '空中额外跳跃 1 次' },
     { id: 'J02', group: 'ability', name: '喷气背包', icon: '🚀', kind: 'ability', prereq: 'J01', cost: 50, x: 960, y: 416, desc: '空中按住跳跃键悬浮上升，落地自动充能。', effect: '燃料 2.5 秒，免费充能' },
 
-    { id: 'S01', group: 'siege', scene: 'siege', name: '疾行', icon: '🏃', imgIcon: 'ui_dash.png', kind: 'upgrade', levels: 5, cost: [15, 25, 40, 60, 90], x: 752, y: 644, desc: '仅稻草人围攻本局生效。步行和冲刺同时加速。', effect: '每级移速 +8%，最高 +40%' },
-    { id: 'S02', group: 'siege', scene: 'siege', name: '迟滞攻击', icon: '❄', kind: 'upgrade', levels: 5, cost: [20, 30, 45, 65, 90], x: 960, y: 644, desc: '命中移动稻草人后减速5秒，再次命中刷新，不叠加。仅本场景生效。', effect: '每级减速 10%，最高 50%' },
+    { id: 'S01', group: 'siege', scene: 'siege', name: '疾行', icon: '🏃', imgIcon: 'ui_dash.png', kind: 'upgrade', levels: 5, cost: [15, 25, 40, 60, 90], x: 752, y: 696, desc: '仅稻草人围攻本局生效。步行和冲刺同时加速。', effect: '每级移速 +8%，最高 +40%' },
+    { id: 'S02', group: 'siege', scene: 'siege', name: '迟滞攻击', icon: '❄', kind: 'upgrade', levels: 5, cost: [20, 30, 45, 65, 90], x: 960, y: 696, desc: '命中移动稻草人后减速5秒，再次命中刷新，不叠加。仅本场景生效。', effect: '每级减速 10%，最高 50%' },
+
+    { id: 'T06', group: 'wind', name: '飓风吸草器', icon: '🌪', imgIcon: 'icon_vacuum.png', kind: 'tool', chain: 'wind', prereq: 'T04', cost: 240, x: 96, y: 852, desc: '强力负压气旋卷走大片干草，顺便把附近金币与强化气泡直接吸过来！', effect: '145 U/s，射程 7 m，9 m 暴风吸金' },
+    { id: 'W01', group: 'wind', name: '烈焰龙卷', icon: '🔥', kind: 'upgrade', prereq: 'T06', levels: 3, cost: [90, 130, 180], x: 0, y: 940, desc: '吸草蓄满或卷入火焰余烬时掀起移动火龙卷，自动向厚草区席卷清场！', effect: '自动放出火龙卷，每级威力 +35%' },
+    { id: 'W02', group: 'wind', name: '涡轮增压', icon: '🌀', kind: 'upgrade', prereq: 'T06', levels: 3, cost: [50, 75, 110], x: 190, y: 940, desc: '提高负压叶轮转速，气旋更猛、卷得更宽，暴风吸金范围进一步扩大。', effect: '每级吸草 +18%、范围 +12%、吸金 +2 m' },
   ] as SkillNode[],
   headerLinks: [
     { group: 'charge', to: 'C01' },
@@ -261,7 +270,21 @@ export const SKILL_TREE = {
     { group: 'animal', to: 'A01' },
     { group: 'ability', to: 'M01' },
     { group: 'ability', to: 'J01' },
+    { group: 'wind', to: 'T06' },
   ],
+  wind: {
+    ratePerLv: 0.18,
+    radiusPerLv: 0.12,
+    rangePerLv: 0.4,
+    magnetPerLv: 2.0,
+    passiveMagnetBonus: 2.5,
+    pickupPullR: 6.0,
+    pickupPullSpeed: 6.5,
+    chargeTicks: 2200 * 16,
+    comboWindowSec: 4.5,
+    comboCooldownSec: 10.0,
+    tornado: { duration: 6.0, speed: 3.2, radiusM: 1.75, rateU: 95, ratePerLv: 0.35, maxActive: 2 },
+  },
   hand: {
     H01: { rateMul: 2.0, radiusMul: 1.33 },
     H02: { rateMul: 1.5, cadenceMul: 0.5 },
@@ -857,6 +880,8 @@ export interface LevelConfig {
   siege?: 'classic' | 'boom'
   disaster?: boolean
   monster?: boolean
+  treasure?: boolean
+  daily?: boolean
   startTools?: string[]
   loot?: Partial<LootConfig>
   guide?: { pile: { x: number; y: number; z: number }; crate: { id: string; coins: number; buff: string } }
@@ -952,6 +977,41 @@ const ENDLESS_STAGES: Omit<LevelConfig, 'id'>[] = [
 export const LEVELS: Record<string, LevelConfig> = {
   barn_main: BARN_MAIN_BASE,
   barn_boom: { ...BARN_MAIN_BASE, id: 'barn_boom', boom: true },
+  treasure_main: {
+    id: 'treasure_main',
+    venue: 'grand',
+    treasure: true,
+    targetU: 500000,
+    displayTotal: 5000000000,
+    area: { x0: -21.2, x1: 29.2, z0: -15.8, z1: 15.8 },
+    hmax: 9.0,
+    ramp: 7.7,
+    cornerRadius: 6.3,
+    needleZone: { x0: -11.1, x1: 19.1, z0: -8.7, z1: 8.7, minColumnH: 4.5, y0: 0.25, y1: 1.0 },
+    spawn: { x: -33.0, y: 0.0, z: 0.0, yaw: 90 },
+    fixed: [40, 50, 60, 70, 80, 100, 120, 150],
+  },
+  treasure_boom: {
+    id: 'treasure_boom',
+    venue: 'grand',
+    treasure: true,
+    boom: true,
+    targetU: 500000,
+    displayTotal: 5000000000,
+    area: { x0: -21.2, x1: 29.2, z0: -15.8, z1: 15.8 },
+    hmax: 9.0,
+    ramp: 7.7,
+    cornerRadius: 6.3,
+    needleZone: { x0: -11.1, x1: 19.1, z0: -8.7, z1: 8.7, minColumnH: 4.5, y0: 0.25, y1: 1.0 },
+    spawn: { x: -33.0, y: 0.0, z: 0.0, yaw: 90 },
+    fixed: [40, 50, 60, 70, 80, 100, 120, 150],
+  },
+  daily_challenge: {
+    ...BARN_MAIN_BASE,
+    id: 'daily_challenge',
+    daily: true,
+    fixed: [25, 25, 30, 40, 50, 80],
+  },
   barn_test: {
     id: 'barn_test',
     venue: 'barn',
@@ -1107,6 +1167,16 @@ export const SCENES: SceneCardDef[] = [
     id: 'barn', name: '仓库', image: './ui/home_barn.jpg',
     description: '阳光穿过木窗，干草堆满仓库。沿着木梯，找回藏在草里的针。',
     detail: '10 亿根干草 · 室内木仓', classic: 'barn_main', boom: 'barn_boom',
+  },
+  {
+    id: 'treasure', name: '奇物寻宝仓', image: './ui/home_barn.jpg',
+    description: '50 亿根干草下埋着 8 件传家奇物与生锈废铁！升级声呐辨别真假信号，点亮奇物馆图鉴。',
+    detail: '50 亿根干草 · 8 件奇物盲盒 · 声呐辨宝', classic: 'treasure_main', boom: 'treasure_boom',
+  },
+  {
+    id: 'daily', name: '每日一针', image: './ui/scene_farm.jpg',
+    description: '每天同一座草山、同一根针！开局自带今日特色词缀，刷新今日最快纪录。',
+    detail: '每日固定种子 · 6 种每日词缀 · 每日挑战', classic: 'daily_challenge', boom: 'daily_challenge',
   },
   {
     id: 'escape', name: '脱离草场', image: './ui/scene_farm.jpg',

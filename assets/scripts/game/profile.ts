@@ -24,8 +24,8 @@ export const RARITY_NAMES: Record<TitleRarity, string> = { common: '普通', rar
 export const RARITY_ORDER: TitleRarity[] = ['legend', 'epic', 'rare', 'common']
 
 export type RecordModeId =
-  | 'barn_test' | 'barn_main' | 'barn_boom' | 'farm_main' | 'farm_boom' | 'escape_field'
-  | 'siege_classic' | 'siege_boom' | 'disaster_v1' | 'straw_monster' | 'endless'
+  | 'barn_test' | 'barn_main' | 'barn_boom' | 'treasure_main' | 'treasure_boom' | 'daily_challenge'
+  | 'farm_main' | 'farm_boom' | 'escape_field' | 'siege_classic' | 'siege_boom' | 'disaster_v1' | 'straw_monster' | 'endless'
 
 export interface RecordModeDef { id: RecordModeId; name: string; scene: string }
 
@@ -33,6 +33,9 @@ export const RECORD_MODES: RecordModeDef[] = [
   { id: 'barn_test', name: '新手教程', scene: 'tutorial' },
   { id: 'barn_main', name: '经典谷仓', scene: 'barn' },
   { id: 'barn_boom', name: '爆爽谷仓', scene: 'barn' },
+  { id: 'treasure_main', name: '奇物寻宝·经典', scene: 'treasure' },
+  { id: 'treasure_boom', name: '奇物寻宝·爆爽', scene: 'treasure' },
+  { id: 'daily_challenge', name: '每日一针', scene: 'daily' },
   { id: 'farm_main', name: '农村经典', scene: 'farm' },
   { id: 'farm_boom', name: '农村爆爽', scene: 'farm' },
   { id: 'escape_field', name: '脱离草场', scene: 'escape' },
@@ -163,7 +166,7 @@ export const TITLE_DEFS: TitleDef[] = [
   { id: 'N05', cat: 'needle', icon: '🔱', name: '定海神针', desc: '累计放回金针 300 次', rarity: 'legend', progress: cnt('needles', 300) },
   { id: 'N06', cat: 'needle', icon: '🎓', name: '谷仓毕业生', desc: '通关新手教程', rarity: 'common', progress: cleared('barn_test'), unit: 'none' },
   { id: 'N07', cat: 'needle', icon: '🗺️', name: '走遍草海', desc: '仓库、农村、脱离草场、稻草人围攻、分钟救灾、草垛成精了各通关一次', rarity: 'epic', progress: p => [scenesCleared(p), 6] },
-  { id: 'N08', cat: 'needle', icon: '🏆', name: '满堂金针', desc: '11 个模式全部通关（无尽挑战需七关全通）', rarity: 'legend', progress: p => [modesCleared(p), RECORD_MODES.length] },
+  { id: 'N08', cat: 'needle', icon: '🏆', name: '满堂金针', desc: '全部模式通关一次（无尽挑战需七关全通）', rarity: 'legend', progress: p => [modesCleared(p), RECORD_MODES.length] },
   // 速度挑战
   { id: 'V01', cat: 'speed', icon: '⏱️', name: '三分钟上手', desc: '新手教程 3 分钟内通关', rarity: 'common', progress: within('barn_test', SPEED_TARGETS.tutorial), unit: 'none' },
   { id: 'V02', cat: 'speed', icon: '🏃', name: '谷仓快手', desc: '经典谷仓 45 分钟内通关（未用金币支援）', rarity: 'rare', progress: within('barn_main', SPEED_TARGETS.barnRare), unit: 'none' },

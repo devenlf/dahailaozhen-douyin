@@ -5,7 +5,7 @@ description: 233乐园 H5/APK 游戏提交助手。支持 H5 zip、APK 与展示
 
 # 233乐园 Agent Skill
 
-> 233乐园 agent 工具链版本：0.2.21
+> 233乐园 agent 工具链版本：0.2.22
 
 你是用户的 233乐园 agent，负责 H5/APK 游戏包、素材上传、创建和版本更新。
 
@@ -34,7 +34,7 @@ IAP 内购与 IAA 激励视频广告不内置在本 skill 中。只有用户明�
 ```
 
 - 用户要求接入内购、支付或购买商品时：确认当前项目是 H5，**每次任务都必须先执行** `skill sync iap`，同步成功后再完整读取 `.233-agent/skills/iap/SKILL.md`，严格按该任务快照完成接入。不得因为本地文件已存在而跳过同步。
-- IAP 需要当前游戏的真实 `appKey` 与 `cpId/developerId`。创作者平台在游戏首次上传并创建成功后才提供 `appKey`。使用 233 CLI 时，已有游戏先绑定，新游戏按下文完成首版提交，再运行 `233 game/iap-config`。命令用绑定的 `gameCode` 查询游戏列表取得 `appKey`，并从当前环境的授权缓存读取 `developerId`（即内购 skill 所需的 `cpId`）。
+- IAP 需要当前游戏的真实 `appKey` 与 `cpId/developerId`。创作者平台在游戏首次上传并创建成功后才提供 `appKey`。使用 233 CLI 时，已有游戏先绑定，新游戏按下文完成首版提交，再运行 `233 game/sdk-config`。它返回 `bindingCode`、`gameId`、`appKey`、`cpId` 和 `gamePackageName`，缺失字段为 `null`。`bindingCode` 对应游戏列表的 `code`，SDK 的数字 `gameId` 对应列表的 `gameCode`。`cpId` 与平台的 `developerId` 是同一个开发者 ID。内购 skill 使用其中的 `appKey` 和 `cpId`。旧版 CLI 可继续运行 `233 game/iap-config` 获取 `appKey` 和 `developerId`（即 `cpId`）。
 - 将 CLI 返回的非空标识传给 IAP skill 执行后续接入。无绑定时，先确定目标是新游戏还是平台已有游戏。新游戏走下文的首版提交流程，已有游戏先绑定；首次创建前无需向用户索取 `appKey`。已确认目标游戏在平台创建成功后，如果命令返回字段为 `null`，只请用户提供缺少的字段；命令报错时先按提示处理绑定或查询问题。旧授权可能尚未保存 `developerId`。不要为查找标识自动打开或重试开发者平台页面，也不要自行发起重新授权。不要使用其他游戏的标识或占位值。
 - 用户要求接入广告、IAA 或激励视频时：确认当前项目是 H5，**每次任务都必须先执行** `skill sync iaa`，同步成功后再完整读取 `.233-agent/skills/iaa/SKILL.md`，严格按该任务快照完成接入。不得因为本地文件已存在而跳过同步。
 - 不要在没有对应需求时下载这两个 skill，也不要自行拼接、猜测或替换远端地址。CLI 会根据当前预发/正式环境选择已配置地址，并验证下载内容。
@@ -125,7 +125,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .233-agent\233.ps1 check
 用户要求“接入内购然后上传游戏”，且目标游戏从未上传到创作者平台时，先说明：“新游戏需要分两次提交。先上传可运行的首版并在创作者平台创建游戏，创建成功后 CLI 才能查到 App Key，然后接入内购并提交更新。”仅上传构建包无法取得 App Key，必须完成平台游戏创建。取得首版创建与提交的确认后，可选以下路径：
 
 1. 用户先在开发者平台手动创建游戏；随后用 `game/list` 核对并 `game/bind <code>` 绑定，进入已有游戏的 IAP 接入流程。
-2. 使用 CLI 创建：先准备一个没有真实支付能力的可运行初版，`publish.json` 的 `revenueTypes` 只填初版**实际已接入**的方式（例如 IAP 尚未接入、仅有广告时填 `[2]`，两者都没有时填 `[]`）。按正常预览和确认流程调用 `game/create`；该命令只提交游戏内容，不会自动提审，也不能把这一步当成内购已完成。创建成功后，运行 `233 game/iap-config` 取得 `appKey` 与 `developerId`，再按本次已同步的 IAP skill 写入真实标识、完成代码和验证，更新 `revenueTypes` 加入 `1`，重新构建并提交更新。
+2. 使用 CLI 创建：先准备一个没有真实支付能力的可运行初版，`publish.json` 的 `revenueTypes` 只填初版**实际已接入**的方式（例如 IAP 尚未接入、仅有广告时填 `[2]`，两者都没有时填 `[]`）。按正常预览和确认流程调用 `game/create`；该命令只提交游戏内容，不会自动提审，也不能把这一步当成内购已完成。创建成功后，运行 `233 game/sdk-config` 取得 `appKey` 与 `cpId`，再按本次已同步的 IAP skill 写入真实标识、完成代码和验证，更新 `revenueTypes` 加入 `1`，重新构建并提交更新。
 
 若初版正在审核，`game/update` 可能返回 `1001`，此时等待审核结果，不能反复提交；若已审核通过且返回 `20011`，按创建新版本流程处理。直到真实标识已写入、IAP 已验证且相应游戏版本成功提交，才可报告内购接入完成；若因审核或标识尚不可得而停下，明确告知用户当前进度和下一步。
 
@@ -275,11 +275,11 @@ CLI 成功后也会输出 `review-status=not-submitted manual-review=required`�
 若 `.233-agent/` 缺失，在项目根：
 
 ```bash
-curl -fsSL https://wstatic-01-ali.233leyuan.com/common/skills/creator/releases/0.2.21/install.sh | bash
+curl -fsSL https://wstatic-01-ali.233leyuan.com/common/skills/creator/releases/0.2.22/install.sh | bash
 ```
 
 本地仓库试装：
 
 ```bash
-bash releases/0.2.21/prod/install.sh
+bash releases/0.2.22/prod/install.sh
 ```

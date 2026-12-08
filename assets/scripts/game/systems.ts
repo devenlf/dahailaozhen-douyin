@@ -79,7 +79,7 @@ export class Economy {
   isChainLatest(id: string): boolean {
     const n = this.nodeOf(id)
     if (!n || !n.chain || !this.owned(id)) return false
-    if (n.chain === 'fire') return this.equipped === id
+    if (n.chain === 'fire' || n.chain === 'wind') return this.equipped === id
     let latest = ''
     for (const item of SKILL_TREE.nodes) {
       if (item.chain === n.chain && this.owned(item.id)) latest = item.id
@@ -167,8 +167,11 @@ export interface EffectiveToolDef {
   rangeM: number
   cadence: number | null
   fire: boolean
+  wind?: boolean
+  magnetR?: number
   dual: boolean
   flameLevel: number
+  windLevel?: number
   icon: string
   mechaSkin?: boolean
 }
@@ -202,6 +205,8 @@ export class Tools {
     let cadence = base.cadence
     let dual = false
     let flameLevel = 0
+    let windLevel = 0
+    let magnetR = base.magnetR
 
     if (base.id === 'T00') {
       if (this.eco.level('H01') > 0) {
@@ -220,6 +225,16 @@ export class Tools {
       if (cadence === null && (this.eco.level('F01') > 0 || overrideDual)) {
         dual = true
       }
+    } else if (base.wind) {
+      windLevel = this.eco.level('W02')
+      const W = SKILL_TREE.wind
+      rate *= 1 + W.ratePerLv * windLevel
+      radius *= 1 + W.radiusPerLv * windLevel
+      range += W.rangePerLv * windLevel
+      magnetR = (base.magnetR || 9.0) + W.magnetPerLv * windLevel
+      if (cadence === null && (this.eco.level('F01') > 0 || overrideDual)) {
+        dual = true
+      }
     }
 
     return {
@@ -230,8 +245,11 @@ export class Tools {
       rangeM: range,
       cadence,
       fire: base.fire,
+      wind: base.wind,
+      magnetR,
       dual,
       flameLevel,
+      windLevel,
       icon: base.icon,
     }
   }

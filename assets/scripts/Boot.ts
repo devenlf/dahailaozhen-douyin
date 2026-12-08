@@ -3,15 +3,15 @@ import {
 } from 'cc'
 import {
   boomFirepower, boomSupply, coinSupport, disabledAds, disasterAid, endlessRevive, escapeSupply,
-  hasGrantedAdReward, loadRewardedAds, mechaTrial, newAdRewardRequest, persistAdReward,
+  hasGrantedAdReward, loadRewardedAds, mechaTrial, newAdRewardRequest, persistAdReward, stormTrial,
   type AdPlacement, type AdRewardRequest, type DurableAdState, type RewardedAds,
 } from './Ads'
 import {
   GameFunnel, trackAd, trackAdFreeClaim, trackAssetsError, trackAssetsLoaded, trackEndlessFinish, trackEndlessStageClear,
-  trackClearTime, trackIap, trackLevelClear, trackLevelStart, trackLevelTimeup, trackMechaSkinToggle, trackNeedleExposed, trackPage, trackSkillBuy,
+  trackClearTime, trackIap, trackLevelClear, trackLevelStart, trackLevelTimeup, trackMechaSkinToggle, trackNeedleExposed, trackPage, trackSkillBuy, trackStormVacuumToggle,
 } from './Analytics'
 import {
-  AD_FREE_PRODUCT, H5IapClient, MECHA_SKIN_PRODUCT, type IapPayOutcome, type IapProduct,
+  AD_FREE_PRODUCT, H5IapClient, MECHA_SKIN_PRODUCT, STORM_VACUUM_PRODUCT, type IapPayOutcome, type IapProduct,
 } from './Iap'
 import {
   BOOM_CFG, CAMERA_CFG, DISASTER_DATA, ENDLESS_CFG, HAY_CFG, LEVELS, SCENES, SKILL_TREE, TOOLS,
@@ -20,7 +20,9 @@ import { EndlessRun, type GuideCardView } from './game/modes'
 import {
   LEGACY_LEADERBOARD_KEY, ProfileStore, recordModeOf, RunTracker, TITLE_BY_ID, type ClearOutcome,
 } from './game/profile'
+import { RelicStore } from './game/relics'
 import { GameSession } from './game/session'
+import { dailyDateKey, dailySpec } from './game/storm_season'
 import type { PlayerInput } from './game/systems'
 import { Sfx, type SfxName } from './Sfx'
 import { DomUi, type GameSettings, type UiPage, type WorldProjectedTag } from './ui/DomUi'
@@ -34,6 +36,7 @@ const AD_LEDGER_KEY = 'needle-haystack.v2.adledger'
 
 const SAVABLE_LEVELS = [
   'barn_test', 'barn_main', 'barn_boom',
+  'treasure_main', 'treasure_boom', 'daily_challenge',
   'farm_main', 'farm_boom',
   'escape_field', 'siege_classic', 'siege_boom',
   'disaster_v1', 'straw_monster',
@@ -61,6 +64,7 @@ const DEFAULT_SETTINGS: GameSettings = {
   layout: 'auto',
   renderMode: 'standard',
   mechaSkin: true,
+  stormVacuum: true,
 }
 
 @_decorator.ccclass('NeedleGame')
@@ -70,6 +74,10 @@ export class Boot extends Component {
   private domUi!: DomUi
   // Local "my records" + titles (replaces the old local leaderboard; 233 H5 has no cloud ranking).
   private readonly profile = new ProfileStore({
+    getItem: key => sys.localStorage.getItem(key),
+    setItem: (key, value) => sys.localStorage.setItem(key, value),
+  })
+  private readonly relics = new RelicStore({
     getItem: key => sys.localStorage.getItem(key),
     setItem: (key, value) => sys.localStorage.setItem(key, value),
   })
@@ -236,10 +244,13 @@ export class Boot extends Component {
       onWatchEndlessRevive: () => { void this.watchEndlessRevive() },
       onWatchDisasterAid: offerId => { void this.watchDisasterAid(offerId) },
       onWatchMechaTrial: () => { void this.watchMechaTrial() },
+      onWatchStormTrial: () => { void this.watchStormTrial() },
       onCancelAdWait: () => this.cancelActiveAd(),
       onBuyAdFree: () => { void this.buyAdFreePass() },
       onBuyMechaSkin: () => { void this.buyMechaSkin() },
+      onBuyStormVacuum: () => { void this.buyStormVacuum() },
       onToggleMechaSkin: enabled => this.toggleMechaSkin(enabled),
+      onToggleStormVacuum: enabled => this.toggleStormVacuum(enabled),
       onRetryIapInit: () => { void this.refreshIap(true) },
       onCloseAdFreeDialog: () => this.closeAdFreeDialog(),
 
@@ -546,13 +557,26 @@ export class Boot extends Component {
     return !this.iapAuthRefreshQueued && this.iap.hasMechaSkin
   }
 
+  private hasStormVacuum(): boolean {
+    return !this.iapAuthRefreshQueued && this.iap.hasStormVacuum
+  }
+
   private isMechaSkinEnabled(): boolean {
     return this.hasMechaSkin() && (this.settings.mechaSkin ?? true)
+  }
+
+  private isStormVacuumEnabled(): boolean {
+    return this.hasStormVacuum() && (this.settings.stormVacuum ?? true)
   }
 
   private syncRunMecha(autoEquipOnUnlock = false) {
     if (!this.run) return
     this.run.syncPermanentMecha(this.isMechaSkinEnabled(), autoEquipOnUnlock)
+  }
+
+  private syncRunStorm(autoEquipOnUnlock = false) {
+    if (!this.run) return
+    this.run.syncPermanentStorm(this.isStormVacuumEnabled(), autoEquipOnUnlock)
   }
 
   private toggleMechaSkin(enabled: boolean) {
@@ -565,18 +589,33 @@ export class Boot extends Component {
     this.domUi?.invalidate()
   }
 
+  private toggleStormVacuum(enabled: boolean) {
+    this.settings = { ...this.settings, stormVacuum: enabled }
+    this.persistSettings()
+    trackStormVacuumToggle(enabled)
+    this.syncRunStorm(enabled)
+    this.saveCurrent()
+    this.showToast(enabled ? '已启用「飓风吸草器 · 烈焰龙卷」开局特权' : '已关闭「飓风吸草器」开局自动配发', 2.5)
+    this.domUi?.invalidate()
+  }
+
   private async refreshIap(showFeedback = false, forceLogin = false) {
     this.iapAuthRefreshQueued = false
     const status = await this.iap.ensureReady(forceLogin || showFeedback)
     if (!this.isValid) return
     this.syncRunMecha(false)
+    this.syncRunStorm(false)
     if (status !== 'ready' && this.paidAwaitingAccount) this.showIapOutcome(this.paidAwaitingAccount)
     if (showFeedback && !this.paidAwaitingAccount) {
       if (status === 'ready') {
         this.iapNotice = this.hasAdFreePass()
-          ? '当前账号的永久免广告卡（含超载蓝焰皮肤）已开通。'
+          ? '当前账号的永久免广告卡（含超载蓝焰与飓风吸草器）已开通。'
+          : this.hasMechaSkin() && this.hasStormVacuum()
+          ? `当前账号已解锁两把超级武器，也可随时开通 ${AD_FREE_PRODUCT.priceText} 永久免广告卡。`
           : this.hasMechaSkin()
           ? `当前账号已解锁「超载蓝焰」，也可随时开通 ${AD_FREE_PRODUCT.priceText} 永久免广告卡。`
+          : this.hasStormVacuum()
+          ? `当前账号已解锁「飓风吸草器」，也可随时开通 ${AD_FREE_PRODUCT.priceText} 永久免广告卡。`
           : '233 支付环境已就绪，可正常购买。'
       }
       else if (status === 'login_failed') this.iapNotice = '233 账号登录失败，请重新打开游戏后再试。'
@@ -594,10 +633,16 @@ export class Boot extends Component {
       this.iapNoticeUid = this.iap.uid
     }
     this.syncRunMecha(false)
+    this.syncRunStorm(false)
     if (this.paidAwaitingAccount && this.iap.readyStatus === 'ready') {
       const paid = this.paidAwaitingAccount
       this.paidAwaitingAccount = null
-      const ownedNow = paid.productCode === MECHA_SKIN_PRODUCT.productCode ? this.hasMechaSkin() : this.hasAdFreePass()
+      const ownedNow =
+        paid.productCode === MECHA_SKIN_PRODUCT.productCode
+          ? this.hasMechaSkin()
+          : paid.productCode === STORM_VACUUM_PRODUCT.productCode
+          ? this.hasStormVacuum()
+          : this.hasAdFreePass()
       if (paid.uid === this.iap.uid && ownedNow) this.showIapOutcome(paid)
     }
     if (outcome && !this.iapAuthRefreshQueued &&
@@ -609,8 +654,9 @@ export class Boot extends Component {
     if (this.notice === this.iapNotice) this.notice = ''
     if (
       this.toastText === '永久免广告卡已开通，所有激励奖励免看直接领！' ||
-      this.toastText === '永久免广告卡已开通，并获赠「超载蓝焰」超级武器！' ||
+      this.toastText === '永久免广告卡已开通，并获赠「超载蓝焰」与「飓风吸草器」两把超级武器！' ||
       this.toastText === '「超载蓝焰 · 焚烧器」已永久解锁并装备！' ||
+      this.toastText === '「飓风吸草器 · 烈焰龙卷」已永久解锁并装备！' ||
       this.toastText === '支付已成功，账号同步暂未完成，请重试连接。'
     ) {
       this.toastUntil = 0
@@ -637,17 +683,32 @@ export class Boot extends Component {
     this.notice = outcome.message
     if (outcome.kind === 'success') {
       this.paidAwaitingAccount = null
-      if (this.settings.mechaSkin === false) {
+      let changedSettings = false
+      if (this.settings.mechaSkin === false && outcome.productCode !== STORM_VACUUM_PRODUCT.productCode) {
         this.settings = { ...this.settings, mechaSkin: true }
-        this.persistSettings()
+        changedSettings = true
       }
-      this.syncRunMecha(true)
+      if (this.settings.stormVacuum === false && outcome.productCode !== MECHA_SKIN_PRODUCT.productCode) {
+        this.settings = { ...this.settings, stormVacuum: true }
+        changedSettings = true
+      }
+      if (changedSettings) this.persistSettings()
+      if (outcome.productCode === STORM_VACUUM_PRODUCT.productCode) {
+        this.syncRunStorm(true)
+      } else if (outcome.productCode === MECHA_SKIN_PRODUCT.productCode) {
+        this.syncRunMecha(true)
+      } else {
+        this.syncRunStorm(false)
+        this.syncRunMecha(true)
+      }
       this.saveCurrent()
       this.sfx?.play('confirm')
       const toast =
         outcome.productCode === MECHA_SKIN_PRODUCT.productCode
           ? '「超载蓝焰 · 焚烧器」已永久解锁并装备！'
-          : '永久免广告卡已开通，并获赠「超载蓝焰」超级武器！'
+          : outcome.productCode === STORM_VACUUM_PRODUCT.productCode
+          ? '「飓风吸草器 · 烈焰龙卷」已永久解锁并装备！'
+          : '永久免广告卡已开通，并获赠「超载蓝焰」与「飓风吸草器」两把超级武器！'
       this.showToast(toast, 4.0)
     }
     this.domUi?.invalidate()
@@ -666,6 +727,10 @@ export class Boot extends Component {
 
   private async buyMechaSkin() {
     await this.buyIapProduct(MECHA_SKIN_PRODUCT)
+  }
+
+  private async buyStormVacuum() {
+    await this.buyIapProduct(STORM_VACUUM_PRODUCT)
   }
 
   private async buyIapProduct(product: IapProduct) {
@@ -713,7 +778,12 @@ export class Boot extends Component {
         this.iapFlowOrderContext.set(outcome.cpOrderId, context)
       }
     }
-    const prod = outcome.productCode === MECHA_SKIN_PRODUCT.productCode ? MECHA_SKIN_PRODUCT : AD_FREE_PRODUCT
+    const prod =
+      outcome.productCode === MECHA_SKIN_PRODUCT.productCode
+        ? MECHA_SKIN_PRODUCT
+        : outcome.productCode === STORM_VACUUM_PRODUCT.productCode
+        ? STORM_VACUUM_PRODUCT
+        : AD_FREE_PRODUCT
     this.funnel.purchase(outcome.kind, context.source, Math.max(0, Date.now() - context.startedAt))
     if (outcome.kind !== 'busy' && outcome.kind !== 'owned') {
       trackIap(outcome.kind === 'storage_error' ? 'error' : outcome.kind, prod.productCode, prod.price)
@@ -820,7 +890,10 @@ export class Boot extends Component {
   private enterLevel(levelId: string, fresh: boolean) {
     this.funnel.chooseMode(levelId)
     this.endlessRun = null
-    const existing = !fresh ? this.saves[levelId] : null
+    const isDaily = Boolean(LEVELS[levelId]?.daily)
+    const today = isDaily ? dailyDateKey() : 0
+    const rawExisting = !fresh ? this.saves[levelId] : null
+    const existing = isDaily && rawExisting && rawExisting.daily?.dateKey !== today ? null : rawExisting
     let session: GameSession
     let restored = false
     try {
@@ -828,14 +901,22 @@ export class Boot extends Component {
         session = GameSession.fromSnapshot(existing)
         restored = true
       } else {
+        const dSpec = isDaily ? dailySpec(today) : null
         session = new GameSession({
           levelId,
-          seed: freshSeed(),
+          seed: dSpec ? dSpec.seed : freshSeed(),
           ranked: !fresh ? false : true,
+          dateKey: dSpec ? dSpec.dateKey : undefined,
         })
       }
     } catch {
-      session = new GameSession({ levelId, seed: freshSeed(), ranked: true })
+      const dSpec = isDaily ? dailySpec(today) : null
+      session = new GameSession({
+        levelId,
+        seed: dSpec ? dSpec.seed : freshSeed(),
+        ranked: true,
+        dateKey: dSpec ? dSpec.dateKey : undefined,
+      })
       restored = false
     }
 
@@ -843,6 +924,7 @@ export class Boot extends Component {
     this.run = session
     this.resetAutoSaveState()
     this.syncRunMecha(false)
+    this.syncRunStorm(false)
     this.shouts.length = 0
     this.toastText = ''
     this.world.reset()
@@ -896,6 +978,7 @@ export class Boot extends Component {
         this.run = stSession
         this.resetAutoSaveState()
         this.syncRunMecha(false)
+        this.syncRunStorm(false)
         this.world.reset()
         this.shownStraws = stSession.displayRemaining()
         this.nextCountRefresh = 0
@@ -922,6 +1005,7 @@ export class Boot extends Component {
     this.run = stSession
     this.resetAutoSaveState()
     this.syncRunMecha(false)
+    this.syncRunStorm(false)
     this.shouts.length = 0
     this.toastText = ''
     this.world.reset()
@@ -948,6 +1032,7 @@ export class Boot extends Component {
     this.run = nextSession
     this.resetAutoSaveState()
     this.syncRunMecha(false)
+    this.syncRunStorm(false)
     this.world.reset()
     this.shownStraws = nextSession.displayRemaining()
     this.nextCountRefresh = 0
@@ -971,6 +1056,7 @@ export class Boot extends Component {
     this.run = retrySession
     this.resetAutoSaveState()
     this.syncRunMecha(false)
+    this.syncRunStorm(false)
     this.world.reset()
     this.shownStraws = retrySession.displayRemaining()
     this.nextCountRefresh = 0
@@ -1467,6 +1553,29 @@ export class Boot extends Component {
     )
   }
 
+  private async watchStormTrial() {
+    if (!this.run || !this.run.supportsStorm()) {
+      this.funnel.rewardRejected('not_ready', stormTrial)
+      return
+    }
+    if (
+      this.hasStormVacuum() ||
+      this.run.stormTrialUsed ||
+      this.run.stormTrialSec > 0 ||
+      (this.run.eco.owned('T06') && this.run.eco.owned('W01'))
+    ) {
+      this.funnel.rewardRejected('limit', stormTrial)
+      return
+    }
+    await this.runRewardedAdFlow(
+      stormTrial,
+      60,
+      target => target.activateStormTrial(60),
+      '「飓风吸草器 · 烈焰龙卷」60 秒试玩已激活！',
+      'playing',
+    )
+  }
+
   // ==================== App Visibility & DOM Input ====================
   private onHide() {
     this.funnel.background()
@@ -1596,7 +1705,7 @@ export class Boot extends Component {
         if (this.pcAutoFire) this.pressedFire = true
       } else if (code === 'KeyB') {
         this.openBonusModal()
-      } else if (code >= 'Digit1' && code <= 'Digit6') {
+      } else if (code >= 'Digit1' && code <= 'Digit7') {
         const idx = Number(code.slice(5)) - 1
         const tool = TOOLS[idx]
         if (tool && this.run.equip(tool.id)) {
@@ -1863,6 +1972,36 @@ export class Boot extends Component {
       }
     }
 
+    // 3b. Exposed Treasure Curios & Rusty Decoys
+    if (run.treasure) {
+      for (const curio of run.treasure.curios) {
+        if (curio.state !== 'exposed') continue
+        const proj = this.world.projectToScreen(curio.x, curio.y + 0.55, curio.z, vw, vh)
+        if (proj.front) {
+          tags.push({
+            key: 'curio_' + curio.id,
+            x: proj.x,
+            y: proj.y,
+            text: '🏺 传家奇物盲盒 · 拾取',
+            tone: 'gold',
+          })
+        }
+      }
+      for (const decoy of run.treasure.decoys) {
+        if (decoy.state !== 'exposed') continue
+        const proj = this.world.projectToScreen(decoy.x, decoy.y + 0.45, decoy.z, vw, vh)
+        if (proj.front) {
+          tags.push({
+            key: 'decoy_' + decoy.id,
+            x: proj.x,
+            y: proj.y,
+            text: `🔩 ${decoy.name} · 引爆清理`,
+            tone: 'cream',
+          })
+        }
+      }
+    }
+
     // 4. Floating animal / parade shouts
     for (const sh of this.shouts) {
       const proj = this.world.projectToScreen(sh.x, sh.y + 0.45 + sh.age * 0.7, sh.z, vw, vh)
@@ -1895,6 +2034,8 @@ export class Boot extends Component {
       adFreeOwned: this.hasAdFreePass(),
       mechaOwned: this.hasMechaSkin(),
       mechaEnabled: this.settings.mechaSkin ?? true,
+      stormOwned: this.hasStormVacuum(),
+      stormEnabled: this.settings.stormVacuum ?? true,
       iapStatus: this.iap.readyStatus,
       iapPending: this.iapPending,
       iapRecovery: this.iap.recovery,
@@ -1904,6 +2045,7 @@ export class Boot extends Component {
       endlessRun: this.endlessRun,
       run: this.run,
       profile: this.profile,
+      relics: this.relics,
       clearInfo: this.page === 'result' && this.run && this.lastClear?.runId === this.run.runId ? this.lastClear : null,
       shownStraws: this.shownStraws,
       guideCard,
@@ -2002,7 +2144,7 @@ export class Boot extends Component {
       if (run.guide) this.funnel.guide(run.guide.done)
 
       const tDef = run.toolDef()
-      firingNow = Boolean(tDef.fire && tDef.cadence === null && fireHeld && run.tools.switchTimer <= 0)
+      firingNow = Boolean((tDef.fire || tDef.wind) && tDef.cadence === null && fireHeld && run.tools.switchTimer <= 0)
       this.sfx.setFlame(firingNow)
 
       // Effects, audio and autosave must never stop the result switch below.
@@ -2051,6 +2193,19 @@ export class Boot extends Component {
             if (!this.hasMechaSkin()) {
               this.showToast(`超载蓝焰 60 秒试玩已结束，商店仅 ${MECHA_SKIN_PRODUCT.priceText} 即可永久解锁！`, 4.2)
             }
+          } else if (ev.type === 'StormTrialEnded') {
+            this.syncRunStorm(false)
+            if (!this.hasStormVacuum()) {
+              this.showToast(`飓风吸草器 60 秒试玩已结束，商店仅 ${STORM_VACUUM_PRODUCT.priceText} 即可永久解锁！`, 4.2)
+            }
+          } else if (ev.type === 'RelicFound') {
+            const res = this.relics.unlock(ev.relicId)
+            const tag = res?.isNew ? '【新图鉴】' : ''
+            this.showToast(`${ev.icon || '🏺'} 发现传家奇物 ${tag}「${ev.name}」+${ev.coins} 金币（${ev.foundCount}/${ev.total}）`, 4.0)
+          } else if (ev.type === 'DecoyBlasted') {
+            this.showToast(`💥 炸碎生锈废铁「${ev.name}」+${ev.coins} 金币`, 2.6)
+          } else if (ev.type === 'TornadoSpawned') {
+            this.showToast(ev.reason === 'combo' ? '🔥🌪 余烬联动！掀起移动烈焰龙卷！' : '🔥🌪 暴风蓄满！烈焰龙卷出击！', 2.4)
           }
         }
 

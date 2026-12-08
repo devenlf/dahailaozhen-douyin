@@ -51,7 +51,7 @@ const clear = (store, over = {}) => store.recordClear({
     assert.ok(t.desc && t.name, t.id)
     if (t.hidden) assert.ok(t.hint, `${t.id} hidden title needs a hint`)
   }
-  assert.equal(RECORD_MODES.length, 11)
+  assert.equal(RECORD_MODES.length, 14)
   // Nothing unlocks on a fresh profile.
   const s = new ProfileStore(memStorage())
   assert.deepEqual(s.checkTitles(), [])

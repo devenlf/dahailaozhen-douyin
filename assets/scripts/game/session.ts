@@ -17,6 +17,10 @@ import {
   Economy, Loot, Needle, Player, Tools,
   type EconomySnapshot, type EffectiveToolDef, type PlayerInput,
 } from './systems'
+import {
+  applyDailyStart, DAILY_MUTATOR_BY_ID, StormSystem, TreasureHunt,
+  type DailyState, type DetectorSignal,
+} from './storm_season'
 import type { DurableAdState } from '../Ads'
 
 /** Maker views.needleGoal: where to go next once the needle matters (direction is relative to view). */
@@ -72,11 +76,14 @@ export class GameSession {
   readonly crates: Crates
   readonly chestBonus: ChestBonus
   readonly boom: BoomState | null
+  readonly storm: StormSystem
 
   escape: EscapeController | null = null
   siege: SiegeController | null = null
   monster: MonsterController | null = null
   disaster: DisasterController | null = null
+  treasure: TreasureHunt | null = null
+  daily: DailyState | null = null
   guide: Guide | null = null
   tutorial: Tutorial | null = null
   adSource: EndlessRun | null = null
@@ -132,7 +139,7 @@ export class GameSession {
 
   cannon = { charges: SKILL_TREE.cannon.charges as number, timer: 0 }
   auraTimer = 0
-  detector: { band: number; dist: number } | null = null
+  detector: DetectorSignal | null = null
   detTimer = 0
 
   mechaActive = false
@@ -140,6 +147,13 @@ export class GameSession {
   mechaTrialUsed = false
   mechaTempGrant = false
   mechaPrevTool = 'T00'
+
+  stormActive = false
+  stormTrialSec = 0
+  stormTrialUsed = false
+  stormTempGrantT06 = false
+  stormTempGrantW01 = false
+  stormPrevTool = 'T00'
 
   plasmaCooldown = 0
   private plasmaSeq = 1
@@ -172,6 +186,7 @@ export class GameSession {
     restore?: boolean
     ranked?: boolean
     tutorialDone?: string[]
+    dateKey?: number
   }) {
     this.levelId = LEVELS[opts.levelId] ? opts.levelId : 'barn_main'
     this.level = LEVELS[this.levelId]
@@ -215,6 +230,8 @@ export class GameSession {
     this.crates.loot = this.loot
     this.crates.configure(this.level)
     this.chestBonus = new ChestBonus()
+    this.storm = new StormSystem(this.grid, this.seed, this.venue.walls)
+    if (this.level.treasure) this.treasure = new TreasureHunt(this)
 
     if (this.level.boom) {
       this.boom = new BoomState()
@@ -250,6 +267,8 @@ export class GameSession {
         this.crates.placeFixed(this.level, this.needle)
         this.crates.placeRaised(this.level)
         this.crates.placeTimers(this.level, this.needle, this.venue)
+        if (this.treasure) this.treasure.place(this.needle)
+        if (this.level.daily) applyDailyStart(this, opts.dateKey)
       }
       this.player.teleport(sp.x, sp.y, sp.z, sp.yaw)
     }
@@ -278,7 +297,10 @@ export class GameSession {
   }
 
   boomCoinMul(): number {
-    return this.boom ? this.boom.coinMul() : 1
+    let mul = this.boom ? this.boom.coinMul() : 1
+    const mut = this.daily ? DAILY_MUTATOR_BY_ID[this.daily.mutatorId] : undefined
+    if (mut?.coinMul) mul = Math.round(mul * mut.coinMul)
+    return mul
   }
 
   totalCoinMul(): number {
@@ -289,6 +311,8 @@ export class GameSession {
     return (
       this.levelId === 'barn_main' ||
       this.levelId === 'farm_main' ||
+      this.levelId === 'treasure_main' ||
+      this.levelId === 'daily_challenge' ||
       this.levelId === 'siege_classic' ||
       Boolean(this.boom && this.boom.complete())
     )
@@ -359,6 +383,50 @@ export class GameSession {
     this.mechaTempGrant = !this.eco.owned('T05')
     if (this.mechaTempGrant) this.eco.grant('T05')
     this.eco.equip('T05')
+    this.tools.sync()
+    return true
+  }
+
+  supportsStorm(): boolean {
+    return !this.level.tutorial && !this.level.escape
+  }
+
+  isStormActive(): boolean {
+    return this.supportsStorm() && (this.stormActive || this.stormTrialSec > 0)
+  }
+
+  syncPermanentStorm(ownedAndEnabled: boolean, autoEquipOnUnlock = false) {
+    if (!this.supportsStorm()) {
+      this.stormActive = false
+      return
+    }
+    this.stormActive = ownedAndEnabled
+    if (ownedAndEnabled) {
+      if (this.stormTempGrantT06 || this.stormTempGrantW01) {
+        this.stormTempGrantT06 = false
+        this.stormTempGrantW01 = false
+        this.stormTrialSec = 0
+      }
+      const newlyGrantedT06 = !this.eco.owned('T06')
+      if (newlyGrantedT06) this.eco.grant('T06')
+      if (!this.eco.owned('W01')) this.eco.grant('W01')
+      if (autoEquipOnUnlock) {
+        this.eco.equip('T06')
+        this.tools.sync()
+      }
+    }
+  }
+
+  activateStormTrial(durationSec = 60): boolean {
+    if (!this.supportsStorm() || this.stormTrialUsed || this.stormTrialSec > 0) return false
+    this.stormTrialUsed = true
+    this.stormTrialSec = durationSec
+    this.stormPrevTool = this.eco.equipped
+    this.stormTempGrantT06 = !this.eco.owned('T06')
+    this.stormTempGrantW01 = !this.eco.owned('W01')
+    if (this.stormTempGrantT06) this.eco.grant('T06')
+    if (this.stormTempGrantW01) this.eco.grant('W01')
+    this.eco.equip('T06')
     this.tools.sync()
     return true
   }
@@ -896,7 +964,7 @@ export class GameSession {
     return h
   }
 
-  private applyHit(hit: RayHit, dx: number, dy: number, dz: number, tool: EffectiveToolDef, ticks: number, src: string) {
+  private applyHit(hit: RayHit, dx: number, dy: number, dz: number, tool: EffectiveToolDef, ticks: number, src: string): number {
     if (this.escape && tool.fire) this.escape.registerHit(hit)
     const push = Math.min(tool.radiusM * 0.6, 0.15)
     const cx = hit.x + dx * push, cy = hit.y + dy * push, cz = hit.z + dz * push
@@ -912,6 +980,7 @@ export class GameSession {
         r: tool.radiusM, cx, cy, cz, reach,
       })
     }
+    return removed
   }
 
   fixedStep(dt: number, input: PlayerInput) {
@@ -954,10 +1023,13 @@ export class GameSession {
       const tp = this.crates.touchPickup(p.x, p.y, p.z)
       if (tp) took = this.takePickup(tp) !== null
     }
+    if (this.treasure && !took) {
+      took = this.treasure.step(ox, oy, oz, dx, dy, dz, hit?.t, Boolean(input.interactPressed), Boolean(input.firePressed), e => this.events.push(e))
+    }
 
     // Crate check
     const crHit = this.crates.rayHit(ox, oy, oz, dx, dy, dz, SKILL_TREE.crates.breakRange)
-    const crate = !this.aimPickup && crHit && (!hit || crHit.t <= hit.t + 0.25) ? crHit.crate : null
+    const crate = !this.aimPickup && !this.treasure?.aim && crHit && (!hit || crHit.t <= hit.t + 0.25) ? crHit.crate : null
     this.aimCrate = crate
     if (crate && !took && (input.firePressed || input.interactPressed || (input.fireHeld && tool.cadence === null))) {
       this.openCrate(crate)
@@ -976,12 +1048,14 @@ export class GameSession {
     this.aim2 = null
     this.sideAims = []
     if (this.monster) {
-      this.monster.fireStep(dt, Boolean(tool.fire && input.fireHeld && this.tools.switchTimer <= 0), ox, oy, oz, dx, dy, dz, tool.rangeM)
+      this.monster.fireStep(dt, Boolean((tool.fire || tool.wind) && input.fireHeld && this.tools.switchTimer <= 0), ox, oy, oz, dx, dy, dz, tool.rangeM)
     }
 
     if (hit && ticks > 0) {
-      const src = tool.fire ? 'fire' : 'hand'
-      this.applyHit(hit, dx, dy, dz, tool, ticks, src)
+      const src = tool.fire ? 'fire' : tool.wind ? 'wind' : 'hand'
+      const remMain = this.applyHit(hit, dx, dy, dz, tool, ticks, src)
+      if (tool.fire && remMain > 0) this.storm.recordFireHit(hit.x, hit.y, hit.z)
+      if (tool.wind && remMain > 0) this.storm.onWindHit(hit, dx, dz, remMain, this.eco.level('W01'))
       const hl = Math.hypot(dx, dz)
       const rx = hl > 1e-4 ? dz / hl : 1
       const rz = hl > 1e-4 ? -dx / hl : 0
@@ -995,10 +1069,11 @@ export class GameSession {
         const h2 = this.subRay(ox, oy, oz, hit.x - rx * off, hit.y, hit.z - rz * off, tool.rangeM + 0.5)
         if (h2) {
           this.aim2 = h2
-          this.applyHit(h2, h2.dx || dx, h2.dy || dy, h2.dz || dz, tool, ticks, 'fire')
+          const rem2 = this.applyHit(h2, h2.dx || dx, h2.dy || dy, h2.dz || dz, tool, ticks, src)
+          if (tool.wind && rem2 > 0) this.storm.onWindHit(h2, h2.dx || dx, h2.dz || dz, rem2, this.eco.level('W01'))
         }
       }
-      if (star && tool.fire) {
+      if (star && (tool.fire || tool.wind)) {
         const sideTicks = Math.max(1, Math.round(ticks * 0.25))
         const off = tool.radiusM * 1.3 + 0.2
         const dirs: Point3[] = [[rx, 0, rz], [-rx, 0, -rz], [ux, uy, uz], [-ux, -uy, -uz]]
@@ -1006,7 +1081,7 @@ export class GameSession {
           const hs = this.subRay(ox, oy, oz, hit.x + o[0] * off, hit.y + o[1] * off, hit.z + o[2] * off, tool.rangeM + 0.8)
           if (hs) {
             this.sideAims.push(hs)
-            this.applyHit(hs, hs.dx || dx, hs.dy || dy, hs.dz || dz, tool, sideTicks, 'fire')
+            this.applyHit(hs, hs.dx || dx, hs.dy || dy, hs.dz || dz, tool, sideTicks, src)
           }
         }
       }
@@ -1055,7 +1130,9 @@ export class GameSession {
     // Animal Cannon
     if (this.cannonReady()) {
       if (this.cannon.charges < SKILL_TREE.cannon.charges) {
-        this.cannon.timer += dt * (this.crates.hasBuff('B04') ? 6 : 1)
+        const dailyMut = this.daily ? DAILY_MUTATOR_BY_ID[this.daily.mutatorId] : undefined
+        const cMul = (this.crates.hasBuff('B04') ? 6 : 1) * (dailyMut?.cannonRateMul || 1)
+        this.cannon.timer += dt * cMul
         if (this.cannon.timer >= SKILL_TREE.cannon.recharge) {
           this.cannon.timer -= SKILL_TREE.cannon.recharge
           this.cannon.charges += 1
@@ -1068,6 +1145,13 @@ export class GameSession {
         if (!res.ok) this.events.push({ type: 'CannonEmpty', reason: res.reason })
       }
     }
+
+    // 1.1 Storm Vacuum Pull & Fire Tornadoes
+    if (tool.wind && this.tools.firing) {
+      this.storm.pullPickupsAndCoins(dt, p.x, p.y, p.z, this.crates.pickups, this.loot.coins, tool.magnetR)
+    }
+    this.storm.update(dt, (tx, ty, tz, tr, tt, src) => this.clear(tx, ty, tz, tr, tt, undefined, src, 0, -1, 0).removed)
+    for (const e of this.storm.popEvents()) this.events.push(e)
 
     // Overload Blue-Flame Plasma Cannon (10s CD)
     if (this.plasmaCooldown > 0) {
@@ -1093,7 +1177,10 @@ export class GameSession {
     // Magnet & Coins
     let magnet = this.loot.cfg.magnetRadius
     if (this.eco.level('M02') > 0) magnet += SKILL_TREE.aura.magnetBonus
-    if (this.crates.hasBuff('B02')) magnet = 8
+    if (tool.wind) magnet = Math.max(magnet, this.tools.firing ? (tool.magnetR || 9.0) : magnet + SKILL_TREE.wind.passiveMagnetBonus)
+    const dailyMut = this.daily ? DAILY_MUTATOR_BY_ID[this.daily.mutatorId] : undefined
+    if (dailyMut?.magnetBonus) magnet += dailyMut.magnetBonus
+    if (this.crates.hasBuff('B02')) magnet = Math.max(magnet, 8)
     const earnedBefore = this.eco.earned
     this.loot.update(dt, p.x, p.y, p.z, magnet, this.playTime)
     for (const e of this.loot.popEvents()) this.events.push(e)
@@ -1131,15 +1218,21 @@ export class GameSession {
 
     if (this.monster) this.monster.update(dt)
 
-    // M03 Metal Detector
-    if (!this.escape && this.eco.level('M03') > 0 && (this.needle.state === 'buried' || this.needle.state === 'exposed')) {
+    // M03 Metal Detector (+ M04 Sonar Filter in Treasure Hunt)
+    if (!this.escape && this.eco.level('M03') > 0 && (this.needle.state === 'buried' || this.needle.state === 'exposed' || this.treasure !== null)) {
       this.detTimer -= dt
       if (this.detTimer <= 0) {
         this.detTimer = SKILL_TREE.detector.refresh
-        const d = Math.hypot(this.needle.x - p.x, this.needle.y - (p.y + 1.0), this.needle.z - p.z)
-        const b = SKILL_TREE.detector.bands
-        const band = d <= b[0] ? 4 : d <= b[1] ? 3 : d <= b[2] ? 2 : 1
-        this.detector = { band, dist: d }
+        if (this.treasure) {
+          this.detector = this.treasure.detectorSignal(p.x, p.y, p.z, this.eco.level('M04') > 0)
+        } else if (this.needle.state === 'buried' || this.needle.state === 'exposed') {
+          const d = Math.hypot(this.needle.x - p.x, this.needle.y - (p.y + 1.0), this.needle.z - p.z)
+          const b = SKILL_TREE.detector.bands
+          const band = d <= b[0] ? 4 : d <= b[1] ? 3 : d <= b[2] ? 2 : 1
+          this.detector = { band, dist: d, kind: 'needle', label: '金针信号', filtered: this.eco.level('M04') > 0 }
+        } else {
+          this.detector = null
+        }
       }
     } else {
       this.detector = null
@@ -1170,6 +1263,25 @@ export class GameSession {
       }
     }
 
+    if (this.stormTrialSec > 0 && this.state === 'playing') {
+      this.stormTrialSec = Math.max(0, this.stormTrialSec - dt)
+      if (this.stormTrialSec <= 0) {
+        if (!this.stormActive) {
+          if (this.stormTempGrantT06) delete this.eco.levels.T06
+          if (this.stormTempGrantW01) delete this.eco.levels.W01
+          if (this.eco.equipped === 'T06' && !this.eco.owned('T06')) {
+            const fallback = this.eco.owned(this.stormPrevTool) ? this.stormPrevTool : 'T00'
+            this.eco.equip(fallback)
+            this.tools.sync()
+          }
+        }
+        this.stormTempGrantT06 = false
+        this.stormTempGrantW01 = false
+        this.wantSave = true
+        this.events.push({ type: 'StormTrialEnded' })
+      }
+    }
+
     this.autosaveTimer += dt
     if (this.autosaveTimer >= AUTOSAVE_SEC) {
       this.autosaveTimer = 0
@@ -1197,11 +1309,12 @@ export class GameSession {
     this.events.push({ type: 'TimeUp' })
   }
 
-  interactionKind(): 'pickup' | 'crate' | 'pick_needle' | 'place_needle' | 'disaster' | null {
+  interactionKind(): 'pickup' | 'crate' | 'pick_needle' | 'place_needle' | 'disaster' | 'curio' | 'decoy' | null {
     if (this.disaster && this.disaster.focus && this.disaster.ready(this.disaster.focus.id)) return 'disaster'
     if (this.canPlaceNeedle) return 'place_needle'
     if (this.canPickNeedle) return 'pick_needle'
     if (this.aimPickup) return 'pickup'
+    if (this.treasure?.aim) return this.treasure.aim.kind
     if (this.aimCrate) return 'crate'
     return null
   }
@@ -1223,6 +1336,14 @@ export class GameSession {
       mechaTrialUsed: this.mechaTrialUsed,
       mechaTempGrant: this.mechaTempGrant,
       mechaPrevTool: this.mechaPrevTool,
+    }
+    const stormTrialSnap = {
+      stormActive: this.stormActive,
+      stormTrialSec: this.stormTrialSec,
+      stormTrialUsed: this.stormTrialUsed,
+      stormTempGrantT06: this.stormTempGrantT06,
+      stormTempGrantW01: this.stormTempGrantW01,
+      stormPrevTool: this.stormPrevTool,
     }
     const adRewards = JSON.parse(JSON.stringify(this.adRewards)) as DurableAdState
     const rollbackBuffs = this.crates.captureBuffRollback()
@@ -1247,6 +1368,12 @@ export class GameSession {
       this.mechaTrialUsed = mechaSnap.mechaTrialUsed
       this.mechaTempGrant = mechaSnap.mechaTempGrant
       this.mechaPrevTool = mechaSnap.mechaPrevTool
+      this.stormActive = stormTrialSnap.stormActive
+      this.stormTrialSec = stormTrialSnap.stormTrialSec
+      this.stormTrialUsed = stormTrialSnap.stormTrialUsed
+      this.stormTempGrantT06 = stormTrialSnap.stormTempGrantT06
+      this.stormTempGrantW01 = stormTrialSnap.stormTempGrantW01
+      this.stormPrevTool = stormTrialSnap.stormPrevTool
       this.adRewards = adRewards
       this.events.length = eventCount
       rollbackBuffs()
@@ -1287,6 +1414,9 @@ export class GameSession {
       siege: this.siege ? this.siege.snapshot() : null,
       monster: this.monster ? this.monster.snapshot() : null,
       disaster: this.disaster ? this.disaster.snapshot() : null,
+      storm: this.storm.snapshot(),
+      treasure: this.treasure ? this.treasure.snapshot() : null,
+      daily: this.daily ? { ...this.daily } : null,
       guide: this.guide ? this.guide.snapshot() : null,
       tutorial: this.tutorial ? this.tutorial.snapshot() : null,
       player: this.player.snapshot(),
@@ -1298,6 +1428,13 @@ export class GameSession {
         tempGrant: this.mechaTempGrant,
         prevTool: this.mechaPrevTool,
         plasmaCd: this.plasmaCooldown,
+      },
+      stormTrial: {
+        sec: this.stormTrialSec,
+        used: this.stormTrialUsed,
+        tempGrantT06: this.stormTempGrantT06,
+        tempGrantW01: this.stormTempGrantW01,
+        prevTool: this.stormPrevTool,
       },
     }
   }
@@ -1336,6 +1473,11 @@ export class GameSession {
     if (s.siege && snap.siege) s.siege.restore(snap.siege)
     if (s.monster && snap.monster) s.monster.restore(snap.monster)
     if (s.disaster && snap.disaster) s.disaster.restore(snap.disaster)
+    if (snap.storm) s.storm.restore(snap.storm)
+    if (s.treasure && snap.treasure) s.treasure.restore(snap.treasure)
+    if (s.level.daily && snap.daily && typeof snap.daily === 'object') {
+      s.daily = { dateKey: Number(snap.daily.dateKey) || 0, mutatorId: String(snap.daily.mutatorId || '') }
+    }
     s.applyPerks()
     s.player.restore(snap.player)
     if (snap.cannon) {
@@ -1351,6 +1493,13 @@ export class GameSession {
       s.mechaTempGrant = Boolean(snap.mechaTrial.tempGrant)
       if (typeof snap.mechaTrial.prevTool === 'string') s.mechaPrevTool = snap.mechaTrial.prevTool
       s.plasmaCooldown = Math.max(0, Number(snap.mechaTrial.plasmaCd) || 0)
+    }
+    if (snap.stormTrial && typeof snap.stormTrial === 'object') {
+      s.stormTrialSec = Math.max(0, Number(snap.stormTrial.sec) || 0)
+      s.stormTrialUsed = Boolean(snap.stormTrial.used)
+      s.stormTempGrantT06 = Boolean(snap.stormTrial.tempGrantT06)
+      s.stormTempGrantW01 = Boolean(snap.stormTrial.tempGrantW01)
+      if (typeof snap.stormTrial.prevTool === 'string') s.stormPrevTool = snap.stormTrial.prevTool
     }
     s.playTime = snap.playTime || 0
     if (snap.stats) Object.assign(s.stats, snap.stats)

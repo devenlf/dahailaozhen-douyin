@@ -147,6 +147,21 @@ export class World {
   private plasmaRingMesh!: Mesh
   private matPlasmaCore!: Material
   private matPlasmaShell!: Material
+  private tornadoConeMesh!: Mesh
+  private matTornadoFire!: Material
+  private matTornadoWind!: Material
+  private readonly tornadoViews = new Map<number, { node: Node; outer: Node; inner: Node; sparkT: number }>()
+  private readonly curioViews = new Map<string, { node: Node; body: Node; beam: Node }>()
+  private readonly decoyViews = new Map<string, { node: Node }>()
+  private curioMesh!: Mesh
+  private curioBeamMesh!: Mesh
+  private decoyMesh!: Mesh
+  private matCurio!: Material
+  private matCurioBeam!: Material
+  private matDecoy!: Material
+  private readonly aliveTornadoSet = new Set<number>()
+  private readonly aliveCurioSet = new Set<string>()
+  private readonly aliveDecoySet = new Set<string>()
   private readonly hayClumps: {
     node: Node; x: number; y: number; z: number; vx: number; vy: number; vz: number;
     rx: number; ry: number; rz: number; spin: number; age: number; max: number; scale: number; bounced: number; active: boolean
@@ -500,6 +515,19 @@ export class World {
     for (let i = 0; i < 4; i++) {
       this.plasmaOrbPool.push(this.createPlasmaOrbView())
     }
+
+    // 1.1 Fire Tornado & Treasure Hunt (Curio / Rusty Decoy) shared meshes/materials
+    this.tornadoConeMesh = utils.MeshUtils.createMesh(primitives.cone(0.85, 3.4, { radialSegments: 14 }))
+    this.matTornadoFire = unlitMat(0xff7e28, undefined, false, 2)
+    this.matTornadoWind = unlitMat(0x52e0d4, undefined, false, 2)
+    this.curioMesh = utils.MeshUtils.createMesh(primitives.box({ width: 0.44, height: 0.36, length: 0.36 }))
+    this.curioBeamMesh = utils.MeshUtils.createMesh(primitives.cylinder(0.11, 0.16, 4.2, { radialSegments: 10 }))
+    this.decoyMesh = utils.MeshUtils.createMesh(primitives.box({ width: 0.42, height: 0.30, length: 0.40 }))
+    this.matCurio = unlitMat(0xd47eff)
+    this.matCurioBeam = unlitMat(0xe5a4ff, undefined, false, 2)
+    this.matDecoy = unlitMat(0x7c5138)
+    this.ownedMeshes.push(this.tornadoConeMesh, this.curioMesh, this.curioBeamMesh, this.decoyMesh)
+    this.ownedMats.push(this.matTornadoFire, this.matTornadoWind, this.matCurio, this.matCurioBeam, this.matDecoy)
   }
 
   private createPlasmaOrbView() {
@@ -596,8 +624,9 @@ export class World {
       switch (e.type) {
         case 'HayRemoved': {
           const isFire = e.fx === 'fire'
+          const isWind = e.fx === 'wind'
           const blueFlame = isFire && Boolean(run.toolDef().mechaSkin)
-          this.props.burstHay(e.x, e.y, e.z, e.nx || 0, e.ny || 1, e.nz || 0, isFire, this.mobile || this.lowQuality, blueFlame)
+          this.props.burstHay(e.x, e.y, e.z, e.nx || 0, e.ny || 1, e.nz || 0, isFire, this.mobile || this.lowQuality, blueFlame || isWind)
           if (isFire) {
             if (scorchCount < maxScorchPerFrame) {
               scorchCount++
@@ -676,7 +705,22 @@ export class World {
         case 'TimeAdded':
         case 'EscapePickup':
         case 'MonsterInterrupted':
+        case 'CurioExposed':
           sfxToPlay.push('confirm')
+          break
+        case 'RelicFound':
+          sfxToPlay.push('success')
+          this.spawnShockRing(e.x, e.y + 0.12, e.z, 1.8, [0.85, 0.52, 1.0])
+          this.props.sparksAt(e.x, e.y + 0.25, e.z, 18, 2.8, 2.2, true)
+          break
+        case 'DecoyBlasted':
+          sfxToPlay.push('explosion')
+          this.spawnShockRing(e.x, e.y + 0.1, e.z, (e.r || 1.45) * 1.2, [0.95, 0.62, 0.25])
+          this.props.debris(e.x, e.y + 0.15, e.z, 12, 'metal', 3.4)
+          break
+        case 'TornadoSpawned':
+          sfxToPlay.push('launch')
+          this.spawnShockRing(e.x, e.y + 0.1, e.z, (e.radius || 1.75) * 1.1, [1.0, 0.56, 0.20])
           break
         case 'ToolPurchased':
           sfxToPlay.push('confirm')
@@ -1479,6 +1523,88 @@ export class World {
       }
     }
 
+    // 1c. 1.1 Storm Fire Tornadoes
+    const aliveT = this.aliveTornadoSet
+    aliveT.clear()
+    for (const tor of run.storm.list) {
+      aliveT.add(tor.id)
+      let tv = this.tornadoViews.get(tor.id)
+      if (!tv) {
+        const root = new Node('Tornado_' + tor.id)
+        root.parent = this.fxRoot
+        const outer = attachRenderer(root, 'Outer', this.tornadoConeMesh, this.matTornadoFire).node
+        outer.setPosition(0, 1.7, 0)
+        outer.setRotationFromEuler(180, 0, 0)
+        const inner = attachRenderer(root, 'Inner', this.tornadoConeMesh, this.matTornadoWind).node
+        inner.setPosition(0, 1.6, 0)
+        inner.setRotationFromEuler(180, 0, 0)
+        inner.setScale(0.65, 1.05, 0.65)
+        tv = { node: root, outer, inner, sparkT: 0 }
+        this.tornadoViews.set(tor.id, tv)
+      }
+      put(tv.node, tor.x, tor.y, tor.z)
+      const s = Math.max(0.6, tor.radiusM / 1.5) * (0.92 + 0.1 * Math.sin(this.time * 18 + tor.id))
+      tv.node.setScale(s, 1.0, s)
+      tv.outer.setRotationFromEuler(180, (this.time * 420) % 360, 0)
+      tv.inner.setRotationFromEuler(180, -(this.time * 640) % 360, 0)
+      tv.sparkT -= dt
+      if (tv.sparkT <= 0) {
+        tv.sparkT = 0.08
+        this.props.sparksAt(tor.x, tor.y + 0.9, tor.z, 3, 1.8, 2.2, false)
+        this.props.debris(tor.x, tor.y + 0.6, tor.z, 2, 'hay_stalk', 2.4)
+      }
+    }
+    for (const [id, tv] of this.tornadoViews) {
+      if (!aliveT.has(id)) {
+        tv.node.destroy()
+        this.tornadoViews.delete(id)
+      }
+    }
+
+    // 1d. 1.1 Treasure Hunt Curios & Rusty Decoys
+    const aliveCurios = this.aliveCurioSet
+    aliveCurios.clear()
+    const aliveDecoys = this.aliveDecoySet
+    aliveDecoys.clear()
+    if (run.treasure) {
+      for (const curio of run.treasure.curios) {
+        if (curio.state !== 'exposed') continue
+        aliveCurios.add(curio.id)
+        let cv = this.curioViews.get(curio.id)
+        if (!cv) {
+          const root = new Node('Curio_' + curio.id)
+          root.parent = this.playspace
+          const body = attachRenderer(root, 'Chest', this.curioMesh, this.matCurio).node
+          const beam = attachRenderer(root, 'Beam', this.curioBeamMesh, this.matCurioBeam).node
+          beam.setPosition(0, 2.1, 0)
+          cv = { node: root, body, beam }
+          this.curioViews.set(curio.id, cv)
+        }
+        put(cv.node, curio.x, curio.y + 0.2 + Math.sin(this.time * 3.5 + curio.x) * 0.06, curio.z)
+        cv.body.setRotationFromEuler(0, (this.time * 75) % 360, 0)
+      }
+      for (const decoy of run.treasure.decoys) {
+        if (decoy.state !== 'exposed') continue
+        aliveDecoys.add(decoy.id)
+        let dv = this.decoyViews.get(decoy.id)
+        if (!dv) {
+          const root = new Node('Decoy_' + decoy.id)
+          root.parent = this.playspace
+          attachRenderer(root, 'Rust', this.decoyMesh, this.matDecoy)
+          dv = { node: root }
+          this.decoyViews.set(decoy.id, dv)
+        }
+        put(dv.node, decoy.x, decoy.y + 0.15, decoy.z)
+        dv.node.setRotationFromEuler(12, 34, -8)
+      }
+    }
+    for (const [id, cv] of this.curioViews) {
+      if (!aliveCurios.has(id)) { cv.node.destroy(); this.curioViews.delete(id) }
+    }
+    for (const [id, dv] of this.decoyViews) {
+      if (!aliveDecoys.has(id)) { dv.node.destroy(); this.decoyViews.delete(id) }
+    }
+
     // 2. Flashes & ShockRings
     for (const f of this.flashes) {
       if (!f.active) continue
@@ -1698,6 +1824,12 @@ export class World {
     this.animalViews.clear()
     for (const pv of this.plasmaOrbViews.values()) this.releasePlasmaOrbView(pv)
     this.plasmaOrbViews.clear()
+    for (const tv of this.tornadoViews.values()) tv.node.destroy()
+    this.tornadoViews.clear()
+    for (const cv of this.curioViews.values()) cv.node.destroy()
+    this.curioViews.clear()
+    for (const dv of this.decoyViews.values()) dv.node.destroy()
+    this.decoyViews.clear()
 
     for (const p of this.planks) { p.active = false; p.node.active = false }
     for (const hc of this.hayClumps) { hc.active = false; hc.node.active = false }

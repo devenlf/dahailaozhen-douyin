@@ -19,7 +19,7 @@ export const AD_FREE_PRODUCT = pricedProduct({
   productCode: 'ad_free_permanent',
   productName: '永久免广告卡',
   price: 290,
-  description: '一次开通，永久免看游戏内全部激励视频广告，并免费赠送「超载蓝焰 · 焚烧器」超级武器皮肤！',
+  description: '一次开通，永久免看游戏内全部激励视频广告，并免费赠送「超载蓝焰 · 焚烧器」与「飓风吸草器 · 烈焰龙卷」两把超级武器！',
 })
 
 export const MECHA_SKIN_PRODUCT = pricedProduct({
@@ -29,7 +29,14 @@ export const MECHA_SKIN_PRODUCT = pricedProduct({
   description: `钛白冰蓝涂装 + 电光蓝焰 + 专属「超载等离子炮」技能（10s 冷却），清草速率 +20%、范围 +15%、射程 +10%（买 ${AD_FREE_PRODUCT.priceText} 永久免广告卡免费赠送）。`,
 })
 
-export const IAP_PRODUCTS: readonly IapProduct[] = [AD_FREE_PRODUCT, MECHA_SKIN_PRODUCT]
+export const STORM_VACUUM_PRODUCT = pricedProduct({
+  productCode: 'storm_vacuum',
+  productName: '飓风吸草器 · 烈焰龙卷',
+  price: 190,
+  description: `永久解锁风系神器「飓风吸草器」+「烈焰龙卷」技能，9 米暴风吸金吸气泡，吸草蓄能或卷入火焰余烬自动掀起移动火龙卷（买 ${AD_FREE_PRODUCT.priceText} 永久免广告卡免费赠送）。`,
+})
+
+export const IAP_PRODUCTS: readonly IapProduct[] = [AD_FREE_PRODUCT, MECHA_SKIN_PRODUCT, STORM_VACUUM_PRODUCT]
 
 export interface IapUserInfo {
   uid: string
@@ -76,6 +83,10 @@ export interface DurableIapState {
   mechaOrderId?: string
   mechaUid?: string
   mechaGrantedAt?: number
+  stormVacuum?: boolean
+  stormOrderId?: string
+  stormUid?: string
+  stormGrantedAt?: number
   grantedOrderIds?: string[]
   pendingOrder?: LocalIapOrder
 }
@@ -176,7 +187,9 @@ export function classifyPayResult(result: unknown, cpOrderId: string, productCod
   const successMessage =
     productCode === MECHA_SKIN_PRODUCT.productCode
       ? '支付成功，「超载蓝焰 · 焚烧器」已永久解锁！'
-      : '支付成功，永久免广告卡及赠送的「超载蓝焰 · 焚烧器」已生效！'
+      : productCode === STORM_VACUUM_PRODUCT.productCode
+      ? '支付成功，「飓风吸草器 · 烈焰龙卷」已永久解锁！'
+      : '支付成功，永久免广告卡及赠送的两把超级武器（「超载蓝焰」+「飓风吸草器」）已生效！'
   switch (code) {
     case 0:
       return { kind: 'success', code: 0, cpOrderId, productCode, message: successMessage }
@@ -213,7 +226,12 @@ export function generateClientOrderId(prefix = 'dhlz'): string {
 
 export function buildClientPayInfo(product: IapProduct, uid: string): IapPayInfo {
   const safeUid = String(uid || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)
-  const prefix = product.productCode === MECHA_SKIN_PRODUCT.productCode ? 'mecha' : 'adfree'
+  const prefix =
+    product.productCode === MECHA_SKIN_PRODUCT.productCode
+      ? 'mecha'
+      : product.productCode === STORM_VACUUM_PRODUCT.productCode
+      ? 'storm'
+      : 'adfree'
   const payInfo: IapPayInfo = {
     cpOrderId: generateClientOrderId(prefix),
     productCode: product.productCode,
@@ -246,6 +264,10 @@ export function hasMechaSkinEntitlement(state: DurableIapState, uid: string): bo
   return hasAdFreeEntitlement(state, uid) || Boolean(uid && state && state.mechaBlueFlame === true && state.mechaUid === uid)
 }
 
+export function hasStormVacuumEntitlement(state: DurableIapState, uid: string): boolean {
+  return hasAdFreeEntitlement(state, uid) || Boolean(uid && state && state.stormVacuum === true && state.stormUid === uid)
+}
+
 export function persistAdFreeEntitlement(
   snapshot: DurableIapState,
   cpOrderId: string,
@@ -253,7 +275,12 @@ export function persistAdFreeEntitlement(
   write: (next: DurableIapState) => void,
 ): DurableIapState {
   if (!cpOrderId || typeof cpOrderId !== 'string') throw Error('Invalid cpOrderId')
-  if (!uid || (snapshot.adFreeUid && snapshot.adFreeUid !== uid) || (snapshot.mechaUid && snapshot.mechaUid !== uid)) {
+  if (
+    !uid ||
+    (snapshot.adFreeUid && snapshot.adFreeUid !== uid) ||
+    (snapshot.mechaUid && snapshot.mechaUid !== uid) ||
+    (snapshot.stormUid && snapshot.stormUid !== uid)
+  ) {
     throw Error('Entitlement account mismatch')
   }
   const history = Array.isArray(snapshot.grantedOrderIds) ? snapshot.grantedOrderIds : []
@@ -271,6 +298,10 @@ export function persistAdFreeEntitlement(
   draft.mechaOrderId = draft.mechaOrderId || cpOrderId
   draft.mechaUid = uid
   draft.mechaGrantedAt = draft.mechaGrantedAt || draft.adFreeGrantedAt
+  draft.stormVacuum = true
+  draft.stormOrderId = draft.stormOrderId || cpOrderId
+  draft.stormUid = uid
+  draft.stormGrantedAt = draft.stormGrantedAt || draft.adFreeGrantedAt
   draft.grantedOrderIds = nextIds
   delete draft.pendingOrder
   write(draft)
@@ -284,7 +315,12 @@ export function persistMechaSkinEntitlement(
   write: (next: DurableIapState) => void,
 ): DurableIapState {
   if (!cpOrderId || typeof cpOrderId !== 'string') throw Error('Invalid cpOrderId')
-  if (!uid || (snapshot.adFreeUid && snapshot.adFreeUid !== uid) || (snapshot.mechaUid && snapshot.mechaUid !== uid)) {
+  if (
+    !uid ||
+    (snapshot.adFreeUid && snapshot.adFreeUid !== uid) ||
+    (snapshot.mechaUid && snapshot.mechaUid !== uid) ||
+    (snapshot.stormUid && snapshot.stormUid !== uid)
+  ) {
     throw Error('Entitlement account mismatch')
   }
   const history = Array.isArray(snapshot.grantedOrderIds) ? snapshot.grantedOrderIds : []
@@ -298,6 +334,38 @@ export function persistMechaSkinEntitlement(
   draft.mechaOrderId = cpOrderId
   draft.mechaUid = uid
   draft.mechaGrantedAt = Date.now()
+  draft.grantedOrderIds = nextIds
+  delete draft.pendingOrder
+  write(draft)
+  return draft
+}
+
+export function persistStormVacuumEntitlement(
+  snapshot: DurableIapState,
+  cpOrderId: string,
+  uid: string,
+  write: (next: DurableIapState) => void,
+): DurableIapState {
+  if (!cpOrderId || typeof cpOrderId !== 'string') throw Error('Invalid cpOrderId')
+  if (
+    !uid ||
+    (snapshot.adFreeUid && snapshot.adFreeUid !== uid) ||
+    (snapshot.mechaUid && snapshot.mechaUid !== uid) ||
+    (snapshot.stormUid && snapshot.stormUid !== uid)
+  ) {
+    throw Error('Entitlement account mismatch')
+  }
+  const history = Array.isArray(snapshot.grantedOrderIds) ? snapshot.grantedOrderIds : []
+  if (hasStormVacuumEntitlement(snapshot, uid) && !snapshot.pendingOrder && (snapshot.stormOrderId === cpOrderId || history.indexOf(cpOrderId) >= 0)) {
+    return snapshot
+  }
+  const draft: DurableIapState = JSON.parse(JSON.stringify(snapshot || {}))
+  const nextIds = Array.isArray(draft.grantedOrderIds) ? draft.grantedOrderIds.slice(-15) : []
+  if (nextIds.indexOf(cpOrderId) < 0) nextIds.push(cpOrderId)
+  draft.stormVacuum = true
+  draft.stormOrderId = cpOrderId
+  draft.stormUid = uid
+  draft.stormGrantedAt = Date.now()
   draft.grantedOrderIds = nextIds
   delete draft.pendingOrder
   write(draft)
@@ -333,6 +401,11 @@ export class H5IapClient {
     return Boolean(account && !account.readError && hasMechaSkinEntitlement(account.state, this.userUid))
   }
 
+  get hasStormVacuum(): boolean {
+    const account = this.accounts.get(this.userUid)
+    return Boolean(account && !account.readError && hasStormVacuumEntitlement(account.state, this.userUid))
+  }
+
   get recovery(): IapRecovery {
     const order = this.accounts.get(this.userUid)?.state.pendingOrder
     return order?.status === 'paid' ? 'saving' : order ? 'unresolved' : 'none'
@@ -354,8 +427,10 @@ export class H5IapClient {
         if (!state || typeof state !== 'object' || Array.isArray(state)) throw Error('Invalid purchase record')
         if (state.adFreeUid && state.adFreeUid !== uid) throw Error('Purchase account mismatch')
         if (state.mechaUid && state.mechaUid !== uid) throw Error('Purchase account mismatch')
+        if (state.stormUid && state.stormUid !== uid) throw Error('Purchase account mismatch')
         if (state.adFreePermanent === true && (state.adFreeUid !== uid || !state.adFreeOrderId)) throw Error('Invalid entitlement')
         if (state.mechaBlueFlame === true && (state.mechaUid !== uid || !state.mechaOrderId)) throw Error('Invalid entitlement')
+        if (state.stormVacuum === true && (state.stormUid !== uid || !state.stormOrderId)) throw Error('Invalid entitlement')
         const order = state.pendingOrder
         if (order) {
           validatePayInfo(order)
@@ -400,6 +475,8 @@ export class H5IapClient {
       const persistFn =
         order.productCode === MECHA_SKIN_PRODUCT.productCode
           ? persistMechaSkinEntitlement
+          : order.productCode === STORM_VACUUM_PRODUCT.productCode
+          ? persistStormVacuumEntitlement
           : persistAdFreeEntitlement
       account.state = persistFn(account.state, order.cpOrderId, order.uid,
         next => this.writeAccount(order.uid, next))
@@ -523,10 +600,13 @@ export class H5IapClient {
       if (previousOrder) return this.unresolved(previousOrder)
       if (!IAP_PRODUCTS.some(p => p.productCode === product.productCode)) throw Error('Unsupported product')
       if (product.productCode === AD_FREE_PRODUCT.productCode && this.hasAdFreePass) {
-        return { kind: 'owned', uid, productCode: product.productCode, message: '当前账号已开通永久免广告卡（含超载蓝焰皮肤），无需重复购买。' }
+        return { kind: 'owned', uid, productCode: product.productCode, message: '当前账号已开通永久免广告卡（含两把超级武器），无需重复购买。' }
       }
       if (product.productCode === MECHA_SKIN_PRODUCT.productCode && this.hasMechaSkin) {
         return { kind: 'owned', uid, productCode: product.productCode, message: '当前账号已拥有「超载蓝焰 · 焚烧器」，无需重复购买。' }
+      }
+      if (product.productCode === STORM_VACUUM_PRODUCT.productCode && this.hasStormVacuum) {
+        return { kind: 'owned', uid, productCode: product.productCode, message: '当前账号已拥有「飓风吸草器 · 烈焰龙卷」，无需重复购买。' }
       }
       if (this.activePayment) {
         return { kind: 'busy', productCode: product.productCode, message: '上一笔支付仍在等待返回，请勿重复付款，可先返回继续游戏。' }

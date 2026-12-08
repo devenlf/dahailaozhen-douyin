@@ -22,10 +22,11 @@ const {
   SIEGE_BODY_TEMPLATE, siegeCellCapacity, siegeCellPoint, ESCAPE_DATA,
 } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64'))
 
-// 1. Verify all 6 scenes & all major levels instantiate cleanly with non-empty hay & valid snapshot roundtrip
-assert.equal(SCENES.length, 6)
+// 1. Verify all 8 scenes & all major levels instantiate cleanly with non-empty hay & valid snapshot roundtrip
+assert.equal(SCENES.length, 8)
 for (const levelId of [
   'barn_test', 'barn_main', 'barn_boom',
+  'treasure_main', 'treasure_boom', 'daily_challenge',
   'farm_main', 'farm_boom',
   'escape_field', 'siege_classic', 'siege_boom',
   'disaster_v1', 'straw_monster',

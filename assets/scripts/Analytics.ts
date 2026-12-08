@@ -128,6 +128,10 @@ export function trackMechaSkinToggle(enabled: boolean) {
   trackEvent('gameplay', 'mecha_skin_toggle', enabled ? 'on' : 'off')
 }
 
+export function trackStormVacuumToggle(enabled: boolean) {
+  trackEvent('gameplay', 'storm_vacuum_toggle', enabled ? 'on' : 'off')
+}
+
 export type UiFunnelAction = 'iap_entry_view' | 'iap_entry_click' | 'iap_dialog_view' | 'iap_dialog_close' | 'mode_menu_view' | 'mode_choice'
 export type UiFunnelSource = 'home' | 'scenes' | 'shop' | 'boost' | 'reward' | 'endless' | 'pause' | 'result' | 'other'
 const UI_ACTIONS: readonly UiFunnelAction[] = ['iap_entry_view', 'iap_entry_click', 'iap_dialog_view', 'iap_dialog_close', 'mode_menu_view', 'mode_choice']
@@ -149,11 +153,12 @@ export function trackUiFunnel(action: UiFunnelAction, source: UiFunnelSource) {
 const LEVEL_NAMES = [
   'barn_test', 'barn_main', 'barn_boom', 'farm_main', 'farm_boom',
   'escape_field', 'siege_classic', 'siege_boom', 'disaster_v1', 'straw_monster',
+  'treasure_main', 'treasure_boom', 'daily_challenge',
   'E01', 'E02', 'E03', 'E04', 'E05', 'E06', 'E07',
 ] as const
 const PAGE_NAMES = ['loading', 'error', 'home', 'scenes', 'playing', 'intro', 'pause', 'shop', 'boost', 'reward', 'endless', 'result', 'confirm', 'leaderboard', 'saves']
 const GUIDE_NAMES = ['g_intro', 'g_walk', 'g_clear', 'g_match', 'g_burn', 'g_lighter', 'g_spray', 'g_crate', 'g_pickup', 'g_mouse', 'g_fire', 'g_find', 'g_pick', 'g_return']
-const PLACEMENT_NAMES = ['coin-support', 'boom-supply', 'boom-firepower', 'escape-supply', 'endless-revive', 'disaster-aid', 'mecha-trial']
+const PLACEMENT_NAMES = ['coin-support', 'boom-supply', 'boom-firepower', 'escape-supply', 'endless-revive', 'disaster-aid', 'mecha-trial', 'storm-trial']
 const VISIT_KEY = 'needle-haystack.analytics.visited.v1'
 const seconds = (ms: number) => Math.max(0, Math.round(ms / 1000))
 const levelName = (raw: string) => (LEVEL_NAMES as readonly string[]).indexOf(raw) >= 0 ? raw : 'other'
@@ -165,6 +170,8 @@ const modeName = (raw: string) => {
   if (level.startsWith('siege_')) return 'siege'
   if (level === 'disaster_v1') return 'disaster'
   if (level === 'straw_monster') return 'monster'
+  if (level.startsWith('treasure_')) return 'treasure'
+  if (level === 'daily_challenge') return 'daily'
   if (level.endsWith('_boom')) return 'boom'
   return level === 'other' ? 'other' : 'classic'
 }

@@ -5,7 +5,7 @@ import { build } from 'esbuild'
 const js = await build({ entryPoints: ['assets/scripts/Ads.ts'], bundle: true, format: 'esm', platform: 'node', write: false })
 const {
   ACTIVE_PLACEMENTS, boomFirepower, boomSupply, coinSupport, coinSupportAmount,
-  disasterAid, endlessRevive, escapeSupply, loadRewardedAds, mechaTrial, newAdRewardRequest, persistAdReward,
+  disasterAid, endlessRevive, escapeSupply, loadRewardedAds, mechaTrial, newAdRewardRequest, persistAdReward, stormTrial,
 } = await import('data:text/javascript;base64,' + Buffer.from(js.outputFiles[0].contents).toString('base64'))
 
 assert.deepEqual([0, 0.0099, 0.01, 0.05, 0.1, 0.16, 1].map(coinSupportAmount), [10, 10, 20, 50, 100, 200, 200])
@@ -29,8 +29,8 @@ window.MetaH5Ad = sdk
 script.dispatchEvent(new Event('load'))
 const ads = await loading
 
-assert.equal(ACTIVE_PLACEMENTS.length, 7)
-for (const p of [coinSupport, boomSupply, boomFirepower, escapeSupply, endlessRevive, disasterAid, mechaTrial]) {
+assert.equal(ACTIVE_PLACEMENTS.length, 8)
+for (const p of [coinSupport, boomSupply, boomFirepower, escapeSupply, endlessRevive, disasterAid, mechaTrial, stormTrial]) {
   assert.equal(ads.available(p), true)
 }
 assert.equal(ads.available('unknown-placement'), false)
@@ -82,12 +82,14 @@ const rEscape = newAdRewardRequest(escapeSupply, 2)
 const rRevive = newAdRewardRequest(endlessRevive, 60)
 const rAid = newAdRewardRequest(disasterAid, 3)
 const rMecha = newAdRewardRequest(mechaTrial, 60)
+const rStorm = newAdRewardRequest(stormTrial, 60)
 
 assert.throws(() => newAdRewardRequest(coinSupport, 13))
 assert.throws(() => newAdRewardRequest(boomSupply, 4))
 assert.throws(() => newAdRewardRequest(boomFirepower, 45))
 assert.throws(() => newAdRewardRequest(endlessRevive, 30))
 assert.throws(() => newAdRewardRequest(mechaTrial, 30))
+assert.throws(() => newAdRewardRequest(stormTrial, 30))
 
 stored = persistAdReward(stored, rCoinClassic, d => { d.balance += 50 }, write)
 assert.equal(stored.balance, 50)
@@ -97,15 +99,15 @@ stored = persistAdReward(stored, rCoinClassic, d => { d.balance += 50 }, write)
 assert.equal(stored.balance, 50)
 assert.equal(writes, 1)
 
-for (const req of [rCoinEndless, rBoom, rFire, rEscape, rRevive, rAid, rMecha]) {
+for (const req of [rCoinEndless, rBoom, rFire, rEscape, rRevive, rAid, rMecha, rStorm]) {
   stored = persistAdReward(stored, req, d => { d.steps += 1 }, write)
 }
-assert.equal(stored.steps, 7)
-assert.equal(writes, 8)
+assert.equal(stored.steps, 8)
+assert.equal(writes, 9)
 
 // Replaying any historical requestId is still blocked
 stored = persistAdReward(stored, rBoom, d => { d.steps += 99 }, write)
-assert.equal(stored.steps, 7)
-assert.equal(writes, 8)
+assert.equal(stored.steps, 8)
+assert.equal(writes, 9)
 
-console.log('PASS all 7 233 IAA placements, status=4 gate, cancel, rollback, and multi-request idempotency')
+console.log('PASS all 8 233 IAA placements, status=4 gate, cancel, rollback, and multi-request idempotency')

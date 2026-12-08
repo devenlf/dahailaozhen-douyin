@@ -48,8 +48,11 @@ analytics.trackAd('dismiss', 'boom-supply', 1)
 analytics.trackAd('fail', 'endless-revive', 60)
 analytics.trackAd('cancel', 'disaster-aid', 2)
 analytics.trackAd('complete', 'mecha-trial', 60)
+analytics.trackAd('complete', 'storm-trial', 60)
 analytics.trackMechaSkinToggle(true)
 analytics.trackMechaSkinToggle(false)
+analytics.trackStormVacuumToggle(true)
+analytics.trackStormVacuumToggle(false)
 
 assert.deepEqual(globalThis.window._hmt, [
   ['_trackPageview', '/home'],
@@ -71,8 +74,11 @@ assert.deepEqual(globalThis.window._hmt, [
   ['_trackEvent', 'ad', 'ad_fail', 'endless-revive', 60],
   ['_trackEvent', 'ad', 'ad_cancel', 'disaster-aid', 2],
   ['_trackEvent', 'ad', 'ad_complete', 'mecha-trial', 60],
+  ['_trackEvent', 'ad', 'ad_complete', 'storm-trial', 60],
   ['_trackEvent', 'gameplay', 'mecha_skin_toggle', 'on'],
   ['_trackEvent', 'gameplay', 'mecha_skin_toggle', 'off'],
+  ['_trackEvent', 'gameplay', 'storm_vacuum_toggle', 'on'],
+  ['_trackEvent', 'gameplay', 'storm_vacuum_toggle', 'off'],
 ])
 
 // 3. Preserves non-Array _hmt runtime object replaced by loaded hm.js

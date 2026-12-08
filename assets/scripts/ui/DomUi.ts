@@ -8,8 +8,10 @@ import {
   formatPlaySec, formatStraws, RARITY_NAMES, RARITY_ORDER, RECORD_MODES, TITLE_BY_ID, TITLE_CATEGORIES, TITLE_DEFS,
   type ClearOutcome, type ProfileStore, type TitleCategory, type TitleDef, type TitleRarity,
 } from '../game/profile'
+import type { RelicStore } from '../game/relics'
 import { PLASMA_CANNON_CD, type GameSession } from '../game/session'
-import { AD_FREE_PRODUCT, MECHA_SKIN_PRODUCT, type IapReadyStatus } from '../Iap'
+import { DAILY_MUTATOR_BY_ID, dailyDateKey, dailySpec } from '../game/storm_season'
+import { AD_FREE_PRODUCT, MECHA_SKIN_PRODUCT, STORM_VACUUM_PRODUCT, type IapReadyStatus } from '../Iap'
 import { trackUiFunnel, type UiFunnelSource } from '../Analytics'
 import { SkillTreeCanvas } from './SkillTreeCanvas'
 import { TouchPadCanvas, type SafeInsets } from './TouchPadCanvas'
@@ -31,7 +33,7 @@ export type UiPage =
   | 'leaderboard'
   | 'saves'
 
-export type HomeSubModal = null | 'settings' | 'help' | 'rewards' | 'adfree' | 'mecha'
+export type HomeSubModal = null | 'settings' | 'help' | 'rewards' | 'adfree' | 'mecha' | 'storm'
 
 export interface GameSettings {
   sound: boolean
@@ -43,6 +45,7 @@ export interface GameSettings {
   layout: 'auto' | 'pc' | 'mobile'
   renderMode: 'standard' | 'low' | 'compat'
   mechaSkin?: boolean
+  stormVacuum?: boolean
 }
 
 export interface UiCallbacks {
@@ -84,10 +87,13 @@ export interface UiCallbacks {
   onWatchEndlessRevive: () => void
   onWatchDisasterAid: (offerId: string) => void
   onWatchMechaTrial?: () => void
+  onWatchStormTrial?: () => void
   onCancelAdWait: () => void
   onBuyAdFree: () => void
   onBuyMechaSkin?: () => void
+  onBuyStormVacuum?: () => void
   onToggleMechaSkin?: (enabled: boolean) => void
+  onToggleStormVacuum?: (enabled: boolean) => void
   onRetryIapInit: () => void
   onCloseAdFreeDialog: () => void
 
@@ -341,6 +347,9 @@ const STYLE_CSS = `
 }
 @media (max-width: 680px) {
   .hay-scene-note { display: none; }
+  .hay-home-brand { display: none; }
+  .hay-home-header { justify-content: flex-end; gap: 4px; }
+  .hay-home-header .hay-btn { padding: 0 7px; font-size: 11.5px; }
 }
 
 /* Scene Select Grid */
@@ -686,16 +695,18 @@ export class DomUi {
   private sceneMode: 'classic' | 'boom' = 'classic'
   private scenesPage = 0
   private pauseSubSettings = false
-  private recTab: 'records' | 'titles' = 'records'
+  private recTab: 'records' | 'titles' | 'relics' = 'records'
   private titleCat: TitleCategory | 'all' = 'all'
   private titleDetail: string | null = null
   /** Titles that were new when the wall was opened; keep their NEW badge for this visit. */
   private readonly freshTitles = new Set<string>()
   private profile: ProfileStore | null = null
+  private relics: RelicStore | null = null
   private titleToasts: HTMLElement[] = []
   private pendingDeleteSlot: string | null = null
   private iapRecovery: 'none' | 'saving' | 'unresolved' = 'none'
   private mechaOwnedCached = false
+  private stormOwnedCached = false
   private readonly legacyFlexGaps: LegacyFlexGapLayout | null
   private lastGapLayout = ''
   private funnelPage: UiPage | null = null
@@ -877,7 +888,7 @@ export class DomUi {
   }
 
   private isIapModal(modal: HomeSubModal): boolean {
-    return modal === 'adfree' || modal === 'mecha'
+    return modal === 'adfree' || modal === 'mecha' || modal === 'storm'
   }
 
   setHomeModal(modal: HomeSubModal) {
@@ -916,6 +927,8 @@ export class DomUi {
     adFreeOwned: boolean
     mechaOwned?: boolean
     mechaEnabled?: boolean
+    stormOwned?: boolean
+    stormEnabled?: boolean
     iapStatus: IapReadyStatus
     iapPending: boolean
     iapNotice: string
@@ -925,6 +938,7 @@ export class DomUi {
     endlessRun: EndlessRun | null
     run: GameSession | null
     profile: ProfileStore
+    relics?: RelicStore | null
     clearInfo?: (ClearOutcome & { runId: string }) | null
     shownStraws: number
     guideCard: GuideCardView | null
@@ -938,8 +952,12 @@ export class DomUi {
     } = state
     const mechaOwned = Boolean(state.mechaOwned)
     const mechaEnabled = state.mechaEnabled ?? (settings.mechaSkin ?? true)
+    const stormOwned = Boolean(state.stormOwned)
+    const stormEnabled = state.stormEnabled ?? (settings.stormVacuum ?? true)
     this.mechaOwnedCached = mechaOwned
+    this.stormOwnedCached = stormOwned
     this.profile = profile || null
+    this.relics = state.relics || null
     if (page !== 'leaderboard') {
       this.titleDetail = null
       if (this.freshTitles.size) this.freshTitles.clear()
@@ -988,6 +1006,9 @@ export class DomUi {
       adFreeOwned,
       mechaOwned,
       mechaEnabled,
+      stormOwned,
+      stormEnabled,
+      relicCount: this.relics?.count() ?? 0,
       iapStatus,
       iapPending,
       iapNotice,
@@ -996,6 +1017,7 @@ export class DomUi {
       bal: run?.eco.balance ?? 0,
       eq: run?.eco.equipped ?? '',
       mechaAct: run ? [run.isMechaActive(), run.mechaTrialUsed, run.mechaTrialSec > 0] : null,
+      stormAct: run ? [run.isStormActive(), run.stormTrialUsed, run.stormTrialSec > 0] : null,
       lvls: page === 'shop' && run ? run.eco.levels : null,
       boomStep: run?.boom?.stepCount ?? 0,
       boomCd: Math.ceil(run?.boom?.fireCooldown ?? 0),
@@ -1018,7 +1040,7 @@ export class DomUi {
           this.buildCenterCard('加载遇到问题', `<div style="text-align:center;color:#ec785c;font-size:14px;">${esc(notice || '请刷新页面重试')}</div>`, [])
           break
         case 'home':
-          this.buildHome(mobile, settings, saves, endlessSave, notice, adFreeOwned, mechaOwned, mechaEnabled, iapStatus, iapPending, iapNotice)
+          this.buildHome(mobile, settings, saves, endlessSave, notice, adFreeOwned, mechaOwned, mechaEnabled, stormOwned, stormEnabled, iapStatus, iapPending, iapNotice)
           break
         case 'scenes':
           this.buildScenes(mobile, saves)
@@ -1033,10 +1055,10 @@ export class DomUi {
           this.buildIntro(mobile)
           break
         case 'pause':
-          if (run) this.buildPause(mobile, settings, run, notice, mechaOwned)
+          if (run) this.buildPause(mobile, settings, run, notice, mechaOwned, stormOwned)
           break
         case 'shop':
-          if (run) this.buildShop(mobile, run, state.guideCard, adAvailable, adWaiting, adFreeOwned, mechaOwned, mechaEnabled, iapPending, notice)
+          if (run) this.buildShop(mobile, run, state.guideCard, adAvailable, adWaiting, adFreeOwned, mechaOwned, mechaEnabled, stormOwned, stormEnabled, iapPending, notice)
           break
         case 'boost':
           if (run) this.buildBoost(run, adAvailable, adWaiting, adFreeOwned, iapPending, notice)
@@ -1076,6 +1098,8 @@ export class DomUi {
     adFreeOwned: boolean,
     mechaOwned: boolean,
     mechaEnabled: boolean,
+    stormOwned: boolean,
+    stormEnabled: boolean,
     iapStatus: IapReadyStatus,
     iapPending: boolean,
     iapNotice: string,
@@ -1112,7 +1136,21 @@ export class DomUi {
     const header = document.createElement('div')
     header.className = 'hay-home-header'
     header.innerHTML = `<div class="hay-home-brand">一根针 · 一场大冒险</div>`
-    const compactTop = this.viewW < 640
+    const compactTop = this.viewW < 720
+    const stormEntry = this.btn(
+      stormOwned
+        ? (compactTop ? '飓风 ✓' : '飓风神器 ✓')
+        : (compactTop ? `飓风 ${STORM_VACUUM_PRODUCT.priceText}` : `飓风吸草 ${STORM_VACUUM_PRODUCT.priceText}`),
+      () => {
+        trackUiFunnel('iap_entry_click', 'home')
+        this.setHomeModal('storm')
+        if (!stormOwned && this.iapRecovery !== 'none') this.cb.onBuyStormVacuum?.()
+      },
+      stormOwned ? 'selected' : 'warm',
+      !stormOwned && iapPending && this.iapRecovery !== 'none',
+    )
+    stormEntry.dataset.iapEntry = 'true'
+    header.appendChild(stormEntry)
     const mechaEntry = this.btn(
       mechaOwned
         ? (compactTop ? '蓝焰 ✓' : '超载蓝焰 ✓')
@@ -1128,7 +1166,7 @@ export class DomUi {
     mechaEntry.dataset.iapEntry = 'true'
     header.appendChild(mechaEntry)
     const adFreeEntry = this.btn(
-      adFreeOwned ? '已免广告 ✓' : this.adFreeActionLabel('home'),
+      adFreeOwned ? (compactTop ? '免广 ✓' : '已免广告 ✓') : this.adFreeActionLabel('home'),
       () => {
         trackUiFunnel('iap_entry_click', 'home')
         this.setHomeModal('adfree')
@@ -1258,7 +1296,7 @@ export class DomUi {
 
     this.safeBox.appendChild(wrap)
 
-    // Home Sub-Modals (Settings / Help / Rewards / AdFree / Mecha)
+    // Home Sub-Modals (Settings / Help / Rewards / AdFree / Mecha / Storm)
     if (this.homeModal) {
       this.buildHomeSubModal(
         this.homeModal,
@@ -1268,6 +1306,8 @@ export class DomUi {
         adFreeOwned,
         mechaOwned,
         mechaEnabled,
+        stormOwned,
+        stormEnabled,
         iapStatus,
         iapPending,
         iapNotice || notice,
@@ -1283,6 +1323,8 @@ export class DomUi {
     adFreeOwned: boolean,
     mechaOwned: boolean,
     mechaEnabled: boolean,
+    stormOwned: boolean,
+    stormEnabled: boolean,
     iapStatus: IapReadyStatus,
     iapPending: boolean,
     iapNotice: string,
@@ -1300,10 +1342,11 @@ export class DomUi {
       rewards: '金币支援档位',
       adfree: AD_FREE_PRODUCT.productName,
       mecha: MECHA_SKIN_PRODUCT.productName,
+      storm: STORM_VACUUM_PRODUCT.productName,
     }
     const head = document.createElement('div')
     head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-shrink:0;'
-    head.innerHTML = `<div style="font-size:19px;font-weight:800;color:${kind === 'mecha' ? '#7cebff' : '#e8c474'};">${titles[kind]}</div>`
+    head.innerHTML = `<div style="font-size:19px;font-weight:800;color:${kind === 'mecha' ? '#7cebff' : kind === 'storm' ? '#6ff5df' : '#e8c474'};">${titles[kind]}</div>`
     head.appendChild(this.btn(mobile ? '返回' : '返回  Esc', () => this.setHomeModal(null)))
     card.appendChild(head)
 
@@ -1312,7 +1355,7 @@ export class DomUi {
     scroll.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column;gap:10px;padding-right:4px;'
 
     if (kind === 'settings') {
-      scroll.appendChild(this.buildSettingsControls(settings, true, mechaOwned))
+      scroll.appendChild(this.buildSettingsControls(settings, true, mechaOwned, stormOwned))
     } else if (kind === 'adfree') {
       const hero = document.createElement('div')
       hero.className = 'hay-glass'
@@ -1332,8 +1375,8 @@ export class DomUi {
       const perks = document.createElement('div')
       perks.style.cssText = 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;font-size:12px;color:#f4ebd4;'
       const giftCell = document.createElement('div')
-      giftCell.style.cssText = 'grid-column:1 / -1;padding:7px 10px;border-radius:6px;background:linear-gradient(90deg, rgba(16,54,82,0.88) 0%, rgba(44,30,14,0.88) 100%);border:1px solid #58dcff;color:#dff8ff;font-weight:700;'
-      giftCell.textContent = `🎁 买即免费赠送：「${MECHA_SKIN_PRODUCT.productName}」超级武器（价值 ${MECHA_SKIN_PRODUCT.priceText}）`
+      giftCell.style.cssText = 'grid-column:1 / -1;padding:7px 10px;border-radius:6px;background:linear-gradient(90deg, rgba(16,54,82,0.88) 0%, rgba(18,64,62,0.88) 50%, rgba(44,30,14,0.88) 100%);border:1px solid #58dcff;color:#dff8ff;font-weight:700;'
+      giftCell.textContent = `🎁 买即免费赠送两把超级武器：「${MECHA_SKIN_PRODUCT.productName}」+「${STORM_VACUUM_PRODUCT.productName}」（合计价值 ¥3.8）`
       perks.appendChild(giftCell)
       for (const item of [
         '✓ 商店与局内金币支援免看直领',
@@ -1353,7 +1396,7 @@ export class DomUi {
       const envHint =
         iapNotice ||
         (adFreeOwned
-          ? '永久免广告特权及赠送的「超载蓝焰 · 焚烧器」已在本设备生效，进入任意模式即可免看广告直领奖励。'
+          ? '永久免广告特权及赠送的两把超级武器（「超载蓝焰」+「飓风吸草器」）均已在本设备生效，进入任意模式即可免看广告直领奖励。'
           : iapStatus === 'unavailable'
           ? '提示：当前非 233 乐园 App 环境，暂不支持拉起支付；请在 233 乐园 App 内打开游戏购买。'
           : iapStatus === 'login_failed'
@@ -1377,9 +1420,16 @@ export class DomUi {
         foot.appendChild(ownedBtn)
         foot.appendChild(
           this.btn(
-            mechaEnabled ? '⚡ 超载蓝焰：开启' : '超载蓝焰：关闭',
+            mechaEnabled ? '⚡ 蓝焰：开' : '蓝焰：关',
             () => this.cb.onToggleMechaSkin?.(!mechaEnabled),
             mechaEnabled ? 'primary' : 'default',
+          ),
+        )
+        foot.appendChild(
+          this.btn(
+            stormEnabled ? '🌪 飓风：开' : '飓风：关',
+            () => this.cb.onToggleStormVacuum?.(!stormEnabled),
+            stormEnabled ? 'primary' : 'default',
           ),
         )
       } else {
@@ -1389,6 +1439,103 @@ export class DomUi {
         const buyBtn = this.adFreeActionButton(iapPending, 'primary', 'checkout')
         buyBtn.style.flex = '1'
         foot.appendChild(buyBtn)
+      }
+      card.appendChild(scroll)
+      card.appendChild(foot)
+      backdrop.appendChild(card)
+      this.safeBox.appendChild(backdrop)
+      return
+    } else if (kind === 'storm') {
+      const hero = document.createElement('div')
+      hero.className = 'hay-glass'
+      hero.style.cssText = 'padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:12px;border-color:rgba(82,235,212,0.68);background:linear-gradient(135deg, rgba(12,52,58,0.84) 0%, rgba(22,14,8,0.78) 100%);'
+      hero.innerHTML = `
+        <img src="./ui/icon_vacuum.png" style="width:52px;height:52px;object-fit:contain;flex-shrink:0;" alt="">
+        <div style="min-width:0;flex:1;">
+          <div style="font-size:16px;font-weight:800;color:#6ff5df;">🌪 ${STORM_VACUUM_PRODUCT.productName}</div>
+          <div style="font-size:12px;color:#d6f0ec;margin-top:3px;">${STORM_VACUUM_PRODUCT.description}</div>
+        </div>
+        <div style="text-align:right;flex-shrink:0;">
+          <div style="font-size:24px;font-weight:900;color:#6ff5df;line-height:1;">${STORM_VACUUM_PRODUCT.priceText}</div>
+          <div style="font-size:11px;color:${stormOwned ? '#96be68' : '#e8c474'};margin-top:3px;">${stormOwned ? (adFreeOwned ? '免广告卡已赠' : '已永久解锁') : `买 ${AD_FREE_PRODUCT.priceText} 免广告免费送`}</div>
+        </div>
+      `
+      scroll.appendChild(hero)
+
+      const perks = document.createElement('div')
+      perks.style.cssText = 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;font-size:12px;color:#f4ebd4;'
+      for (const item of [
+        '🌪 145 U/s 暴风气旋 · 射程 7 米高速卷草',
+        '💰 9 米强力负压：金币与强化气泡自动飞来',
+        '🔥 附带「烈焰龙卷 Lv1」：蓄满/卷余烬掀火龙卷',
+        '🎯 非教程/撤离关开局直接配发，随时切换使用',
+      ]) {
+        const cell = document.createElement('div')
+        cell.style.cssText = 'padding:6px 8px;border-radius:6px;background:rgba(12,38,44,0.65);border:1px solid rgba(82,235,212,0.35);'
+        cell.textContent = item
+        perks.appendChild(cell)
+      }
+      if (!adFreeOwned) {
+        const bundleCell = document.createElement('div')
+        bundleCell.style.cssText = 'grid-column:1 / -1;padding:6px 10px;border-radius:6px;background:rgba(92,62,32,0.72);border:1px solid #e8c474;color:#ffe9b3;font-weight:700;'
+        bundleCell.textContent = `💡 超值推荐：开通 ${AD_FREE_PRODUCT.priceText}「${AD_FREE_PRODUCT.productName}」免费送超载蓝焰 + 飓风吸草器两把神器，还能永久免看全部广告！`
+        perks.appendChild(bundleCell)
+      }
+      scroll.appendChild(perks)
+
+      const envHint =
+        iapNotice ||
+        (stormOwned
+          ? (stormEnabled ? '「飓风吸草器 · 烈焰龙卷」当前已启用，进入关卡开局即可挥舞暴风气旋！' : '已拥有「飓风吸草器」，当前已关闭开局自动配发，可随时重新开启。')
+          : iapStatus === 'unavailable'
+          ? '提示：当前非 233 乐园 App 环境，暂不支持拉起支付；请在 233 乐园 App 内打开游戏购买（局内商店也可免费试玩 60 秒）。'
+          : iapStatus === 'login_failed'
+          ? '提示：233 账号登录暂未就绪，点击「重试连接」或购买按钮可重新尝试。'
+          : '说明：支付由 233 乐园官方通道完成，解锁后永久生效并保存在本设备存档中。')
+      const tip = document.createElement('div')
+      tip.style.cssText = `font-size:12px;line-height:1.45;color:${stormOwned ? '#aae082' : '#6ff5df'};`
+      tip.textContent = envHint
+      scroll.appendChild(tip)
+
+      const storageHint = document.createElement('div')
+      storageHint.style.cssText = 'font-size:12px;line-height:1.45;color:#cec0a2;'
+      storageHint.textContent = '权益保存在当前设备。清除游戏数据或更换设备后无法恢复。'
+      scroll.appendChild(storageHint)
+
+      const foot = document.createElement('div')
+      foot.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;flex-shrink:0;'
+      if (stormOwned) {
+        const toggleBtn = this.btn(
+          stormEnabled ? '✓ 已启用开局配发（点击关闭）' : '已关闭开局配发（点击启用）',
+          () => this.cb.onToggleStormVacuum?.(!stormEnabled),
+          stormEnabled ? 'selected' : 'primary',
+        )
+        toggleBtn.style.flex = '1'
+        foot.appendChild(toggleBtn)
+        if (!adFreeOwned) {
+          foot.appendChild(this.adFreeActionButton(iapPending, 'warm', 'shortcut'))
+        }
+      } else {
+        if (!iapPending && this.iapRecovery === 'none' && (iapStatus === 'login_failed' || iapStatus === 'unavailable')) {
+          foot.appendChild(this.btn('重试连接', () => this.cb.onRetryIapInit()))
+        }
+        const buyStormBtn = this.stormActionButton(iapPending, 'primary', 'checkout')
+        buyStormBtn.style.flex = '1'
+        foot.appendChild(buyStormBtn)
+        if (!adFreeOwned && this.iapRecovery === 'none') {
+          const bundleBtn = this.btn(
+            iapPending ? '正在处理 233 支付…' : `${AD_FREE_PRODUCT.priceText} 免广告（送双神器）`,
+            () => {
+              trackUiFunnel('iap_entry_click', 'home')
+              this.cb.onBuyAdFree()
+            },
+            'warm',
+            iapPending,
+          )
+          bundleBtn.dataset.iapEntry = 'true'
+          bundleBtn.style.flex = '1'
+          foot.appendChild(bundleBtn)
+        }
       }
       card.appendChild(scroll)
       card.appendChild(foot)
@@ -1428,7 +1575,7 @@ export class DomUi {
       if (!adFreeOwned) {
         const bundleCell = document.createElement('div')
         bundleCell.style.cssText = 'grid-column:1 / -1;padding:6px 10px;border-radius:6px;background:rgba(92,62,32,0.72);border:1px solid #e8c474;color:#ffe9b3;font-weight:700;'
-        bundleCell.textContent = `💡 超值推荐：开通 ${AD_FREE_PRODUCT.priceText}「${AD_FREE_PRODUCT.productName}」免费送本武器皮肤，还能永久免看全部广告！`
+        bundleCell.textContent = `💡 超值推荐：开通 ${AD_FREE_PRODUCT.priceText}「${AD_FREE_PRODUCT.productName}」免费送超载蓝焰 + 飓风吸草器两把神器，还能永久免看全部广告！`
         perks.appendChild(bundleCell)
       }
       scroll.appendChild(perks)
@@ -1474,7 +1621,7 @@ export class DomUi {
         foot.appendChild(buyMechaBtn)
         if (!adFreeOwned && this.iapRecovery === 'none') {
           const bundleBtn = this.btn(
-            iapPending ? '正在处理 233 支付…' : `${AD_FREE_PRODUCT.priceText} 免广告卡（送蓝焰）`,
+            iapPending ? '正在处理 233 支付…' : `${AD_FREE_PRODUCT.priceText} 免广告（送双神器）`,
             () => {
               trackUiFunnel('iap_entry_click', 'home')
               this.cb.onBuyAdFree()
@@ -1535,7 +1682,7 @@ export class DomUi {
     this.safeBox.appendChild(backdrop)
   }
 
-  private buildSettingsControls(settings: GameSettings, showTutorialToggle: boolean, mechaOwned = false): HTMLElement {
+  private buildSettingsControls(settings: GameSettings, showTutorialToggle: boolean, mechaOwned = false, stormOwned = false): HTMLElement {
     const box = document.createElement('div')
     box.style.cssText = 'display:flex;flex-direction:column;gap:7px;width:100%;'
 
@@ -1564,6 +1711,10 @@ export class DomUi {
     if (mechaOwned) {
       const mechaOn = settings.mechaSkin ?? true
       togglesGrid.appendChild(toggleRow('超载蓝焰外观', mechaOn, () => this.cb.onToggleMechaSkin?.(!mechaOn)))
+    }
+    if (stormOwned) {
+      const stormOn = settings.stormVacuum ?? true
+      togglesGrid.appendChild(toggleRow('飓风吸草器开局特权', stormOn, () => this.cb.onToggleStormVacuum?.(!stormOn)))
     }
     box.appendChild(togglesGrid)
 
@@ -1652,10 +1803,10 @@ export class DomUi {
     return box
   }
 
-  // ==================== SceneSelectView (6 Scenes, Zero Safe-Area Overflow) ====================
+  // ==================== SceneSelectView (8 Scenes, Zero Safe-Area Overflow) ====================
   private buildScenes(mobile: boolean, saves: Record<string, any>) {
-    const showAllSix = this.viewW >= 880 && this.viewH >= 520
-    const perPage = showAllSix ? 6 : (this.viewW >= 540 || this.viewH >= 560 ? 2 : 1)
+    const showFour = this.viewW >= 880 && this.viewH >= 520
+    const perPage = showFour ? 4 : (this.viewW >= 540 || this.viewH >= 560 ? 2 : 1)
     const totalPages = Math.ceil(SCENES.length / perPage)
     if (this.scenesPage >= totalPages) this.scenesPage = 0
 
@@ -1667,7 +1818,7 @@ export class DomUi {
     head.innerHTML = `
       <div style="min-width:0;flex:1;">
         <div style="font-size:${this.viewH < 430 ? 17 : 21}px;font-weight:800;color:#f4ebd4;line-height:1.15;">选择关卡场景</div>
-        <div style="font-size:11.5px;color:#e8c474;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${this.sceneMode === 'boom' ? '爆爽模式 · 火柴开局' : '经典模式 · 徒手起步'} ｜ 六大特色玩法独立存档</div>
+        <div style="font-size:11.5px;color:#e8c474;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${this.sceneMode === 'boom' ? '爆爽模式 · 火柴开局' : '经典模式 · 徒手起步'} ｜ 八大特色玩法独立存档</div>
       </div>
     `
     const navRight = document.createElement('div')
@@ -1691,13 +1842,13 @@ export class DomUi {
     wrap.appendChild(head)
 
     const grid = document.createElement('div')
-    const cols = showAllSix ? 3 : (perPage === 2 && this.viewW >= 540 ? 2 : 1)
+    const cols = showFour ? 2 : (perPage === 2 && this.viewW >= 540 ? 2 : 1)
     const rows = Math.ceil(perPage / cols)
     grid.style.cssText = `flex:1;min-height:0;display:grid;grid-template-columns:repeat(${cols},minmax(0,1fr));grid-template-rows:repeat(${rows},minmax(0,1fr));gap:10px;width:100%;overflow:hidden;`
 
     const slice = SCENES.slice(this.scenesPage * perPage, (this.scenesPage + 1) * perPage)
     for (const sc of slice) {
-      grid.appendChild(this.buildSceneCard(sc, saves, showAllSix || this.viewH < 430))
+      grid.appendChild(this.buildSceneCard(sc, saves, showFour || this.viewH < 430))
     }
     wrap.appendChild(grid)
     this.safeBox.appendChild(wrap)
@@ -1705,7 +1856,9 @@ export class DomUi {
 
   private buildSceneCard(sc: SceneCardDef, saves: Record<string, any>, compact = false): HTMLElement {
     const levelId = sc[this.sceneMode]
-    const snap = saves[levelId]
+    const rawSnap = saves[levelId]
+    const today = sc.id === 'daily' ? dailyDateKey() : 0
+    const snap = sc.id === 'daily' && rawSnap && rawSnap.daily?.dateKey !== today ? null : rawSnap
     const hasSave = Boolean(snap)
     let actionText = '开始找针'
     let statusText = '尚未开始 · 随时可以暂停'
@@ -1719,6 +1872,23 @@ export class DomUi {
     } else if (sc.id === 'siege') {
       actionText = !hasSave ? '开始挑战' : snap.state === 'result' ? '查看通关结果' : '继续挑战'
       if (hasSave) statusText = `第 ${snap.siege?.wave || 0}/5 轮 · 用时 ${formatClock(snap.playTime || 0)}`
+    } else if (sc.id === 'treasure') {
+      actionText = !hasSave ? '开始寻宝' : snap.state === 'result' ? '查看寻宝结果' : '继续寻宝'
+      if (hasSave) {
+        const pct = snap.grid?.initialTicks ? ((snap.stats?.removedTicks || 0) / snap.grid.initialTicks) * 100 : 0
+        const found = snap.treasure?.foundCount || 0
+        const total = snap.treasure?.curios?.length || 8
+        statusText = `奇物 ${found}/${total} · 已清 ${pct.toFixed(1)}% · 用时 ${formatClock(snap.playTime || 0)}`
+      }
+    } else if (sc.id === 'daily') {
+      const sp = dailySpec(today)
+      actionText = !hasSave ? '挑战今日同图' : snap.state === 'result' ? '查看今日成绩' : '继续今日挑战'
+      if (hasSave) {
+        const pct = snap.grid?.initialTicks ? ((snap.stats?.removedTicks || 0) / snap.grid.initialTicks) * 100 : 0
+        statusText = `【${sp.mutator.name}】已清 ${pct.toFixed(1)}% · 用时 ${formatClock(snap.playTime || 0)}`
+      } else {
+        statusText = `今日词缀【${sp.mutator.name}】${sp.mutator.desc}`
+      }
     } else if (hasSave) {
       const pct = snap.grid?.initialTicks ? ((snap.stats?.removedTicks || 0) / snap.grid.initialTicks) * 100 : 0
       const cleared = snap.needle?.state === 'placed' || snap.state === 'result'
@@ -1726,7 +1896,11 @@ export class DomUi {
       statusText = `已清理 ${pct.toFixed(1)}% · 用时 ${formatClock(snap.playTime || 0)}`
     }
 
-    const coverBanner = sc.id === 'escape'
+    const coverBanner = sc.id === 'treasure'
+      ? '50 亿根 · 8 件传家奇物'
+      : sc.id === 'daily'
+      ? `今日词缀 · ${dailySpec(today).mutator.name}`
+      : sc.id === 'escape'
       ? '100 亿根 · 烧草撤离'
       : sc.id === 'siege'
       ? '五轮围攻 · 不限时竞速'
@@ -1778,10 +1952,10 @@ export class DomUi {
 
   // ==================== My Records + Title Wall (replaces the old local leaderboard) ====================
   /** Opens the records page on a tab; the caller switches the page. */
-  showRecordsTab(tab: 'records' | 'titles') {
+  showRecordsTab(tab: 'records' | 'titles' | 'relics') {
     if (tab === 'titles') this.openTitleWall()
     else {
-      this.recTab = 'records'
+      this.recTab = tab
       this.titleDetail = null
       this.lastSig = ''
     }
@@ -1816,19 +1990,63 @@ export class DomUi {
     const title = document.createElement('div')
     title.className = 'hay-rec-title'
     title.style.cssText = 'flex:1;min-width:0;font-size:19px;font-weight:800;color:#e8c474;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'
-    title.textContent = '成绩与称号'
+    title.textContent = '成绩 · 称号 · 奇物馆'
     head.appendChild(title)
     head.appendChild(this.btn('我的成绩', () => this.showRecordsTab('records'), this.recTab === 'records' ? 'selected' : 'default'))
     const wallBtn = this.btn('称号墙', () => this.openTitleWall(), this.recTab === 'titles' ? 'selected' : 'default')
     if (this.recTab !== 'titles' && profile.unseenCount() > 0) this.addDot(wallBtn)
     head.appendChild(wallBtn)
+    const rCount = this.relics ? this.relics.count() : 0
+    head.appendChild(this.btn(`奇物馆 ${rCount}/24`, () => this.showRecordsTab('relics'), this.recTab === 'relics' ? 'selected' : 'default'))
     head.appendChild(this.btn(mobile ? '返回' : '返回  Esc', () => this.cb.onBackToHome()))
     wrap.appendChild(head)
 
     if (this.recTab === 'titles') this.buildTitleWall(wrap, profile)
+    else if (this.recTab === 'relics') this.buildRelicsTab(wrap)
     else this.buildRecordsTab(wrap, profile)
     this.safeBox.appendChild(wrap)
     if (this.recTab === 'titles' && this.titleDetail) this.buildTitleDetail(profile, this.titleDetail)
+  }
+
+  private buildRelicsTab(wrap: HTMLElement) {
+    const sum = this.relics?.summary()
+    const headInfo = document.createElement('div')
+    headInfo.className = 'hay-glass'
+    headInfo.style.cssText = 'padding:8px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-shrink:0;flex-wrap:wrap;'
+    headInfo.innerHTML = `
+      <div>
+        <div style="font-size:15px;font-weight:800;color:#e5a4ff;">🏺 谷仓奇物馆 · 已点亮 ${sum ? `${sum.count}/${sum.total}` : '0/24'}</div>
+        <div style="font-size:11.5px;color:#cec0a2;">前往「奇物寻宝仓」用声呐挖掘奇物盲盒，永久点亮 24 件传家奇物与荒诞故事！</div>
+      </div>
+      <div style="font-size:12.5px;font-weight:700;color:#ffe9b3;">${esc(sum?.title || '尚未发现传家奇物')}</div>
+    `
+    wrap.appendChild(headInfo)
+
+    const scroll = document.createElement('div')
+    scroll.className = 'hay-scroll'
+    scroll.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;padding-right:4px;'
+    for (const grp of sum?.groups || []) {
+      const gh = document.createElement('div')
+      gh.style.cssText = 'font-size:13.5px;font-weight:800;color:#e8c474;margin-top:2px;'
+      gh.textContent = `■ ${grp.name}（${grp.got}/${grp.total}）`
+      scroll.appendChild(gh)
+      const grid = document.createElement('div')
+      grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:6px;'
+      for (const it of grp.items) {
+        const card = document.createElement('div')
+        card.style.cssText = `padding:8px 10px;border-radius:6px;background:${it.unlocked ? 'rgba(66,38,88,0.48)' : 'rgba(22,14,8,0.62)'};border:1px solid ${it.unlocked ? 'rgba(212,126,255,0.62)' : 'rgba(167,138,91,0.28)'};display:flex;flex-direction:column;gap:3px;`
+        card.innerHTML = `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+            <span style="font-size:13px;font-weight:800;color:${it.unlocked ? '#f4ebd4' : '#8f7f66'};">${it.unlocked ? `${esc(it.icon)} ${esc(it.name)}` : '🔒 ？？？'}</span>
+            <span style="font-size:11px;font-weight:700;color:${it.unlocked ? '#96be68' : '#8f7f66'};">${it.unlocked ? (it.count > 1 ? `已获 ×${it.count}` : '已点亮') : '待发掘'}</span>
+          </div>
+          <div style="font-size:11.5px;color:${it.unlocked ? '#cec0a2' : '#7b6c55'};line-height:1.38;">${esc(it.unlocked ? it.story : '在「奇物寻宝仓」草海深处挖掘奇物盲盒即可解锁。')}</div>
+        `
+        grid.appendChild(card)
+      }
+      scroll.appendChild(grid)
+    }
+    wrap.appendChild(scroll)
   }
 
   private buildRecordsTab(wrap: HTMLElement, profile: ProfileStore) {
@@ -2088,6 +2306,9 @@ export class DomUi {
       { key: 'barn_main', title: '经典模式 · 仓库', summary: this.describeSave(saves.barn_main), exists: Boolean(saves.barn_main) },
       { key: 'endless', title: '无尽挑战（七关连闯）', summary: endlessSave ? `第 ${endlessSave.index || 1}/7 关 · 已过 ${endlessSave.cleared || 0} 关` : '无存档', exists: Boolean(endlessSave) },
       { key: 'barn_test', title: '新手教程', summary: this.describeSave(saves.barn_test), exists: Boolean(saves.barn_test) },
+      { key: 'treasure_main', title: '奇物寻宝仓 · 经典', summary: this.describeSave(saves.treasure_main), exists: Boolean(saves.treasure_main) },
+      { key: 'treasure_boom', title: '奇物寻宝仓 · 爆爽', summary: this.describeSave(saves.treasure_boom), exists: Boolean(saves.treasure_boom) },
+      { key: 'daily_challenge', title: '每日一针', summary: this.describeSave(saves.daily_challenge), exists: Boolean(saves.daily_challenge) },
       { key: 'farm_main', title: '经典模式 · 农村', summary: this.describeSave(saves.farm_main), exists: Boolean(saves.farm_main) },
       { key: 'farm_boom', title: '爆爽模式 · 农村', summary: this.describeSave(saves.farm_boom), exists: Boolean(saves.farm_boom) },
       { key: 'escape_field', title: '特殊关 · 脱离草场', summary: saves.escape_field ? `零件 ${saves.escape_field.escape?.count || 0}/64 · ${formatClock(saves.escape_field.playTime || 0)}` : '无存档', exists: Boolean(saves.escape_field) },
@@ -2354,8 +2575,12 @@ export class DomUi {
       run.mechaTrialSec > 0
         ? `<div class="hay-glass" style="padding:2px 8px;font-size:11px;font-weight:800;color:#8cf0ff;border-color:#58dcff;align-self:flex-start;">⚡ 超载蓝焰试玩 ${Math.ceil(run.mechaTrialSec)}s</div>`
         : ''
+    const stormTrialPill =
+      run.stormTrialSec > 0
+        ? `<div class="hay-glass" style="padding:2px 8px;font-size:11px;font-weight:800;color:#6ff5df;border-color:#52ebd4;align-self:flex-start;">🌪 飓风吸草试玩 ${Math.ceil(run.stormTrialSec)}s</div>`
+        : ''
     const buffKeys = Object.keys(run.crates.buffs)
-    let buffHtml = mechaTrialPill
+    let buffHtml = mechaTrialPill + stormTrialPill
     for (let i = 0; i < buffKeys.length; i++) {
       const id = buffKeys[i]
       const def = SKILL_TREE.buffs[id]
@@ -2383,6 +2608,12 @@ export class DomUi {
       const ds = run.disaster
       const rCfg = DISASTER_DATA.rounds[ds.round - 1]
       modeHtml = `<div class="hay-glass" style="padding:4px 8px;color:#f4ebd4;"><b style="color:#e8c474;">第 ${ds.round}/8 轮 · ${Math.ceil(ds.secondsLeftInRound())}s</b><br><span>${rCfg.name}</span></div>`
+    } else if (run.treasure) {
+      const hasSonar = run.eco.level('M04') > 0
+      modeHtml = `<div class="hay-glass" style="padding:4px 8px;color:#f4ebd4;"><b style="color:#e5a4ff;">🏺 奇物寻宝 ${run.treasure.progressText()}</b><br><span style="color:#cec0a2;font-size:10.5px;">${hasSonar ? '🛰 声呐滤波已开启 · 已过滤废铁' : '提示：商店可解锁「声呐滤波」过滤废铁'}</span></div>`
+    } else if (run.daily) {
+      const mut = DAILY_MUTATOR_BY_ID[run.daily.mutatorId]
+      modeHtml = `<div class="hay-glass" style="padding:4px 8px;color:#f4ebd4;"><b style="color:#e8c474;">📅 每日一针 · ${esc(mut?.name || '今日挑战')}</b><br><span style="color:#cec0a2;font-size:10.5px;">${esc(mut?.desc || '')}</span></div>`
     } else if (run.monster) {
       const mg = run.monster.guide()
       const mBody = typeof mg.body === 'string' ? mg.body : (mobile ? mg.body.mobile : mg.body.pc)
@@ -2472,11 +2703,18 @@ export class DomUi {
     }
     if (run.detector) {
       const b = run.detector.band
-      const d1 = b >= 1 ? '#96e072' : '#5c5244'
-      const d2 = b >= 2 ? '#96e072' : '#5c5244'
-      const d3 = b >= 3 ? '#96e072' : '#5c5244'
-      const d4 = b >= 4 ? '#96e072' : '#5c5244'
-      const detHtml = `📡 探测器 <span style="color:${d1};">●</span> <span style="color:${d2};">●</span> <span style="color:${d3};">●</span> <span style="color:${d4};">●</span> &nbsp;<span style="color:#e8c474;">${run.detector.dist.toFixed(1)}m</span>`
+      const lit =
+        run.detector.kind === 'curio'
+          ? '#e5a4ff'
+          : run.detector.kind === 'needle' && run.detector.filtered
+          ? '#ff9d5c'
+          : '#96e072'
+      const d1 = b >= 1 ? lit : '#5c5244'
+      const d2 = b >= 2 ? lit : '#5c5244'
+      const d3 = b >= 3 ? lit : '#5c5244'
+      const d4 = b >= 4 ? lit : '#5c5244'
+      const tag = run.detector.label || '探测器'
+      const detHtml = `📡 <span style="color:${lit};font-weight:700;">${esc(tag)}</span> <span style="color:${d1};">●</span> <span style="color:${d2};">●</span> <span style="color:${d3};">●</span> <span style="color:${d4};">●</span> &nbsp;<span style="color:#e8c474;">${run.detector.dist.toFixed(1)}m</span>`
       if (detHtml !== R.lastDetHtml) {
         R.lastDetHtml = detHtml
         R.detPill!.innerHTML = detHtml
@@ -2584,7 +2822,9 @@ export class DomUi {
     else if (ik === 'pickup' && run.aimPickup) {
       const b = SKILL_TREE.buffs[run.aimPickup.buff]
       promptStr = `${mobile ? '拾取' : '[E] 拾取'} ${b?.name || '强化'}`
-    } else if (ik === 'crate') promptStr = mobile ? '点击砸开补给箱' : '[E / 左键] 砸开补给箱'
+    } else if (ik === 'curio') promptStr = mobile ? '点击「拾宝」收集传家奇物' : '[E / 左键] 拾取传家奇物'
+    else if (ik === 'decoy') promptStr = mobile ? '点击「引爆」清理生锈废铁' : '[E / 左键] 引爆清理生锈废铁'
+    else if (ik === 'crate') promptStr = mobile ? '点击砸开补给箱' : '[E / 左键] 砸开补给箱'
 
     if (promptStr !== R.lastPromptStr) {
       const wasP = Boolean(R.lastPromptStr), nowP = Boolean(promptStr)
@@ -2620,12 +2860,13 @@ export class DomUi {
 
     // Bottom Tool Slots (fast pre-check avoids per-frame array filter/map allocations)
     const mechaOn = run.isMechaActive()
-    const slotPreKey = `${mobile ? 1 : 0}:${run.eco.equipped}:${mechaOn ? 1 : 0}:${run.eco.purchases}:${run.mechaTempGrant ? 1 : 0}`
+    const stormOn = run.isStormActive()
+    const slotPreKey = `${mobile ? 1 : 0}:${run.eco.equipped}:${mechaOn ? 1 : 0}:${stormOn ? 1 : 0}:${run.eco.purchases}:${run.mechaTempGrant ? 1 : 0}:${run.stormTempGrantT06 ? 1 : 0}`
     if (slotPreKey !== R.lastSlotPreKey) {
       R.lastSlotPreKey = slotPreKey
       const nextLocked = !run.level.escape ? TOOLS.find(t => !run.eco.owned(t.id)) : undefined
       const visibleTools = TOOLS.filter(t => run.eco.owned(t.id) || t === nextLocked)
-      const slotSig = `${mobile}:${run.eco.equipped}:${mechaOn}:${visibleTools.map(t => `${t.id}:${run.eco.owned(t.id)}`).join(',')}`
+      const slotSig = `${mobile}:${run.eco.equipped}:${mechaOn}:${stormOn}:${visibleTools.map(t => `${t.id}:${run.eco.owned(t.id)}`).join(',')}`
       if (slotSig !== this.lastHudSig) {
         this.lastHudSig = slotSig
         R.slotsWrap!.innerHTML = ''
@@ -2633,26 +2874,33 @@ export class DomUi {
           const owned = run.eco.owned(tool.id)
           const selected = run.eco.equipped === tool.id
           const isMechaSlot = tool.id === 'T05' && mechaOn
+          const isStormSlot = tool.id === 'T06' && owned
           const btn = document.createElement('button')
           btn.type = 'button'
           btn.className = 'hay-interactive'
-          const sz = mobile ? 44 : 50
+          const sz = mobile ? (visibleTools.length >= 7 ? 40 : 44) : 50
           const bg = isMechaSlot
             ? (selected ? 'rgba(16,66,96,0.94)' : 'rgba(12,32,48,0.82)')
+            : isStormSlot
+            ? (selected ? 'rgba(14,82,78,0.94)' : 'rgba(12,40,42,0.82)')
             : (selected ? 'rgba(150,108,50,0.92)' : 'rgba(22,14,8,0.72)')
           const border = isMechaSlot
             ? (selected ? '2px solid #7cebff' : '1px solid rgba(88,220,255,0.75)')
+            : isStormSlot
+            ? (selected ? '2px solid #6ff5df' : '1px solid rgba(82,235,212,0.75)')
             : (selected ? '2px solid #ffe49c' : '1px solid rgba(167,138,91,0.65)')
           btn.style.cssText = `width:${sz}px;height:${sz}px;border-radius:7px;background:${bg};border:${border};display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;padding:2px;cursor:pointer;position:relative;`
           const cost = !owned ? run.eco.nextCost(tool.id) : null
           const slotLabel = owned
-            ? (isMechaSlot ? '超载蓝焰' : tool.name.replace('火焰喷射器', '喷火器'))
+            ? (isMechaSlot ? '超载蓝焰' : tool.name.replace('火焰喷射器', '喷火器').replace('飓风吸草器', '吸草器'))
             : `${cost || ''}币`
           const slotIcon = isMechaSlot ? 'icon_incinerator_blue.png' : tool.icon
+          const labelCol = owned ? (isMechaSlot ? '#8cf0ff' : isStormSlot ? '#6ff5df' : '#f4ebd4') : '#e8c474'
+          const hotkeyNum = TOOLS.indexOf(tool) + 1
           btn.innerHTML = `
-            ${!mobile ? `<span style="position:absolute;top:2px;left:4px;font-size:9px;color:${isMechaSlot ? '#8cf0ff' : '#cec0a2'};">${idx + 1}</span>` : ''}
-            <img src="./ui/${slotIcon}" style="width:${mobile ? 22 : 25}px;height:${mobile ? 22 : 25}px;object-fit:contain;opacity:${owned ? 1 : 0.45};pointer-events:none;" alt="">
-            <span style="font-size:9.5px;font-weight:700;color:${owned ? (isMechaSlot ? '#8cf0ff' : '#f4ebd4') : '#e8c474'};white-space:nowrap;">${slotLabel}</span>
+            ${!mobile ? `<span style="position:absolute;top:2px;left:4px;font-size:9px;color:${isMechaSlot ? '#8cf0ff' : isStormSlot ? '#6ff5df' : '#cec0a2'};">${hotkeyNum}</span>` : ''}
+            <img src="./ui/${slotIcon}" style="width:${mobile ? 21 : 25}px;height:${mobile ? 21 : 25}px;object-fit:contain;opacity:${owned ? 1 : 0.45};pointer-events:none;" alt="">
+            <span style="font-size:9.5px;font-weight:700;color:${labelCol};white-space:nowrap;">${slotLabel}</span>
           `
           btn.addEventListener('click', () => {
             this.cb.onUiClickSfx()
@@ -2718,6 +2966,8 @@ export class DomUi {
       const interactLabel =
         ik === 'place_needle' ? '放针' :
         ik === 'pick_needle' ? '拿针' :
+        ik === 'curio' ? '拾宝' :
+        ik === 'decoy' ? '引爆' :
         ik === 'crate' ? '砸箱' :
         ik === 'disaster' ? '操作' :
         ik === 'pickup' ? '拾取' : null
@@ -2765,6 +3015,8 @@ export class DomUi {
     adFreeOwned: boolean,
     mechaOwned: boolean,
     mechaEnabled: boolean,
+    stormOwned: boolean,
+    stormEnabled: boolean,
     iapPending: boolean,
     notice: string,
   ) {
@@ -2789,42 +3041,85 @@ export class DomUi {
         </span>
       </div>
     `
+    const compactShop = mobile || this.viewW < 920
+    const shopMini = (b: HTMLButtonElement) => {
+      if (compactShop) {
+        b.style.height = '28px'
+        b.style.padding = '0 7px'
+        b.style.fontSize = '11.5px'
+      }
+      return b
+    }
     const headRight = document.createElement('div')
-    headRight.style.cssText = 'display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap;min-width:0;'
+    headRight.style.cssText = `display:flex;align-items:center;justify-content:flex-end;gap:${compactShop ? 4 : 6}px;flex-wrap:wrap;min-width:0;`
     const bv: any = run.bonusView()
     if (!run.level.tutorial && bv.status === 'ready' && adAvailable && !adWaiting && !iapPending) {
       headRight.appendChild(
-        this.btn(
-          adFreeOwned ? `免广告领 +${bv.amount} 金币` : `激励视频领 +${bv.amount} 金币`,
-          () => this.cb.onWatchCoinSupport(),
-          'warm',
+        shopMini(
+          this.btn(
+            compactShop
+              ? (adFreeOwned ? `免广+${bv.amount}币` : `领+${bv.amount}币`)
+              : (adFreeOwned ? `免广告领 +${bv.amount} 金币` : `激励视频领 +${bv.amount} 金币`),
+            () => this.cb.onWatchCoinSupport(),
+            'warm',
+          ),
         ),
       )
+    }
+    if (run.supportsStorm() && !adWaiting) {
+      if (stormOwned) {
+        headRight.appendChild(
+          shopMini(
+            this.btn(
+              stormEnabled ? '🌪 飓风: 开' : '飓风: 关',
+              () => this.cb.onToggleStormVacuum?.(!stormEnabled),
+              stormEnabled ? 'selected' : 'default',
+            ),
+          ),
+        )
+      } else {
+        if (!run.stormTrialUsed && run.stormTrialSec <= 0 && !(run.eco.owned('T06') && run.eco.owned('W01')) && adAvailable && !iapPending) {
+          headRight.appendChild(
+            shopMini(this.btn(compactShop ? '🌪试玩60s' : '🌪 试玩飓风 60s', () => this.cb.onWatchStormTrial?.(), 'warm')),
+          )
+        }
+        if (this.iapRecovery === 'none') {
+          const sb = shopMini(this.stormActionButton(iapPending, 'warm', 'shortcut'))
+          if (compactShop && !iapPending) sb.textContent = `🌪${STORM_VACUUM_PRODUCT.priceText}`
+          headRight.appendChild(sb)
+        }
+      }
     }
     if (run.supportsMecha() && !adWaiting) {
       if (mechaOwned) {
         headRight.appendChild(
-          this.btn(
-            mechaEnabled ? '⚡ 超载蓝焰: 开' : '超载蓝焰: 关',
-            () => this.cb.onToggleMechaSkin?.(!mechaEnabled),
-            mechaEnabled ? 'selected' : 'default',
+          shopMini(
+            this.btn(
+              mechaEnabled ? (compactShop ? '⚡ 蓝焰: 开' : '⚡ 超载蓝焰: 开') : (compactShop ? '蓝焰: 关' : '超载蓝焰: 关'),
+              () => this.cb.onToggleMechaSkin?.(!mechaEnabled),
+              mechaEnabled ? 'selected' : 'default',
+            ),
           ),
         )
       } else {
         if (!run.mechaTrialUsed && run.mechaTrialSec <= 0 && adAvailable && !iapPending) {
           headRight.appendChild(
-            this.btn('⚡ 试玩蓝焰 60s', () => this.cb.onWatchMechaTrial?.(), 'warm'),
+            shopMini(this.btn(compactShop ? '⚡试玩60s' : '⚡ 试玩蓝焰 60s', () => this.cb.onWatchMechaTrial?.(), 'warm')),
           )
         }
         if (this.iapRecovery === 'none') {
-          headRight.appendChild(this.mechaActionButton(iapPending, 'warm', 'shortcut'))
+          const mb = shopMini(this.mechaActionButton(iapPending, 'warm', 'shortcut'))
+          if (compactShop && !iapPending) mb.textContent = `⚡${MECHA_SKIN_PRODUCT.priceText}`
+          headRight.appendChild(mb)
         }
       }
     }
     if (!run.level.tutorial && !adFreeOwned && !adWaiting) {
-      headRight.appendChild(this.adFreeActionButton(iapPending, 'primary'))
+      const af = shopMini(this.adFreeActionButton(iapPending, 'primary'))
+      if (compactShop && !iapPending && this.iapRecovery === 'none') af.textContent = `免广${AD_FREE_PRODUCT.priceText}`
+      headRight.appendChild(af)
     }
-    headRight.appendChild(this.btn(mobile ? '返回' : '返回  Tab', () => this.cb.onCloseShop()))
+    headRight.appendChild(shopMini(this.btn(mobile ? '返回' : '返回  Tab', () => this.cb.onCloseShop())))
     head.appendChild(headRight)
     wrap.appendChild(head)
 
@@ -2911,7 +3206,7 @@ export class DomUi {
     ])
   }
 
-  private buildPause(mobile: boolean, settings: GameSettings, run: GameSession, notice: string, mechaOwned = false) {
+  private buildPause(mobile: boolean, settings: GameSettings, run: GameSession, notice: string, mechaOwned = false, stormOwned = false) {
     const card = document.createElement('div')
     card.className = 'hay-panel'
     card.style.cssText = 'width:min(520px,100%);max-height:100%;margin:auto;padding:12px 16px;display:flex;flex-direction:column;gap:8px;overflow:hidden;'
@@ -2937,7 +3232,7 @@ export class DomUi {
       const scroll = document.createElement('div')
       scroll.className = 'hay-scroll'
       scroll.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;padding-right:4px;'
-      scroll.appendChild(this.buildSettingsControls(settings, !run.level.tutorial, mechaOwned))
+      scroll.appendChild(this.buildSettingsControls(settings, !run.level.tutorial, mechaOwned, stormOwned))
       card.appendChild(scroll)
       this.safeBox.appendChild(card)
       return
@@ -3345,9 +3640,11 @@ export class DomUi {
     if (this.iapRecovery === 'saving') return '重试保存权益'
     if (this.iapRecovery === 'unresolved') return '查看待确认订单'
     if (pending) return '正在处理 233 支付…'
-    if (kind === 'home') return `免广告 ${AD_FREE_PRODUCT.priceText}`
-    if (kind === 'checkout') return `${AD_FREE_PRODUCT.priceText} 立即开通永久免广告（送蓝焰）`
-    return this.mechaOwnedCached ? `${AD_FREE_PRODUCT.priceText} 永久免广告` : `${AD_FREE_PRODUCT.priceText} 免广告(送蓝焰)`
+    if (kind === 'home') return this.viewW < 720 ? `免广 ${AD_FREE_PRODUCT.priceText}` : `免广告 ${AD_FREE_PRODUCT.priceText}`
+    if (kind === 'checkout') return `${AD_FREE_PRODUCT.priceText} 立即开通永久免广告（送蓝焰+飓风）`
+    return this.mechaOwnedCached && this.stormOwnedCached
+      ? `${AD_FREE_PRODUCT.priceText} 永久免广告`
+      : `${AD_FREE_PRODUCT.priceText} 免广告(送双神器)`
   }
 
   private adFreeActionButton(
@@ -3379,6 +3676,27 @@ export class DomUi {
     const button = this.btn(this.mechaActionLabel(kind, pending), () => {
       trackUiFunnel('iap_entry_click', this.funnelSource())
       this.cb.onBuyMechaSkin?.()
+    }, tone, pending)
+    button.dataset.iapEntry = 'true'
+    return button
+  }
+
+  private stormActionLabel(kind: 'checkout' | 'shortcut' = 'shortcut', pending = false): string {
+    if (this.iapRecovery === 'saving') return '重试保存权益'
+    if (this.iapRecovery === 'unresolved') return '查看待确认订单'
+    if (pending) return '正在处理 233 支付…'
+    if (kind === 'checkout') return `${STORM_VACUUM_PRODUCT.priceText} 单独解锁飓风吸草器`
+    return `${STORM_VACUUM_PRODUCT.priceText} 飓风神器`
+  }
+
+  private stormActionButton(
+    pending: boolean,
+    tone: 'default' | 'primary' | 'warm' | 'selected' = 'warm',
+    kind: 'checkout' | 'shortcut' = 'shortcut',
+  ): HTMLButtonElement {
+    const button = this.btn(this.stormActionLabel(kind, pending), () => {
+      trackUiFunnel('iap_entry_click', this.funnelSource())
+      this.cb.onBuyStormVacuum?.()
     }, tone, pending)
     button.dataset.iapEntry = 'true'
     return button

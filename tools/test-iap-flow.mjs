@@ -822,7 +822,7 @@ for (const format of ['split', 'combined']) {
   assert.equal(boot.hasMechaSkin(), true)
 }
 {
-  // Buying the ad-free pass gifts the weapon immediately and blocks duplicate purchase.
+  // Buying the ad-free pass gifts BOTH super weapons immediately and blocks duplicate purchase.
   const env = newEnvironment()
   const boot = newBoot()
   await boot.buyAdFreePass()
@@ -830,11 +830,13 @@ for (const format of ['split', 'combined']) {
   assert.equal(env.calls[0].price, 290)
   assert.equal(boot.hasAdFreePass(), true)
   assert.equal(boot.hasMechaSkin(), true)
+  assert.equal(boot.hasStormVacuum(), true)
   await boot.buyMechaSkin()
-  assert.equal(env.calls.length, 1, 'ad-free pass owner must not be charged for the gifted weapon')
+  await boot.buyStormVacuum()
+  assert.equal(env.calls.length, 1, 'ad-free pass owner must not be charged for either gifted weapon')
 }
 {
-  // Retroactive gift for existing v1.0.4 ¥4.9 owners whose saved record lacked mechaBlueFlame
+  // Retroactive gift for existing v1.0.4 ¥4.9 owners whose saved record lacked mechaBlueFlame & stormVacuum
   const env = newEnvironment()
   env.values.set(
     `needle-haystack.v2.iap.${encodeURIComponent(env.uid)}`,
@@ -844,6 +846,80 @@ for (const format of ['split', 'combined']) {
   await boot.iap.ensureReady()
   assert.equal(boot.hasAdFreePass(), true)
   assert.equal(boot.hasMechaSkin(), true, 'historical ¥4.9 owners retroactively receive mecha skin')
+  assert.equal(boot.hasStormVacuum(), true, 'historical ¥4.9 owners retroactively receive storm vacuum')
+}
+{
+  // Standalone ¥1.9 Storm Vacuum SKU grants only stormVacuum, activates T06+W01 on enterLevel, supports toggle, and still allows buying Ad-Free
+  const env = newEnvironment()
+  const boot = newBoot()
+  boot.world = { reset() {}, setMenuPose() {} }
+  boot.changePage = page => { boot.page = page }
+  await boot.buyStormVacuum()
+  assert.equal(env.calls.length, 1)
+  assert.equal(env.calls[0].productCode, 'storm_vacuum')
+  assert.equal(env.calls[0].price, 190)
+  assert.equal(boot.hasStormVacuum(), true)
+  assert.equal(boot.hasMechaSkin(), false)
+  assert.equal(boot.hasAdFreePass(), false)
+
+  boot.enterLevel('treasure_main', true)
+  assert.equal(boot.run.isStormActive(), true)
+  assert.equal(boot.run.eco.owned('T06'), true)
+  assert.equal(boot.run.eco.owned('W01'), true)
+  boot.toggleStormVacuum(false)
+  assert.equal(boot.run.isStormActive(), false)
+  boot.toggleStormVacuum(true)
+  assert.equal(boot.run.isStormActive(), true)
+
+  // Duplicate buyStormVacuum must not invoke pay() again
+  await boot.buyStormVacuum()
+  assert.equal(env.calls.length, 1)
+
+  // Storm owner can still upgrade to Ad-Free Pass and receive Mecha as well
+  await boot.buyAdFreePass()
+  assert.equal(env.calls.length, 2)
+  assert.equal(env.calls[1].productCode, 'ad_free_permanent')
+  assert.equal(boot.hasAdFreePass(), true)
+  assert.equal(boot.hasMechaSkin(), true)
+  assert.equal(boot.hasStormVacuum(), true)
+}
+{
+  // 60s storm-trial rewarded ad grants temporary T06+W01, blocks second trial, and cleanly reverts on expiry
+  newEnvironment()
+  const boot = newBoot()
+  boot.world = { reset() {}, setMenuPose() {} }
+  boot.changePage = page => { boot.page = page }
+  boot.enterLevel('barn_main', true)
+  assert.equal(boot.run.eco.equipped, 'T00')
+  let adShown = 0
+  boot.ads = { available: () => true, show: async () => { adShown++; return 'completed' } }
+  boot.page = 'shop'
+  boot.run.state = 'shop'
+  await boot.watchStormTrial()
+  assert.equal(adShown, 1)
+  assert.equal(boot.page, 'playing')
+  assert.equal(boot.run.isStormActive(), true)
+  assert.equal(boot.run.eco.equipped, 'T06')
+  assert.equal(boot.run.eco.owned('W01'), true)
+  assert.equal(boot.run.stormTrialUsed, true)
+  assert.equal(boot.run.stormTrialSec, 60)
+
+  // Second storm trial in same run is rejected without calling ad SDK
+  await boot.watchStormTrial()
+  assert.equal(adShown, 1)
+
+  const blankInput = {
+    moveX: 0, moveZ: 0, sprint: false, jump: false, jumpHeld: false,
+    fireHeld: false, firePressed: false, interactPressed: false, interactHeld: false,
+    cannonPressed: false, pickRadius: 0.14,
+  }
+  for (let i = 0; i < 601; i++) boot.run.frame(0.1, blankInput)
+  const endedEvents = boot.run.popEvents().filter(e => e.type === 'StormTrialEnded')
+  assert.equal(endedEvents.length, 1)
+  assert.equal(boot.run.isStormActive(), false)
+  assert.equal(boot.run.eco.owned('T06'), false)
+  assert.equal(boot.run.eco.owned('W01'), false)
+  assert.equal(boot.run.eco.equipped, 'T00')
 }
 {
   // 60s ad trial grants temporary T05 + mechaSkin, blocks second trial, and cleanly reverts on expiry
