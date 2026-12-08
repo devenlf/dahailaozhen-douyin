@@ -1,3 +1,5 @@
+import { DOUYIN_REWARDED_AD_UNIT_ID, IS_DOUYIN } from './platform'
+
 export type AdPlacement =
   | 'coin-support'
   | 'boom-supply'
@@ -8,7 +10,6 @@ export type AdPlacement =
   | 'mecha-trial'
   | 'storm-trial'
   | 'rogue-reroll'
-  | 'rogue-double'
   | 'rogue-revive'
 
 export type RewardedAdResult = 'completed' | 'dismissed' | 'unavailable' | 'failed'
@@ -22,7 +23,6 @@ export const disasterAid: AdPlacement = 'disaster-aid'
 export const mechaTrial: AdPlacement = 'mecha-trial'
 export const stormTrial: AdPlacement = 'storm-trial'
 export const rogueReroll: AdPlacement = 'rogue-reroll'
-export const rogueDouble: AdPlacement = 'rogue-double'
 export const rogueRevive: AdPlacement = 'rogue-revive'
 
 export const ACTIVE_PLACEMENTS: readonly AdPlacement[] = [
@@ -35,7 +35,6 @@ export const ACTIVE_PLACEMENTS: readonly AdPlacement[] = [
   mechaTrial,
   stormTrial,
   rogueReroll,
-  rogueDouble,
   rogueRevive,
 ]
 
@@ -81,7 +80,50 @@ function withTimeout<T>(ms: number, fallback: T, start: (finish: (value: T) => v
   return { promise, cancel: cancelFn }
 }
 
+/** 抖音小游戏激励视频（tt.createRewardedVideoAd）。没有广告位 ID 或接口不可用时返回 disabledAds。 */
+function loadDouyinRewardedAds(adUnitId: string): RewardedAds {
+  const tt = (globalThis as any).tt
+  if (!adUnitId || !tt || typeof tt.createRewardedVideoAd !== 'function') return disabledAds
+  let ad: any
+  try {
+    ad = tt.createRewardedVideoAd({ adUnitId })
+  } catch {
+    return disabledAds
+  }
+  let pending: ((r: RewardedAdResult) => void) | null = null
+  const settle = (r: RewardedAdResult) => {
+    const fn = pending
+    pending = null
+    fn?.(r)
+  }
+  ad.onClose?.((res: any) => {
+    // 旧版基础库不带 isEnded：视为看完
+    settle(!res || res.isEnded === undefined || res.isEnded ? 'completed' : 'dismissed')
+    ad.load?.().catch?.(() => {})
+  })
+  ad.onError?.(() => settle('failed'))
+  ad.load?.().catch?.(() => {})
+  return {
+    available: placement => ACTIVE_PLACEMENTS.indexOf(placement) >= 0,
+    show: placement => {
+      if (ACTIVE_PLACEMENTS.indexOf(placement) < 0) return Promise.resolve('unavailable')
+      if (pending) return Promise.resolve('failed')
+      return new Promise<RewardedAdResult>(resolve => {
+        pending = resolve
+        const fail = () => settle('failed')
+        // Every path (incl. a synchronous throw from show/load) must settle, or `pending` blocks all later ads.
+        Promise.resolve()
+          .then(() => ad.show())
+          .catch(() => Promise.resolve().then(() => ad.load?.()).then(() => ad.show()))
+          .catch(fail)
+      })
+    },
+    cancel: () => settle('dismissed'),
+  }
+}
+
 export async function loadRewardedAds(): Promise<RewardedAds> {
+  if (IS_DOUYIN) return loadDouyinRewardedAds(DOUYIN_REWARDED_AD_UNIT_ID)
   if (typeof window === 'undefined' || typeof document === 'undefined' || typeof document.getElementById !== 'function') {
     return disabledAds
   }
@@ -184,7 +226,10 @@ export interface AdRewardRequest {
 }
 
 function generateRequestId(): string {
-  const bytes = window.crypto.getRandomValues(new Uint8Array(16))
+  const bytes = new Uint8Array(16)
+  const cryptoApi = (typeof window !== 'undefined' && (window as any).crypto) || (globalThis as any).crypto
+  if (cryptoApi?.getRandomValues) cryptoApi.getRandomValues(bytes)
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256) // 小游戏没有 crypto
   return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
@@ -210,10 +255,10 @@ function validateAdRewardQuantity(rewardCode: AdPlacement, quantity: number) {
   if (rewardCode === stormTrial && quantity !== 60) {
     throw Error('Invalid storm trial duration')
   }
-  if ((rewardCode === rogueReroll || rewardCode === rogueDouble) && quantity !== 1) {
+  if (rewardCode === rogueReroll && quantity !== 1) {
     throw Error('Invalid rogue draft reward quantity')
   }
-  if (rewardCode === rogueRevive && quantity !== 45) {
+  if (rewardCode === rogueRevive && quantity !== 60) {
     throw Error('Invalid rogue revive duration')
   }
 }

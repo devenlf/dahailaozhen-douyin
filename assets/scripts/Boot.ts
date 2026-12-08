@@ -4,7 +4,7 @@ import {
 import {
   boomFirepower, boomSupply, coinSupport, disabledAds, disasterAid, endlessRevive, escapeSupply,
   hasGrantedAdReward, loadRewardedAds, mechaTrial, newAdRewardRequest, persistAdReward,
-  rogueDouble, rogueReroll, rogueRevive, stormTrial,
+  rogueReroll, rogueRevive, stormTrial,
   type AdPlacement, type AdRewardRequest, type DurableAdState, type RewardedAds,
 } from './Ads'
 import {
@@ -22,12 +22,18 @@ import {
   LEGACY_LEADERBOARD_KEY, ProfileStore, recordModeOf, RunTracker, TITLE_BY_ID, type ClearOutcome,
 } from './game/profile'
 import { RelicStore } from './game/relics'
+import { ROGUE_REVIVE_SEC } from './game/rogue_cards'
 import { ROGUE_AFFIX_META, RogueTowerRun } from './game/rogue_tower'
 import { GameSession } from './game/session'
 import { dailyDateKey, dailySpec } from './game/storm_season'
 import type { PlayerInput } from './game/systems'
 import { Sfx, type SfxName } from './Sfx'
 import { DomUi, type GameSettings, type UiPage, type WorldProjectedTag } from './ui/DomUi'
+import { getMiniDom, useMiniDom } from './ui/dom-env'
+import { MiniDomLayer } from './ui/MiniDomLayer'
+import { IAP_ENABLED, IS_DOUYIN, MIN_SPLASH_MS } from './platform'
+import { SidebarGift } from './Sidebar'
+import { runAutoTest } from './dev/AutoTest'
 import { World } from './World'
 
 const SETTINGS_KEY = 'needle-haystack.v2.settings'
@@ -148,6 +154,10 @@ export class Boot extends Component {
   private pressedPlasma = false
 
   private cleanupDomListeners: (() => void) | null = null
+  /** 小游戏（无 DOM）时把 DomUi 画到 Cocos 上的图层。 */
+  private miniLayer: MiniDomLayer | null = null
+  /** 抖音首页侧边栏复访礼包（必接能力）。 */
+  private sidebar: SidebarGift | null = null
 
   start() {
     this.funnel.start(sys.localStorage)
@@ -270,10 +280,9 @@ export class Boot extends Component {
       onEndlessRetryPractice: () => this.retryEndlessPractice(),
       onEndlessFinish: () => this.finishEndlessRun(),
       onStartRogueTower: fresh => this.startRogueTower(fresh),
-      onPickRogueCard: idx => this.pickRogueCard(idx),
-      onRerollRogueCoins: () => this.rerollRogueCoins(),
+      onPickRogueCard: (idx, uid) => this.pickRogueCard(idx, uid),
+      onSwitchRogueWeapon: id => this.switchRogueWeapon(id),
       onWatchRogueReroll: () => { void this.watchRogueReroll() },
-      onWatchRogueDouble: () => { void this.watchRogueDouble() },
       onWatchRogueRevive: () => { void this.watchRogueRevive() },
       onFinishRogueRun: () => this.finishRogueRun(),
       onContinuePostClear: () => {
@@ -291,10 +300,34 @@ export class Boot extends Component {
         this.domUi.invalidate()
       },
       onUiClickSfx: () => this.sfx.play('ui'),
+      onSidebarGo: () => this.sidebar?.go(msg => {
+        this.notice = msg
+        this.domUi.invalidate()
+      }),
+      onSidebarClaim: () => {
+        const n = this.sidebar?.claim() || 0
+        this.notice = n > 0 ? `侧边栏礼包已领取：下一局开局 +${n} 金币` : '请从抖音首页侧边栏进入游戏后再领取'
+        this.domUi.invalidate()
+      },
     })
+    if (IS_DOUYIN) {
+      this.sidebar = new SidebarGift(sys.localStorage, () => this.domUi?.invalidate())
+      this.sidebar.init()
+    }
+    if (useMiniDom) {
+      const mini = getMiniDom()
+      if (mini) {
+        this.miniLayer = new MiniDomLayer(mini, () => {
+          const tp = this.domUi?.touchPad
+          return tp ? { canvas: tp.canvas, active: tp.active, drawVersion: tp.drawVersion } : null
+        })
+      }
+    }
 
     this.bindDomEvents()
     view?.on?.('canvas-resize', this.onEngineCanvasResize, this)
+    // 仅 DOUYIN_AUTOTEST=1 构建的测试包会设置这个全局开关
+    if ((globalThis as any).__DY_AUTOTEST__) void runAutoTest(this)
     game.on(Game.EVENT_HIDE, this.onHide, this)
     game.on(Game.EVENT_SHOW, this.onShow, this)
 
@@ -314,6 +347,12 @@ export class Boot extends Component {
     this.sfx?.stopAll()
     this.world?.dispose()
     this.domUi?.dispose()
+    this.miniLayer?.dispose()
+    this.miniLayer = null
+  }
+
+  lateUpdate() {
+    this.miniLayer?.sync()
   }
 
   private inFitScreen = false
@@ -620,6 +659,7 @@ export class Boot extends Component {
 
   private async refreshIap(showFeedback = false, forceLogin = false) {
     this.iapAuthRefreshQueued = false
+    if (!IAP_ENABLED) return 'unavailable' as const
     const status = await this.iap.ensureReady(forceLogin || showFeedback)
     if (!this.isValid) return
     this.syncRunMecha(false)
@@ -821,7 +861,7 @@ export class Boot extends Component {
     const loadStartMs = Date.now()
     this.domUi.render(this.buildUiState(0, null))
     try {
-      await Promise.all([this.world.load(), this.sfx.load()])
+      await Promise.all([this.world.load(), this.sfx.load(), new Promise(r => setTimeout(r, MIN_SPLASH_MS))])
       if (!this.isValid) return
       trackAssetsLoaded(Date.now() - loadStartMs)
       this.funnel.assetsReady(Date.now() - loadStartMs)
@@ -1113,6 +1153,7 @@ export class Boot extends Component {
         this.rogueRun = rr
         if (rr.pendingDraft) {
           this.run = null
+          this.absorbRogueCharge() // 旧存档里攒下的金币直接换成充能等级
           this.world.reset()
           this.world.setMenuPose()
           this.changePage('rogue_draft', '')
@@ -1120,6 +1161,9 @@ export class Boot extends Component {
         }
         if (rr.stageSnapshot) {
           const restored = GameSession.fromSnapshot(rr.stageSnapshot)
+          // Share one build object between the tower run and the floor so in-floor coin upgrades stick.
+          if (restored.rogue) rr.build = restored.rogue.build
+          this.rogueRun = rr
           this.run = restored
           this.resetAutoSaveState()
           this.world.reset()
@@ -1144,6 +1188,7 @@ export class Boot extends Component {
     rr.startOpeningDraft()
     this.rogueRun = rr
     this.run = null
+    this.absorbRogueCharge() // 开局 100 金币直接充能升级
     this.shouts.length = 0
     this.toastText = ''
     this.world.reset()
@@ -1179,16 +1224,22 @@ export class Boot extends Component {
     this.changePage('playing', '')
   }
 
-  private pickRogueCard(index: number) {
-    if (!this.rogueRun || !this.rogueRun.pendingDraft) return
+  private pickRogueCard(index: number, uid?: string) {
+    if (!this.rogueRun || !this.rogueRun.pendingDraft || this.page !== 'rogue_draft') return
+    // The UI calls back after the exit animation: make sure the card is still the one the player tapped.
+    if (uid && this.rogueRun.pendingDraft.options[index]?.uid !== uid) return
     const res = this.rogueRun.pickDraftOption(index)
     if (!res.picked) return
     this.sfx.play('confirm')
-    if (res.picked.kind === 'weapon_evo') {
+    if (res.picked.kind === 'weapon_pick' && this.rogueRun.build.weaponIds().length > 1) {
+      this.showToast(`🗡️ 新武器「${res.picked.name}」Lv${res.picked.toLv} 入手！进关后点底部武器栏切换`, 3.6)
+    } else if (res.picked.kind === 'weapon_evo') {
       this.showToast(`✨ 超武进化成功！「${res.picked.name}」火力全开！`, 3.6)
     } else if (res.picked.toLv === 6) {
       this.showToast(`🌟 「${res.picked.name}」已升至满级 Lv6！`, 2.6)
     }
+    // A pick can lower the bar (点石成金): level up right away instead of showing an over-full bar.
+    this.absorbRogueCharge()
     this.saveRogue()
     if (res.status === 'ready') {
       this.enterRogueFloor()
@@ -1197,31 +1248,57 @@ export class Boot extends Component {
     }
   }
 
-  private rerollRogueCoins() {
-    if (!this.rogueRun || !this.rogueRun.pendingDraft) return
-    if (!this.rogueRun.rerollDraft(false)) {
-      this.showToast(`金币不足，刷新需要 ${this.rogueRun.rerollCost()} 金币`, 2.0)
-      return
+  // ==================== 海草塔 · 金币充能条（满一级自动消耗该级所需金币，等级给被动加成） ====================
+  /**
+   * Feeds the run's coins into the charge bar. In-floor coins live in the session wallet,
+   * between floors in the tower run. Called every frame in-floor and after each floor clear.
+   */
+  private absorbRogueCharge() {
+    const rr = this.rogueRun
+    if (!rr) return
+    const floor = this.run && this.run.rogue ? this.run : null
+    const balance = floor ? floor.eco.balance : rr.coins
+    if (balance < rr.build.chargeReq()) return
+    const res = rr.build.chargeUp(balance)
+    if (res.gained <= 0) return
+    if (floor) {
+      floor.eco.balance = res.left
+      floor.applyPerks()
+      floor.wantSave = true
+    } else {
+      rr.coins = res.left
+      this.saveRogue()
     }
     this.sfx.play('confirm')
-    this.saveRogue()
+    const lv = rr.build.chargeLv
+    this.showToast(`⚡ 充能升至 Lv${lv}！火力 +${Math.round((lv - 1) * 4)}% · 高品质卡更常出现`, 2.4)
+    this.domUi.invalidate()
+  }
+
+  /** 海草塔：switch the held weapon (HUD weapon bar / number keys). */
+  private switchRogueWeapon(id: string) {
+    const run = this.run
+    if (!run || !run.rogue || !run.switchRogueWeapon(id)) return
+    const st = run.rogue.build.computeStats()
+    this.sfx.play('confirm')
+    this.showToast(`切换武器：${st.weaponDef.icon} ${st.weaponEvo ? st.weaponDef.evoName : `${st.weaponDef.name} Lv${st.weaponLv}`}`, 1.6)
     this.domUi.invalidate()
   }
 
   private async watchRogueReroll() {
-    if (!this.rogueRun || !this.rogueRun.pendingDraft || this.rogueRun.pendingDraft.adRerollUsed) return
+    if (!this.rogueRun || !this.rogueRun.pendingDraft || this.rogueRun.adRerollsLeft() <= 0 || !this.rogueRun.draftRerollUseful()) return
     if (this.activeReward) return
     if (this.hasAdFreePass()) {
       trackAdFreeClaim(rogueReroll, 1)
-      this.rogueRun.rerollDraft(true)
+      this.rogueRun.rerollDraft()
       this.sfx.play('confirm')
       this.saveRogue()
-      this.showToast('免广告卡特权：已免费刷新本轮三选一！', 2.4)
+      this.showToast(`免广告卡特权：已刷新本轮三选一（本轮还可刷新 ${this.rogueRun.adRerollsLeft()} 次）`, 2.2)
       this.domUi.invalidate()
       return
     }
     if (!this.ads.available(rogueReroll)) {
-      this.showToast('激励视频暂不可用，请使用金币刷新或稍后再试', 2.4)
+      this.showToast('激励视频暂不可用，请稍后再试', 2.4)
       return
     }
     const req = newAdRewardRequest(rogueReroll, 1)
@@ -1233,10 +1310,10 @@ export class Boot extends Component {
       if (!this.isValid || this.activeReward !== req) return
       if (outcome === 'completed') {
         trackAd('complete', rogueReroll, 1)
-        this.rogueRun?.rerollDraft(true)
+        this.rogueRun?.rerollDraft()
         this.sfx.play('confirm')
         this.saveRogue()
-        this.showToast('已免费刷新本轮三选一！', 2.2)
+        this.showToast(`已刷新本轮三选一（本轮还可刷新 ${this.rogueRun?.adRerollsLeft() ?? 0} 次）`, 2.2)
       } else {
         trackAd(outcome === 'dismissed' ? 'dismiss' : 'fail', rogueReroll, 1)
         this.showToast('未完整观看视频，未刷新抽卡', 2.0)
@@ -1247,55 +1324,18 @@ export class Boot extends Component {
     }
   }
 
-  private async watchRogueDouble() {
-    if (!this.rogueRun || !this.rogueRun.pendingDraft || !this.rogueRun.pendingDraft.isBossReward || this.rogueRun.doubleUsed) return
-    if (this.activeReward) return
-    if (this.hasAdFreePass()) {
-      trackAdFreeClaim(rogueDouble, 1)
-      this.rogueRun.activateBossDoublePick()
-      this.sfx.play('confirm')
-      this.saveRogue()
-      this.showToast('免广告卡特权：Boss 关三选二已激活，请任选 2 张！', 2.8)
-      this.domUi.invalidate()
-      return
-    }
-    if (!this.ads.available(rogueDouble)) {
-      this.showToast('激励视频暂不可用，请稍后再试', 2.2)
-      return
-    }
-    const req = newAdRewardRequest(rogueDouble, 1)
-    this.activeReward = req
-    trackAd('request', rogueDouble, 1)
-    this.domUi.invalidate()
-    try {
-      const outcome = await this.ads.show(rogueDouble)
-      if (!this.isValid || this.activeReward !== req) return
-      if (outcome === 'completed') {
-        trackAd('complete', rogueDouble, 1)
-        this.rogueRun?.activateBossDoublePick()
-        this.sfx.play('confirm')
-        this.saveRogue()
-        this.showToast('Boss 关三选二已激活，可连续选择 2 张！', 2.6)
-      } else {
-        trackAd(outcome === 'dismissed' ? 'dismiss' : 'fail', rogueDouble, 1)
-      }
-    } finally {
-      if (this.activeReward === req) this.activeReward = null
-      this.domUi.invalidate()
-    }
-  }
-
   private async watchRogueRevive() {
-    if (!this.rogueRun || !this.run || !this.run.rogue || this.rogueRun.reviveUsed) return
+    // Up to 5 time extensions per run, +1 minute each (ad-free pass: free).
+    if (!this.rogueRun || !this.run || !this.run.rogue || this.rogueRun.revivesLeft() <= 0) return
     await this.runRewardedAdFlow(
       rogueRevive,
-      45,
+      ROGUE_REVIVE_SEC,
       target => {
-        const ok = target.addTime(45, 'revive')
-        if (ok && this.rogueRun) this.rogueRun.reviveUsed = true
+        const ok = target.addTime(ROGUE_REVIVE_SEC, 'revive')
+        if (ok && this.rogueRun) this.rogueRun.revivesUsed += 1
         return ok
       },
-      '复活成功！已加时 +45 秒，继续冲关！',
+      '续时成功！已加时 1 分钟，继续冲关！',
       'playing',
     )
   }
@@ -1871,7 +1911,8 @@ export class Boot extends Component {
     if (!this.iap.isPending) void this.refreshIap(false, true)
   }
 
-  private isDomInteractiveTarget(target: EventTarget | null): boolean {
+  private isDomInteractiveTarget(target: EventTarget | null, x?: number, y?: number): boolean {
+    if (this.miniLayer) return x !== undefined && y !== undefined && this.miniLayer.isInteractiveAt(x, y)
     let node = target as Node | null
     if (node && node.nodeType === 3) node = node.parentElement
     const el = node as Element | null
@@ -1975,6 +2016,9 @@ export class Boot extends Component {
         if (this.pcAutoFire) this.pressedFire = true
       } else if (code === 'KeyB') {
         this.openBonusModal()
+      } else if (code >= 'Digit1' && code <= 'Digit7' && this.run.rogue) {
+        const wid = this.run.rogue.build.weaponIds()[Number(code.slice(5)) - 1]
+        if (wid) this.switchRogueWeapon(wid)
       } else if (code >= 'Digit1' && code <= 'Digit7') {
         const idx = Number(code.slice(5)) - 1
         const tool = TOOLS[idx]
@@ -1992,7 +2036,8 @@ export class Boot extends Component {
     const onTouchStart = (e: TouchEvent) => {
       this.lastTouchTs = Date.now()
       if (this.hidden || this.page !== 'playing' || !this.isMobileLayout()) return
-      if (this.isDomInteractiveTarget(e.target)) return
+      const t0 = e.changedTouches[0]
+      if (this.isDomInteractiveTarget(e.target, t0?.clientX, t0?.clientY)) return
       let handled = false
       for (let i = 0; i < e.changedTouches.length; i++) {
         const t = e.changedTouches[i]
@@ -2013,7 +2058,8 @@ export class Boot extends Component {
         const [px, py] = this.toTouchPadPoint(t.clientX, t.clientY)
         this.domUi.touchPad.pointerMove(t.identifier, px, py)
       }
-      if (!this.isDomInteractiveTarget(e.target)) {
+      const tm0 = e.changedTouches[0]
+      if (!this.isDomInteractiveTarget(e.target, tm0?.clientX, tm0?.clientY)) {
         if (e.cancelable) e.preventDefault()
         e.stopPropagation()
       }
@@ -2029,7 +2075,7 @@ export class Boot extends Component {
     const onMouseDown = (e: MouseEvent) => {
       if (Date.now() - this.lastTouchTs < 700) return
       if (this.hidden || this.page !== 'playing' || !this.run) return
-      if (this.isDomInteractiveTarget(e.target)) return
+      if (this.isDomInteractiveTarget(e.target, e.clientX, e.clientY)) return
       if (this.isMobileLayout()) {
         if (e.button === 0) {
           const [px, py] = this.toTouchPadPoint(e.clientX, e.clientY)
@@ -2089,7 +2135,7 @@ export class Boot extends Component {
 
     const onWheel = (e: WheelEvent) => {
       if (this.hidden || this.page !== 'playing' || !this.run || this.isMobileLayout()) return
-      if (this.isDomInteractiveTarget(e.target)) return
+      if (this.isDomInteractiveTarget(e.target, e.clientX, e.clientY)) return
       const owned = TOOLS.filter(t => this.run!.eco.owned(t.id))
       if (owned.length <= 1) return
       const curIdx = Math.max(0, owned.findIndex(t => t.id === this.run!.eco.equipped))
@@ -2346,6 +2392,7 @@ export class Boot extends Component {
       guideCard,
       worldTags: this.page === 'playing' && this.run ? this.buildWorldTags(this.run, guideCard) : this.emptyWorldTags,
       dt,
+      sidebar: this.sidebar ? this.sidebar.view() : null,
     }
   }
 
@@ -2365,6 +2412,17 @@ export class Boot extends Component {
     const run = this.run
     const mobile = this.isMobileLayout()
     let firingNow = false
+
+    // 抖音侧边栏礼包：进入关卡后发放待领金币
+    if (this.sidebar && run && this.page === 'playing') {
+      const gift = this.sidebar.takePendingCoins()
+      if (gift > 0) {
+        run.eco.credit(gift)
+        run.wantSave = true
+        this.saveCurrent()
+        this.showToast(`侧边栏礼包 +${gift} 金币已到账！`, 3)
+      }
+    }
 
     if (this.page === 'playing' && run) {
       const sensScale = 0.22 * (0.4 + this.settings.sensitivity * 0.12)
@@ -2428,6 +2486,7 @@ export class Boot extends Component {
       if (mx || mz) this.funnel.milestone('first_move')
       if (fireHeld || firePressed || jumpPressed || interactPressed || cannonPressed || plasmaPressed) this.funnel.milestone('first_action')
       const steps = run.frame(dt, pInput)
+      if (run.rogue) this.absorbRogueCharge()
       if (steps > 0 || run.state !== 'playing') {
         this.pressedFire = false
         this.pressedJump = false
@@ -2486,7 +2545,9 @@ export class Boot extends Component {
           } else if (ev.type === 'MechaTrialEnded') {
             this.syncRunMecha(false)
             if (!this.hasMechaSkin()) {
-              this.showToast(`超载蓝焰 60 秒试玩已结束，商店仅 ${MECHA_SKIN_PRODUCT.priceText} 即可永久解锁！`, 4.2)
+              this.showToast(IAP_ENABLED
+                ? `超载蓝焰 60 秒试玩已结束，商店仅 ${MECHA_SKIN_PRODUCT.priceText} 即可永久解锁！`
+                : '超载蓝焰 60 秒试玩已结束，商店里可再次看视频试玩。', 4.2)
             }
           } else if (ev.type === 'StormTrialEnded') {
             this.syncRunStorm(false)
@@ -2578,6 +2639,7 @@ export class Boot extends Component {
             this.rogueRun.onFloorClear(run.playTime, run.eco.balance)
             this.run = null
             this.saveRogue()
+            this.absorbRogueCharge()
           }
           this.changePage('rogue_draft', '')
           return

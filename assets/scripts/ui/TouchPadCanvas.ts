@@ -1,4 +1,5 @@
 import { TOOLS } from '../game/config'
+import { createUiCanvas, resolveUiUrl } from './dom-env'
 
 export interface TouchPadState {
   toolId: string
@@ -42,6 +43,8 @@ export class TouchPadCanvas {
 
   active = false
   lockOn = false
+  /** Bumped after every redraw (minidom uploads the canvas only when it changes). */
+  drawVersion = 0
   private time = 0
   private viewW = 852
   private viewH = 393
@@ -87,7 +90,7 @@ export class TouchPadCanvas {
   }
 
   constructor() {
-    this.canvas = document.createElement('canvas')
+    this.canvas = createUiCanvas()
     this.canvas.className = 'hay-touch-canvas'
     this.ctx = this.canvas.getContext('2d')!
     this.preloadIcons()
@@ -102,7 +105,7 @@ export class TouchPadCanvas {
     for (const f of files) {
       const img = new Image()
       img.onload = () => { this.iconsReadyCount++; this.lastDrawSig = '' }
-      img.src = './ui/' + f
+      img.src = resolveUiUrl('./ui/' + f)
       this.images.set(f, img)
     }
   }
@@ -402,6 +405,7 @@ export class TouchPadCanvas {
     const drawSig = `${pw}x${ph}|${this.iconsReadyCount}|${st.toolId}|${st.isFireTool ? 1 : 0}|${st.isBlueFlame ? 1 : 0}|${st.sprint ? 1 : 0}|${st.interactLabel || ''}|${st.focus || ''}|${this.lockOn ? 1 : 0}|${animTick}|${mv}|${bt}|${cn}|${pl}`
     if (!resized && animTick >= 0 && drawSig === this.lastDrawSig) return
     this.lastDrawSig = drawSig
+    this.drawVersion++
 
     const ctx = this.ctx
     ctx.save()

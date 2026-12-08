@@ -1,5 +1,6 @@
 import { SKILL_TREE, type SkillNode } from '../game/config'
 import type { GameSession } from '../game/session'
+import { createUiCanvas, resolveUiUrl } from './dom-env'
 
 export interface SkillNodeViewState {
   id: string
@@ -44,7 +45,7 @@ export class SkillTreeCanvas {
   private press: { x: number; y: number; px: number; py: number; drag: boolean } | null = null
 
   constructor(private readonly onSelect: (id: string) => void) {
-    this.canvas = document.createElement('canvas')
+    this.canvas = createUiCanvas()
     this.canvas.className = 'hay-skill-canvas'
     this.ctx = this.canvas.getContext('2d')!
     this.preloadIcons()
@@ -59,7 +60,7 @@ export class SkillTreeCanvas {
     names.add('icon_coin.png')
     for (const file of names) {
       const img = new Image()
-      img.src = './ui/' + file
+      img.src = resolveUiUrl('./ui/' + file)
       this.images.set(file, img)
     }
   }

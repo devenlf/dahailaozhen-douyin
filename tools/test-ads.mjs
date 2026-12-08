@@ -6,7 +6,7 @@ const js = await build({ entryPoints: ['assets/scripts/Ads.ts'], bundle: true, f
 const {
   ACTIVE_PLACEMENTS, boomFirepower, boomSupply, coinSupport, coinSupportAmount,
   disasterAid, endlessRevive, escapeSupply, loadRewardedAds, mechaTrial, newAdRewardRequest, persistAdReward,
-  rogueDouble, rogueReroll, rogueRevive, stormTrial,
+  rogueReroll, rogueRevive, stormTrial,
 } = await import('data:text/javascript;base64,' + Buffer.from(js.outputFiles[0].contents).toString('base64'))
 
 assert.deepEqual([0, 0.0099, 0.01, 0.05, 0.1, 0.16, 1].map(coinSupportAmount), [10, 10, 20, 50, 100, 200, 200])
@@ -30,8 +30,8 @@ window.MetaH5Ad = sdk
 script.dispatchEvent(new Event('load'))
 const ads = await loading
 
-assert.equal(ACTIVE_PLACEMENTS.length, 11)
-for (const p of [coinSupport, boomSupply, boomFirepower, escapeSupply, endlessRevive, disasterAid, mechaTrial, stormTrial, rogueReroll, rogueDouble, rogueRevive]) {
+assert.equal(ACTIVE_PLACEMENTS.length, 10)
+for (const p of [coinSupport, boomSupply, boomFirepower, escapeSupply, endlessRevive, disasterAid, mechaTrial, stormTrial, rogueReroll, rogueRevive]) {
   assert.equal(ads.available(p), true)
 }
 assert.equal(ads.available('unknown-placement'), false)
@@ -111,4 +111,8 @@ stored = persistAdReward(stored, rBoom, d => { d.steps += 99 }, write)
 assert.equal(stored.steps, 8)
 assert.equal(writes, 9)
 
-console.log('PASS all 11 233 IAA placements, status=4 gate, cancel, rollback, and multi-request idempotency')
+// 海草塔续时：每次 +60 秒
+assert.doesNotThrow(() => newAdRewardRequest(rogueRevive, 60))
+assert.throws(() => newAdRewardRequest(rogueRevive, 45))
+
+console.log('PASS all 10 233 IAA placements, status=4 gate, cancel, rollback, and multi-request idempotency')

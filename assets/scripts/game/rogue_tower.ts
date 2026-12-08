@@ -7,7 +7,8 @@ import { HAY_CFG, type LevelConfig } from './config'
 import type { DurableAdState } from '../Ads'
 import { deriveSeed, RNG } from './rng'
 import {
-  RogueBuild, type RogueBuildSnapshot, type RogueComputedStats,
+  normalizeRogueDraft, RogueBuild, ROGUE_AD_REROLL_LIMIT, ROGUE_REVIVE_LIMIT, ROGUE_START_COINS,
+  type RogueBuildSnapshot, type RogueComputedStats,
   type RogueDraftOption, type RogueDraftState,
 } from './rogue_cards'
 import type { GameSession } from './session'
@@ -982,6 +983,8 @@ export interface RogueTowerRunSnapshot {
   totalMs: number
   coins: number
   reviveUsed: boolean
+  /** Time-up extensions used this run (cap: ROGUE_REVIVE_LIMIT). */
+  revivesUsed?: number
   doubleUsed: boolean
   draftSeq: number
   build: RogueBuildSnapshot
@@ -996,8 +999,11 @@ export class RogueTowerRun {
   clearedFloors = 0
   totalMs = 0
   coins = 0
+  /** Old-save compatibility only (≤1.0.11); 1.0.12+ counts `revivesUsed`. Boss 三选二 is gone. */
   reviveUsed = false
   doubleUsed = false
+  /** Time-up extensions used this run (ROGUE_REVIVE_LIMIT per run). */
+  revivesUsed = 0
   draftSeq = 1
   build: RogueBuild
   pendingDraft: RogueDraftState | null = null
@@ -1007,6 +1013,7 @@ export class RogueTowerRun {
   constructor(seed: number, opts?: { paidMecha?: boolean; paidStorm?: boolean }) {
     this.seed = seed || 1
     this.build = new RogueBuild(opts)
+    this.coins = ROGUE_START_COINS
   }
 
   startOpeningDraft(): RogueDraftState {
@@ -1018,53 +1025,50 @@ export class RogueTowerRun {
       picksRemaining: 1,
       isBossReward: false,
       options: this.build.makeWeaponPickOptions(s),
-      rerollCount: 0,
-      freeRerollsLeft: 0,
-      adRerollUsed: false,
+      adRerollsUsed: 0,
       doubleUsedThisDraft: false,
     }
     return this.pendingDraft
   }
 
-  rerollCost(): number {
-    const d = this.pendingDraft
-    if (!d) return 30
-    if (d.freeRerollsLeft > 0) return 0
-    return 30 + d.rerollCount * 15
-  }
-
-  rerollDraft(viaAd = false): boolean {
+  /**
+   * False when a reroll could only bring back the same cards: a floor-clear pool of ≤3 cards
+   * (late game; the infinite-breakthrough filler is fixed) or an old-save 新武器 draw with ≤3 weapons left.
+   */
+  draftRerollUseful(): boolean {
     const d = this.pendingDraft
     if (!d) return false
-    if (viaAd) {
-      if (d.adRerollUsed) return false
-      d.adRerollUsed = true
-    } else if (d.freeRerollsLeft > 0) {
-      d.freeRerollsLeft--
-    } else {
-      const cost = this.rerollCost()
-      if (this.coins < cost) return false
-      this.coins -= cost
-      d.rerollCount++
-    }
+    if (d.phase === 'weapon_unlock') return this.build.unownedWeapons().length > 3
+    if (d.phase === 'floor_clear') return this.build.growthPool(d.floor).length > 3
+    return true
+  }
+
+  /** Rewarded-video rerolls still available on the current 3-choice draw. */
+  adRerollsLeft(): number {
+    const d = this.pendingDraft
+    return d ? Math.max(0, ROGUE_AD_REROLL_LIMIT - (d.adRerollsUsed || 0)) : 0
+  }
+
+  /** Time-up extensions left in this run. */
+  revivesLeft(): number {
+    return Math.max(0, ROGUE_REVIVE_LIMIT - this.revivesUsed)
+  }
+
+  /** Rerolls the current draw after a completed rewarded video (or ad-free pass); 5 per draw. */
+  rerollDraft(): boolean {
+    const d = this.pendingDraft
+    if (!d || this.adRerollsLeft() <= 0 || !this.draftRerollUseful()) return false
+    d.adRerollsUsed = (d.adRerollsUsed || 0) + 1
     const s = deriveSeed(this.seed, `draft_rr_${this.draftSeq++}`)
     if (d.phase === 'opening_weapon') {
       d.options = this.build.makeWeaponPickOptions(s)
+    } else if (d.phase === 'weapon_unlock') {
+      d.options = this.build.makeNewWeaponOptions(s)
     } else if (d.phase === 'opening_skill') {
       d.options = this.build.makeOpeningSkillOptions(s)
     } else {
       d.options = this.build.makeGrowthOptions(d.floor, s, d.isBossReward)
     }
-    return true
-  }
-
-  activateBossDoublePick(): boolean {
-    const d = this.pendingDraft
-    if (!d || !d.isBossReward || d.doubleUsedThisDraft || this.doubleUsed) return false
-    if (d.options.length < 2) return false
-    this.doubleUsed = true
-    d.doubleUsedThisDraft = true
-    d.picksRemaining = Math.min(2, d.options.length)
     return true
   }
 
@@ -1090,9 +1094,7 @@ export class RogueTowerRun {
         picksRemaining: 1,
         isBossReward: false,
         options: this.build.makeOpeningSkillOptions(s),
-        rerollCount: 0,
-        freeRerollsLeft: 0,
-        adRerollUsed: false,
+        adRerollsUsed: 0,
         doubleUsedThisDraft: false,
       }
       return { status: 'draft', picked }
@@ -1100,17 +1102,17 @@ export class RogueTowerRun {
 
     if (d.drawsLeft > 1) {
       const nextDraws = d.drawsLeft - 1
+      // Old saves only (≤1.0.11): a Boss「新武器三选一」draw is followed by the Boss growth draw.
+      const bossGrowth = d.phase === 'weapon_unlock'
       const s = deriveSeed(this.seed, `draft_${this.draftSeq++}`)
       this.pendingDraft = {
         phase: 'floor_clear',
         floor: d.floor,
         drawsLeft: nextDraws,
         picksRemaining: 1,
-        isBossReward: false,
-        options: this.build.makeGrowthOptions(d.floor, s, false),
-        rerollCount: 0,
-        freeRerollsLeft: this.build.computeStats().freeRerollsPerFloor,
-        adRerollUsed: false,
+        isBossReward: bossGrowth,
+        options: this.build.makeGrowthOptions(d.floor, s, bossGrowth),
+        adRerollsUsed: 0,
         doubleUsedThisDraft: false,
       }
       return { status: 'draft', picked }
@@ -1128,18 +1130,15 @@ export class RogueTowerRun {
     this.floor += 1
     this.stageSnapshot = null
 
-    const stats = this.build.computeStats()
     const s = deriveSeed(this.seed, `draft_${this.draftSeq++}`)
     this.pendingDraft = {
       phase: 'floor_clear',
       floor: this.floor,
-      drawsLeft: wasBoss ? 2 : 1,
+      drawsLeft: 1, // one 3-choice per floor; Boss floors guarantee a high-quality card instead
       picksRemaining: 1,
       isBossReward: wasBoss,
       options: this.build.makeGrowthOptions(this.floor, s, wasBoss),
-      rerollCount: 0,
-      freeRerollsLeft: stats.freeRerollsPerFloor,
-      adRerollUsed: false,
+      adRerollsUsed: 0,
       doubleUsedThisDraft: false,
     }
     return this.pendingDraft
@@ -1158,6 +1157,7 @@ export class RogueTowerRun {
       totalMs: this.totalMs,
       coins: this.coins,
       reviveUsed: this.reviveUsed,
+      revivesUsed: this.revivesUsed,
       doubleUsed: this.doubleUsed,
       draftSeq: this.draftSeq,
       build: this.build.snapshot(),
@@ -1175,10 +1175,11 @@ export class RogueTowerRun {
     run.totalMs = Math.max(0, Math.floor(Number(snap.totalMs) || 0))
     run.coins = Math.max(0, Math.floor(Number(snap.coins) || 0))
     run.reviveUsed = Boolean(snap.reviveUsed)
+    run.revivesUsed = Math.max(0, Math.min(ROGUE_REVIVE_LIMIT, Math.floor(Number(snap.revivesUsed) || 0)))
     run.doubleUsed = Boolean(snap.doubleUsed)
     run.draftSeq = Math.max(1, Math.floor(Number(snap.draftSeq) || 1))
     run.build = RogueBuild.fromSnapshot(snap.build)
-    run.pendingDraft = snap.pendingDraft ? JSON.parse(JSON.stringify(snap.pendingDraft)) : null
+    run.pendingDraft = normalizeRogueDraft(snap.pendingDraft)
     run.adRewards = snap.adRewards && Array.isArray(snap.adRewards.grantedAdIds)
       ? JSON.parse(JSON.stringify(snap.adRewards))
       : { grantedAdIds: [] }

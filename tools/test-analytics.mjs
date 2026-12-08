@@ -259,11 +259,13 @@ const bootBundle = await build({
   bundle: true, write: false, platform: 'node', format: 'esm', target: 'es2020',
   tsconfigRaw: { compilerOptions: { experimentalDecorators: true } },
   plugins: [{ name: 'analytics-engine-boundaries', setup(builder) {
-    builder.onResolve({ filter: /^(cc|\.\/World|\.\/Sfx|\.\/ui\/DomUi)$/ }, args => ({ path: args.path, namespace: 'analytics-stub' }))
+    builder.onResolve({ filter: /^(cc|\.\/World|\.\/Sfx|\.\/ui\/DomUi|\.\/ui\/dom-env|\.\/ui\/MiniDomLayer)$/ }, args => ({ path: args.path, namespace: 'analytics-stub' }))
     builder.onLoad({ filter: /.*/, namespace: 'analytics-stub' }, args => ({ loader: 'js', contents:
       args.path === 'cc'
         ? 'export class Component { isValid=true }; export const _decorator={ccclass:()=>value=>value}; export const sys={localStorage:globalThis.__analyticsTestStorage}; export const director={}; export const game={on(){},off(){}}; export const Game={},ResolutionPolicy={},screen={},view={on(){},off(){},setDesignResolutionSize(){}};'
-        : args.path === './World' ? 'export class World {}' : args.path === './Sfx' ? 'export class Sfx {}' : 'export class DomUi {}',
+        : args.path === './World' ? 'export class World {}' : args.path === './Sfx' ? 'export class Sfx {}'
+        : args.path === './ui/dom-env' ? 'export const useMiniDom = false; export function getMiniDom() { return null }'
+        : args.path === './ui/MiniDomLayer' ? 'export class MiniDomLayer {}' : 'export class DomUi {}',
     }))
   } }],
 })

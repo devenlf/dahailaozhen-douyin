@@ -78,7 +78,11 @@ createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('Content-Type', MIME[extname(file).toLowerCase()] || 'application/octet-stream')
     if (rel === '/index.html' && u.searchParams.get('mock233') === '1') {
-      const html = buf.toString('utf8').replace('<head>', `<head>\n${INJECTED_MOCK_SCRIPT}`)
+      // 真实 233 SDK 是 async/module 脚本，会晚于 mock 执行并覆盖 H5MetaApi / MetaH5Ad，预览时去掉。
+      const html = buf
+        .toString('utf8')
+        .replace(/\s*<script id="233-(reward|iap)-sdk"[^>]*><\/script>/g, '')
+        .replace('<head>', `<head>\n${INJECTED_MOCK_SCRIPT}`)
       res.writeHead(200).end(html)
       return
     }

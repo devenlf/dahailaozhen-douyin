@@ -12,14 +12,27 @@ import type { RelicStore } from '../game/relics'
 import { PLASMA_CANNON_CD, type GameSession } from '../game/session'
 import { DAILY_MUTATOR_BY_ID, dailyDateKey, dailySpec } from '../game/storm_season'
 import {
-  ROGUE_BASE_BY_ID, ROGUE_MAX_LV, ROGUE_SKILL_BY_ID, ROGUE_SKILL_SLOTS, ROGUE_WEAPON_BY_ID,
+  ROGUE_AD_REROLL_LIMIT, ROGUE_BASE_BY_ID, ROGUE_CHARGE_POWER_PER_LV, ROGUE_REVIVE_LIMIT, ROGUE_CHARGE_SPEED_CAP, ROGUE_CHARGE_SPEED_PER_LV, ROGUE_MAX_LV,
+  ROGUE_SKILL_BY_ID, ROGUE_SKILL_SLOTS, ROGUE_WEAPONS, ROGUE_WEAPON_BY_ID, type RogueBuild,
   type RogueDraftOption, type RogueRarity,
 } from '../game/rogue_cards'
 import { ROGUE_AFFIX_META, type RogueTowerRun } from '../game/rogue_tower'
 import { AD_FREE_PRODUCT, MECHA_SKIN_PRODUCT, STORM_VACUUM_PRODUCT, type IapReadyStatus } from '../Iap'
 import { trackUiFunnel, type UiFunnelSource } from '../Analytics'
+import type { SidebarView } from '../Sidebar'
 import { SkillTreeCanvas } from './SkillTreeCanvas'
+import { uiDocument, uiWindow } from './dom-env'
+import {
+  AD_UNAVAILABLE_REWARD_TIP, AD_UNAVAILABLE_TIP, AGE_TIP, COPYRIGHT_LINE, HEALTH_NOTICE_TEXT, HEALTH_NOTICE_TITLE,
+  HOME_EYEBROW, IAP_ENABLED, SHOW_START_NOTICE,
+} from '../platform'
 import { TouchPadCanvas, type SafeInsets } from './TouchPadCanvas'
+
+
+// 抖音 / 微信小游戏没有 DOM：这里的 document/window 在小游戏里换成 minidom（见 dom-env.ts）。
+const document = uiDocument
+const window = uiWindow
+const getComputedStyle = (el: Element) => uiWindow.getComputedStyle(el)
 
 export type UiPage =
   | 'loading'
@@ -39,7 +52,7 @@ export type UiPage =
   | 'leaderboard'
   | 'saves'
 
-export type HomeSubModal = null | 'settings' | 'help' | 'rewards' | 'adfree' | 'mecha' | 'storm'
+export type HomeSubModal = null | 'settings' | 'help' | 'rewards' | 'adfree' | 'mecha' | 'storm' | 'sidebar'
 
 export interface GameSettings {
   sound: boolean
@@ -108,15 +121,17 @@ export interface UiCallbacks {
   onEndlessRetryPractice: () => void
   onEndlessFinish: () => void
   onStartRogueTower?: (fresh: boolean) => void
-  onPickRogueCard?: (idx: number) => void
-  onRerollRogueCoins?: () => void
+  onPickRogueCard?: (idx: number, uid?: string) => void
+  onSwitchRogueWeapon?: (weaponId: string) => void
   onWatchRogueReroll?: () => void
-  onWatchRogueDouble?: () => void
   onWatchRogueRevive?: () => void
   onFinishRogueRun?: () => void
   onContinuePostClear: () => void
 
   onChangeSettings: (patch: Partial<GameSettings>) => void
+  /** 抖音侧边栏礼包：去侧边栏 / 领奖（其他平台不传）。 */
+  onSidebarGo?: () => void
+  onSidebarClaim?: () => void
   onUiClickSfx: () => void
 }
 
@@ -167,6 +182,149 @@ const STYLE_CSS = `
   position: absolute;
   left: 0; right: 0; bottom: 0; height: 40%;
   background: linear-gradient(0deg, rgba(20,12,6,0.88) 0%, rgba(20,12,6,0) 100%);
+}
+.hay-bg-cover.hay-bg-splash::before {
+  background: rgba(24,15,8,0.35);
+}
+.hay-splash-shade {
+  position: absolute;
+  top: 0; right: 0; bottom: 0; left: 0;
+  background: linear-gradient(0deg, rgba(10,6,3,0.92) 0%, rgba(10,6,3,0) 42%), radial-gradient(ellipse at 50% 40%, rgba(26,16,8,0.25) 0%, rgba(26,16,8,0.62) 55%, rgba(12,7,3,0.9) 100%);
+  pointer-events: none;
+}
+.hay-splash {
+  position: absolute;
+  top: 0; right: 0; bottom: 0; left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  pointer-events: none;
+}
+.hay-splash-gap { flex: 1 1 0; min-height: 0; }
+.hay-splash-age {
+  position: absolute;
+  left: 2px; top: 6px;
+  display: flex;
+  align-items: center;
+}
+.hay-splash-age-badge {
+  width: 34px; height: 34px;
+  line-height: 34px;
+  border-radius: 7px;
+  background: linear-gradient(180deg, #4cc26a 0%, #23874a 100%);
+  border: 1.5px solid rgba(255,255,255,0.85);
+  box-shadow: 0 2px 8px rgba(0,0,0,0.55);
+  color: #ffffff;
+  font-size: 16px;
+  font-weight: 900;
+  text-align: center;
+}
+.hay-splash-age-text {
+  margin-left: 7px;
+  font-size: 11px;
+  color: rgba(244,235,212,0.85);
+  letter-spacing: 1px;
+  text-shadow: 0 1px 2px rgba(0,0,0,0.9);
+}
+.hay-splash-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 14px 70px 6px;
+  background: radial-gradient(ellipse at 50% 45%, rgba(240,180,80,0.2) 0%, rgba(240,180,80,0) 70%);
+}
+.hay-splash-eyebrow {
+  font-size: 14px;
+  letter-spacing: 10px;
+  padding-left: 10px;
+  color: #f6d696;
+  text-shadow: 0 1px 3px rgba(0,0,0,0.9);
+}
+.hay-splash-title {
+  margin-top: 2px;
+  font-size: 50px;
+  line-height: 1.12;
+  font-weight: 900;
+  letter-spacing: 12px;
+  padding-left: 12px;
+  color: #fbe3a6;
+  text-shadow: 0 3px 0 #5b3912;
+}
+.hay-splash-tagline {
+  margin-top: 6px;
+  font-size: 13px;
+  letter-spacing: 3px;
+  padding-left: 3px;
+  color: #e9d8b3;
+  text-shadow: 0 1px 3px rgba(0,0,0,0.9);
+}
+.hay-splash-bar {
+  margin-top: 18px;
+  width: 260px;
+  height: 8px;
+  padding: 1px;
+  border-radius: 6px;
+  background: rgba(16,10,5,0.78);
+  border: 1px solid rgba(232,196,116,0.55);
+  box-shadow: 0 2px 10px rgba(0,0,0,0.6);
+  overflow: hidden;
+}
+.hay-splash-fill {
+  width: 4%;
+  height: 100%;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #b06a1c 0%, #e8b45a 60%, #fff0c4 100%);
+}
+.hay-splash-status {
+  margin-top: 8px;
+  font-size: 12px;
+  letter-spacing: 1px;
+  color: #d9c7a0;
+  text-shadow: 0 1px 2px rgba(0,0,0,0.9);
+}
+.hay-splash-pct { color: #f6d696; font-weight: 700; }
+.hay-splash-notice {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-bottom: 2px;
+}
+.hay-splash-notice-head {
+  display: flex;
+  align-items: center;
+  margin-bottom: 4px;
+}
+.hay-splash-rule {
+  width: 64px;
+  height: 1px;
+  background: linear-gradient(90deg, rgba(232,196,116,0) 0%, rgba(232,196,116,0.85) 100%);
+}
+.hay-splash-rule-r {
+  background: linear-gradient(90deg, rgba(232,196,116,0.85) 0%, rgba(232,196,116,0) 100%);
+}
+.hay-splash-notice-title {
+  margin: 0 12px;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 4px;
+  padding-left: 4px;
+  color: #f0cf86;
+  text-shadow: 0 1px 2px rgba(0,0,0,0.9);
+}
+.hay-splash-notice-line {
+  font-size: 12px;
+  line-height: 1.7;
+  letter-spacing: 1px;
+  color: rgba(255,246,226,0.94);
+  text-shadow: 0 1px 2px rgba(0,0,0,0.95);
+}
+.hay-splash-copyright {
+  margin-top: 4px;
+  font-size: 10.5px;
+  letter-spacing: 0.5px;
+  color: rgba(214,194,154,0.78);
 }
 .hay-bg-dim {
   position: absolute;
@@ -243,6 +401,22 @@ const STYLE_CSS = `
   background: rgba(150, 108, 50, 0.96);
   border-color: #f6d696;
   color: #fff8e4;
+}
+/* 无尽海草塔（肉鸽）入口：紫红渐变 + 金边 + 呼吸光晕，和首页金棕色按钮拉开区分 */
+.hay-btn.hay-btn-rogue {
+  background: linear-gradient(180deg, #c16bff 0%, #7a2ee0 52%, #4d17a8 100%);
+  border: 1.5px solid #ffd36a;
+  color: #ffffff;
+  font-weight: 800;
+  text-shadow: 0 1px 3px rgba(38, 0, 74, 0.9);
+  box-shadow: 0 0 10px rgba(186, 104, 255, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  animation: hayRogueGlow 1.8s ease-in-out infinite;
+}
+.hay-btn.hay-btn-rogue:hover { filter: brightness(1.1); background: linear-gradient(180deg, #cd82ff 0%, #8638ec 52%, #5a1cbc 100%); }
+.hay-btn.hay-btn-rogue:active { background: linear-gradient(180deg, #a650f0 0%, #6624c4 52%, #40128e 100%); }
+@keyframes hayRogueGlow {
+  0%, 100% { box-shadow: 0 0 6px rgba(186, 104, 255, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.35); }
+  50% { box-shadow: 0 0 16px rgba(214, 140, 255, 0.95), inset 0 1px 0 rgba(255, 255, 255, 0.35); }
 }
 .hay-panel {
   pointer-events: auto;
@@ -570,6 +744,36 @@ const STYLE_CSS = `
 }
 @keyframes hayToastIn { from { opacity: 0; transform: translate(-50%, -10px); } to { opacity: 1; transform: translate(-50%, 0); } }
 @keyframes hayToastOut { to { opacity: 0; transform: translate(-50%, -8px); } }
+/* 海草塔充能条 */
+.hay-charge { padding: 4px 8px; min-width: 118px; align-self: flex-start; }
+.hay-charge-wide { min-width: 150px; flex-shrink: 0; }
+.hay-charge-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: #cec0a2; }
+.hay-charge-head b { color: #ffd76a; font-size: 12.5px; }
+.hay-charge-bar { margin-top: 3px; height: 7px; border-radius: 4px; background: rgba(255, 255, 255, 0.14); overflow: hidden; }
+.hay-charge-fill { height: 100%; border-radius: 4px; background: linear-gradient(90deg, #ff9a3c, #ffe49c); transition: width 0.35s ease-out; }
+.hay-charge-fill.no-anim { transition: none; }
+.hay-charge.flash { animation: hayChargeFlash 0.9s ease-out; }
+@keyframes hayChargeFlash {
+  0% { box-shadow: 0 0 0 rgba(255, 215, 106, 0); transform: scale(1); }
+  30% { box-shadow: 0 0 20px rgba(255, 215, 106, 0.95); transform: scale(1.08); }
+  100% { box-shadow: 0 0 0 rgba(255, 215, 106, 0); transform: scale(1); }
+}
+/* 3 选 1 卡片：入场依次弹入；选中卡上浮高亮后消失，其余卡下沉淡出 */
+.hay-pick-card { animation: hayCardIn 0.38s cubic-bezier(0.2, 0.9, 0.3, 1.25) both; }
+.hay-pick-card.pick-d1 { animation-delay: 0.07s; }
+.hay-pick-card.pick-d2 { animation-delay: 0.14s; }
+.hay-pick-card.is-picked { animation: hayCardPicked 0.42s ease-out forwards; pointer-events: none; }
+.hay-pick-card.is-dismissed { animation: hayCardOut 0.32s ease-in forwards; pointer-events: none; }
+@keyframes hayCardIn { from { opacity: 0; transform: translateY(18px) scale(0.92); } to { opacity: 1; transform: none; } }
+@keyframes hayCardPicked {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.06); box-shadow: 0 0 24px rgba(255, 215, 106, 0.8); }
+  100% { opacity: 0; transform: translateY(-26px) scale(0.9); }
+}
+@keyframes hayCardOut { to { opacity: 0; transform: translateY(14px) scale(0.9); } }
+@media (prefers-reduced-motion: reduce) {
+  .hay-pick-card, .hay-pick-card.is-picked, .hay-pick-card.is-dismissed { animation-duration: 0.01s; animation-delay: 0s; }
+}
 @media (max-height: 450px) {
   .hay-rec-title { font-size: 16px !important; }
   .hay-rec-chip { font-size: 11px; padding: 2px 7px; }
@@ -697,6 +901,9 @@ export class DomUi {
   readonly root: HTMLDivElement
   private readonly bgCover: HTMLDivElement
   private readonly bgDim: HTMLDivElement
+  private readonly splashShade: HTMLDivElement
+  private splashTimer: any = null
+  private splashT0 = 0
   private readonly safeBox: HTMLDivElement
   private readonly probe: HTMLDivElement
 
@@ -724,6 +931,7 @@ export class DomUi {
   private lastGapLayout = ''
   private funnelPage: UiPage | null = null
   private iapEntrySeen = false
+  private sidebarView: SidebarView | null = null
 
   private safeInsets: SafeInsets = { top: 10, right: 50, bottom: 22, left: 50 }
   private viewW = 852
@@ -732,6 +940,11 @@ export class DomUi {
   private lastHudSig = ''
   private hudRefs: {
     walletText?: HTMLElement
+    chargeBox?: HTMLElement
+    chargeFill?: HTMLElement
+    chargeLabel?: HTMLElement
+    lastChargeKey?: string
+    lastChargeLv?: number
     buffBox?: HTMLElement
     modeBox?: HTMLElement
     statusTop?: HTMLElement
@@ -798,7 +1011,7 @@ export class DomUi {
     if (!document.getElementById('hay-ui-style')) {
       const style = document.createElement('style')
       style.id = 'hay-ui-style'
-      style.textContent = STYLE_CSS
+      style.textContent = STYLE_CSS + (IAP_ENABLED ? '' : '\n[data-iap-entry] { display: none !important; }\n')
       document.head.appendChild(style)
     }
 
@@ -814,6 +1027,9 @@ export class DomUi {
     this.bgDim = document.createElement('div')
     this.bgDim.className = 'hay-bg-dim'
     this.bgDim.style.display = 'none'
+    this.splashShade = document.createElement('div')
+    this.splashShade.className = 'hay-splash-shade'
+    this.splashShade.style.display = 'none'
 
     this.touchPad = new TouchPadCanvas()
     this.skillTree = new SkillTreeCanvas(id => {
@@ -826,6 +1042,7 @@ export class DomUi {
     this.safeBox.className = 'hay-safe'
 
     this.root.appendChild(this.bgCover)
+    this.root.appendChild(this.splashShade)
     this.root.appendChild(this.bgDim)
     this.root.appendChild(this.touchPad.canvas)
     this.root.appendChild(this.safeBox)
@@ -959,7 +1176,9 @@ export class DomUi {
     guideCard: GuideCardView | null
     worldTags: WorldProjectedTag[]
     dt: number
+    sidebar?: SidebarView | null
   }) {
+    this.sidebarView = state.sidebar ?? null
     const {
       page, mobile, settings, notice, adAvailable, adWaiting,
       adFreeOwned, iapStatus, iapPending, iapNotice,
@@ -991,6 +1210,12 @@ export class DomUi {
     const showCover = page === 'home' || page === 'scenes' || page === 'loading' || page === 'error' || page === 'leaderboard' || page === 'saves'
     this.bgCover.style.display = showCover ? 'block' : 'none'
     this.bgDim.style.display = !showCover && page !== 'playing' ? 'block' : 'none'
+    this.splashShade.style.display = page === 'loading' && SHOW_START_NOTICE ? 'block' : 'none'
+    this.bgCover.classList.toggle('hay-bg-splash', page === 'loading' && SHOW_START_NOTICE)
+    if (page !== 'loading' && this.splashTimer) {
+      clearInterval(this.splashTimer)
+      this.splashTimer = null
+    }
     this.touchPad.setActive(page === 'playing' && mobile && Boolean(run))
 
     if (page === 'playing' && run) {
@@ -1028,6 +1253,7 @@ export class DomUi {
       iapPending,
       iapNotice,
       iapRecovery: this.iapRecovery,
+      sidebar: this.sidebarView,
       selSkill: page === 'shop' ? this.skillTree.selectedId : '',
       bal: run?.eco.balance ?? 0,
       eq: run?.eco.equipped ?? '',
@@ -1049,9 +1275,11 @@ export class DomUi {
             rogueRun.pendingDraft?.phase,
             rogueRun.pendingDraft?.drawsLeft,
             rogueRun.pendingDraft?.picksRemaining,
-            rogueRun.pendingDraft?.rerollCount,
-            rogueRun.pendingDraft?.adRerollUsed,
+            rogueRun.pendingDraft?.adRerollsUsed,
             rogueRun.pendingDraft?.options.map(o => o.uid).join(','),
+            rogueRun.build.chargeLv,
+            rogueRun.revivesUsed,
+            rogueRun.build.weapons,
           ]
         : null,
       savesKeys: Object.keys(saves).length + (endlessSave ? 100 : 0) + (rogueSave ? 1000 : 0),
@@ -1064,7 +1292,8 @@ export class DomUi {
       this.safeBox.innerHTML = ''
       switch (page) {
         case 'loading':
-          this.buildCenterCard('正在进入谷仓…', '<div style="text-align:center;color:#cec0a2;font-size:14px;">正在准备十亿根干草与 3D 道具模型…</div>', [])
+          if (SHOW_START_NOTICE) this.buildSplash()
+          else this.buildCenterCard('正在进入谷仓…', '<div style="text-align:center;color:#cec0a2;font-size:14px;">正在准备十亿根干草与 3D 道具模型…</div>', [])
           break
         case 'error':
           this.buildCenterCard('加载遇到问题', `<div style="text-align:center;color:#ec785c;font-size:14px;">${esc(notice || '请刷新页面重试')}</div>`, [])
@@ -1198,7 +1427,7 @@ export class DomUi {
       !mechaOwned && iapPending && this.iapRecovery !== 'none',
     )
     mechaEntry.dataset.iapEntry = 'true'
-    header.appendChild(mechaEntry)
+    if (IAP_ENABLED) header.appendChild(mechaEntry)
     const adFreeEntry = this.btn(
       adFreeOwned ? (compactTop ? '免广 ✓' : '已免广告 ✓') : this.adFreeActionLabel('home'),
       () => {
@@ -1210,12 +1439,18 @@ export class DomUi {
       !adFreeOwned && iapPending && this.iapRecovery !== 'none',
     )
     adFreeEntry.dataset.iapEntry = 'true'
-    header.appendChild(adFreeEntry)
+    if (IAP_ENABLED) header.appendChild(adFreeEntry)
     const recordsBtn = this.btn(mobile ? '成绩' : '成绩  L', () => {
       this.showRecordsTab('records')
       this.cb.onOpenLeaderboard()
     })
     if ((this.profile?.unseenCount() || 0) > 0) this.addDot(recordsBtn)
+    const sb = this.sidebarView
+    if (sb?.supported) {
+      const giftBtn = this.btn('🎁 侧边栏礼包', () => this.setHomeModal('sidebar'), sb.fromSidebar && !sb.claimedToday ? 'primary' : 'warm')
+      if (sb.fromSidebar && !sb.claimedToday) this.addDot(giftBtn)
+      header.appendChild(giftBtn)
+    }
     header.appendChild(recordsBtn)
     header.appendChild(this.btn('玩法', () => { this.setHomeModal('help') }))
     header.appendChild(this.btn('设置', () => { this.setHomeModal('settings') }))
@@ -1228,7 +1463,7 @@ export class DomUi {
     left.className = 'hay-home-left'
     left.innerHTML = `
       <div>
-        <div class="hay-eyebrow">H A Y S T A C K &nbsp; S I M U L A T O R</div>
+        <div class="hay-eyebrow">${HOME_EYEBROW}</div>
         <div class="hay-hero-title">大 海<span class="indent">捞 针</span></div>
         <div class="hay-hero-sub">十亿根干草。<br>你只需要，找到一根针。</div>
       </div>
@@ -1261,7 +1496,7 @@ export class DomUi {
         ? `🏰 继续无尽海草塔 · 第 ${rogueSave.floor || 1} 层`
         : '🏰 无尽海草塔 · 肉鸽无限闯关'
       const mainB = this.btn(label, () => this.cb.onStartRogueTower?.(false), 'warm')
-      mainB.classList.add('hay-btn-grow')
+      mainB.classList.add('hay-btn-grow', 'hay-btn-rogue')
       row.appendChild(mainB)
       if (rogueSave) {
         row.appendChild(this.btn('新开', () => this.cb.onStartRogueTower?.(true)))
@@ -1389,6 +1624,7 @@ export class DomUi {
       adfree: AD_FREE_PRODUCT.productName,
       mecha: MECHA_SKIN_PRODUCT.productName,
       storm: STORM_VACUUM_PRODUCT.productName,
+      sidebar: '首页侧边栏入口奖励',
     }
     const head = document.createElement('div')
     head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-shrink:0;'
@@ -1402,6 +1638,35 @@ export class DomUi {
 
     if (kind === 'settings') {
       scroll.appendChild(this.buildSettingsControls(settings, true, mechaOwned, stormOwned))
+    } else if (kind === 'sidebar') {
+      const sb = this.sidebarView || { supported: false, fromSidebar: false, claimedToday: false, reward: 0 }
+      const hero = document.createElement('div')
+      hero.className = 'hay-glass'
+      hero.style.cssText = 'padding:10px 12px;'
+      hero.innerHTML = `
+        <div style="font-size:16px;font-weight:800;color:#ffe9b3;">每日奖励：开局金币 +${sb.reward}</div>
+        <div style="font-size:12px;color:#cec0a2;margin-top:4px;">领取后，下一次进入任意关卡自动到账。每天可领 1 次。</div>
+      `
+      scroll.appendChild(hero)
+      const steps = document.createElement('div')
+      steps.className = 'hay-glass'
+      steps.style.cssText = 'padding:10px 12px;font-size:13px;line-height:1.75;color:#f4ebd4;'
+      steps.innerHTML = `
+        <div>① 点击下方「去首页侧边栏」按钮</div>
+        <div>② 在侧边栏里点击「大海捞针：清草计划」</div>
+        <div>③ 回到游戏，点击「立即领奖」</div>
+      `
+      scroll.appendChild(steps)
+      const act = document.createElement('div')
+      act.style.cssText = 'display:flex;justify-content:center;'
+      if (sb.claimedToday) {
+        act.appendChild(this.btn('今日已领取 · 明天再来', () => {}, 'default', true))
+      } else if (sb.fromSidebar) {
+        act.appendChild(this.btn(`立即领奖（+${sb.reward} 金币）`, () => this.cb.onSidebarClaim?.(), 'primary'))
+      } else {
+        act.appendChild(this.btn('去首页侧边栏', () => this.cb.onSidebarGo?.(), 'primary'))
+      }
+      scroll.appendChild(act)
     } else if (kind === 'adfree') {
       const hero = document.createElement('div')
       hero.className = 'hay-glass'
@@ -2459,6 +2724,21 @@ export class DomUi {
       const modeBox = document.createElement('div')
       modeBox.style.cssText = 'font-size:11.5px;line-height:1.35;'
       topLeft.appendChild(wallet)
+      // 海草塔：金币充能条（满一级消耗该级金币并升级）
+      let chargeBox: HTMLElement | undefined
+      let chargeFill: HTMLElement | undefined
+      let chargeLabel: HTMLElement | undefined
+      if (run.rogue) {
+        chargeBox = document.createElement('div')
+        chargeBox.className = 'hay-glass hay-charge'
+        chargeBox.innerHTML = `
+          <div class="hay-charge-head"><b>⚡ Lv1</b><span>0/100</span></div>
+          <div class="hay-charge-bar"><div class="hay-charge-fill" style="width:0%"></div></div>
+        `
+        chargeFill = chargeBox.querySelector('.hay-charge-fill') as HTMLElement
+        chargeLabel = chargeBox.querySelector('.hay-charge-head') as HTMLElement
+        topLeft.appendChild(chargeBox)
+      }
       topLeft.appendChild(buffBox)
       topLeft.appendChild(modeBox)
 
@@ -2535,7 +2815,7 @@ export class DomUi {
       menuTile.innerHTML = `<img src="./ui/ui_menu.png" alt=""><span>菜单</span>`
       menuTile.addEventListener('click', () => { this.cb.onUiClickSfx(); this.cb.onPause() })
 
-      if (!run.level.escape) topRight.appendChild(shopTile)
+      if (!run.level.escape && !run.rogue) topRight.appendChild(shopTile)
       topRight.appendChild(bonusBtn)
       topRight.appendChild(menuTile)
 
@@ -2607,7 +2887,7 @@ export class DomUi {
 
       this.safeBox.appendChild(wrap)
       this.hudRefs = {
-        walletText, buffBox, modeBox, statusTop, statusStraw, progFill, progPct,
+        walletText, chargeBox, chargeFill, chargeLabel, buffBox, modeBox, statusTop, statusStraw, progFill, progPct,
         goalPill, detPill, noticePill, guideBox, shopDot, bonusBtn, bonusTop, bonusSub,
         ring, promptBox, staminaWrap, staminaFill, fuelWrap, fuelFill, slotsWrap,
         plasmaPill, plasmaLabel, plasmaBar, pcKeysBox, tagsLayer,
@@ -2624,6 +2904,7 @@ export class DomUi {
       R.lastWalletStr = walletStr
       R.walletText!.textContent = walletStr
     }
+    if (run.rogue && R.chargeBox) this.updateChargeBar(R, run.rogue.build, run.eco.balance)
     const mulOn = mul > 1
     if (mulOn !== R.lastWalletMul) {
       R.lastWalletMul = mulOn
@@ -2834,7 +3115,7 @@ export class DomUi {
     const shopBuyKey = `${run.eco.balance}:${run.eco.purchases}:${run.disaster ? run.disaster.round : 0}`
     if (shopBuyKey !== R.lastShopBuyKey) {
       R.lastShopBuyKey = shopBuyKey
-      const anyBuyable = SKILL_TREE.nodes.some(n => run.eco.canBuy(n.id))
+      const anyBuyable = run.rogue ? false : SKILL_TREE.nodes.some(n => run.eco.canBuy(n.id))
       if (anyBuyable !== R.lastShopDotShow) {
         R.lastShopDotShow = anyBuyable
         R.shopDot!.style.display = anyBuyable ? 'block' : 'none'
@@ -2938,7 +3219,7 @@ export class DomUi {
     // Bottom Tool Slots (fast pre-check avoids per-frame array filter/map allocations)
     const mechaOn = run.isMechaActive()
     const stormOn = run.isStormActive()
-    const rogueKey = run.rogue ? `${run.rogue.build.weaponId}:${run.rogue.build.weaponLv}:${run.rogue.build.weaponEvo ? 1 : 0}:${run.rogue.build.skillIds().length}:${run.rogue.build.baseIds().length}` : ''
+    const rogueKey = run.rogue ? `${run.rogue.build.weaponId}:${JSON.stringify(run.rogue.build.weapons)}:${run.rogue.build.skillIds().length}:${run.rogue.build.baseIds().length}` : ''
     const slotPreKey = `${mobile ? 1 : 0}:${run.eco.equipped}:${mechaOn ? 1 : 0}:${stormOn ? 1 : 0}:${run.eco.purchases}:${run.mechaTempGrant ? 1 : 0}:${run.stormTempGrantT06 ? 1 : 0}:${rogueKey}`
     if (slotPreKey !== R.lastSlotPreKey) {
       R.lastSlotPreKey = slotPreKey
@@ -2949,14 +3230,46 @@ export class DomUi {
         if (slotSig !== this.lastHudSig) {
           this.lastHudSig = slotSig
           R.slotsWrap!.innerHTML = ''
-          const pill = document.createElement('button')
-          pill.type = 'button'
-          pill.className = 'hay-interactive'
-          pill.style.cssText = `height:${mobile ? 40 : 46}px;padding:0 12px;border-radius:8px;background:rgba(36,22,12,0.88);border:1.5px solid ${st.weaponEvo ? '#ffb040' : '#7cebff'};color:#ffe9b3;display:flex;align-items:center;gap:8px;cursor:pointer;`
-          const iconHtml = w.imgIcon ? `<img src="./ui/${w.imgIcon}" style="width:24px;height:24px;object-fit:contain;" alt="">` : `<span style="font-size:20px;">${w.icon}</span>`
-          pill.innerHTML = `${iconHtml}<div style="text-align:left;line-height:1.15;"><div style="font-size:12px;font-weight:800;color:${st.weaponEvo ? '#ffb040' : '#ffe9b3'};">${esc(st.weaponEvo ? w.evoName : `${w.name} Lv${st.weaponLv}`)}</div><div style="font-size:10px;color:#cec0a2;">流派 ${run.rogue.build.skillIds().length}/${ROGUE_SKILL_SLOTS} · 基础天赋 ${run.rogue.build.baseIds().length}</div></div>`
-          pill.addEventListener('click', () => { this.cb.onUiClickSfx(); this.cb.onPause() })
-          R.slotsWrap!.appendChild(pill)
+          const build = run.rogue.build
+          const owned = build.weaponIds()
+          if (owned.length <= 1) {
+            const pill = document.createElement('button')
+            pill.type = 'button'
+            pill.className = 'hay-interactive'
+            pill.style.cssText = `height:${mobile ? 40 : 46}px;padding:0 12px;border-radius:8px;background:rgba(36,22,12,0.88);border:1.5px solid ${st.weaponEvo ? '#ffb040' : '#7cebff'};color:#ffe9b3;display:flex;align-items:center;gap:8px;cursor:pointer;`
+            const iconHtml = w.imgIcon ? `<img src="./ui/${w.imgIcon}" style="width:24px;height:24px;object-fit:contain;" alt="">` : `<span style="font-size:20px;">${w.icon}</span>`
+            pill.innerHTML = `${iconHtml}<div style="text-align:left;line-height:1.15;"><div style="font-size:12px;font-weight:800;color:${st.weaponEvo ? '#ffb040' : '#ffe9b3'};">${esc(st.weaponEvo ? w.evoName : `${w.name} Lv${st.weaponLv}`)}</div><div style="font-size:10px;color:#cec0a2;">流派 ${build.skillIds().length}/${ROGUE_SKILL_SLOTS} · 基础天赋 ${build.baseIds().length}</div></div>`
+            pill.addEventListener('click', () => { this.cb.onUiClickSfx(); this.cb.onPause() })
+            R.slotsWrap!.appendChild(pill)
+          } else {
+            // Weapon bar: every owned weapon, tap to switch (held one opens the build summary).
+            const sz = mobile ? (owned.length >= 6 ? 40 : 44) : 50
+            owned.forEach((wid, idx) => {
+              const def = ROGUE_WEAPON_BY_ID[wid]
+              const held = wid === build.activeWeapon
+              const evo = build.weaponEvoOf(wid)
+              const btn = document.createElement('button')
+              btn.type = 'button'
+              btn.className = 'hay-interactive'
+              const bg = held ? (evo ? 'rgba(120,70,16,0.94)' : 'rgba(150,108,50,0.92)') : 'rgba(22,14,8,0.72)'
+              const border = held ? `2px solid ${evo ? '#ffb040' : '#ffe49c'}` : `1px solid ${evo ? 'rgba(255,176,64,0.8)' : 'rgba(167,138,91,0.65)'}`
+              btn.style.cssText = `width:${sz}px;height:${sz}px;border-radius:7px;background:${bg};border:${border};display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;padding:2px;cursor:pointer;position:relative;`
+              const icon = def.imgIcon
+                ? `<img src="./ui/${def.imgIcon}" style="width:${mobile ? 21 : 25}px;height:${mobile ? 21 : 25}px;object-fit:contain;pointer-events:none;" alt="">`
+                : `<span style="font-size:${mobile ? 18 : 21}px;line-height:1;pointer-events:none;">${def.icon}</span>`
+              btn.innerHTML = `
+                ${!mobile ? `<span style="position:absolute;top:2px;left:4px;font-size:9px;color:#cec0a2;">${idx + 1}</span>` : ''}
+                ${icon}
+                <span style="font-size:9.5px;font-weight:700;color:${evo ? '#ffb040' : held ? '#ffe9b3' : '#f4ebd4'};white-space:nowrap;">${evo ? '超武' : `Lv${build.weaponLvOf(wid)}`}</span>
+              `
+              btn.addEventListener('click', () => {
+                this.cb.onUiClickSfx()
+                if (held) this.cb.onPause()
+                else this.cb.onSwitchRogueWeapon?.(wid)
+              })
+              R.slotsWrap!.appendChild(btn)
+            })
+          }
         }
       } else {
       const nextLocked = !run.level.escape ? TOOLS.find(t => !run.eco.owned(t.id)) : undefined
@@ -3344,8 +3657,10 @@ export class DomUi {
       const basesTxt = b.baseIds().map(id => `${ROGUE_BASE_BY_ID[id].icon}${ROGUE_BASE_BY_ID[id].name} Lv${b.baseLv(id)}`).join(' · ') || '暂无'
       buildBox.innerHTML = `
         <div style="color:#ffb040;font-weight:800;">🏰 第 ${run.rogue.spec.floor} 层当前构筑 · ${st.weaponDef.icon} ${esc(st.weaponEvo ? st.weaponDef.evoName : `${st.weaponDef.name} Lv${st.weaponLv}/${ROGUE_MAX_LV}`)}</div>
+        ${b.weaponIds().length > 1 ? `<div><b style="color:#ffb040;">武器栏 (${b.weaponIds().length}/${ROGUE_WEAPONS.length})：</b>${esc(b.weaponIds().map(id => `${ROGUE_WEAPON_BY_ID[id].icon}${b.weaponEvoOf(id) ? ROGUE_WEAPON_BY_ID[id].evoName : `${ROGUE_WEAPON_BY_ID[id].name} Lv${b.weaponLvOf(id)}`}${id === b.activeWeapon ? '（手持）' : ''}`).join(' · '))}</div>` : ''}
         <div><b style="color:#d47eff;">流派技能 (${b.skillIds().length}/${ROGUE_SKILL_SLOTS})：</b>${esc(skillsTxt)}</div>
         <div><b style="color:#7cebff;">基础天赋：</b>${esc(basesTxt)}</div>
+        <div><b style="color:#ffd76a;">⚡ 充能 Lv${b.chargeLv}：</b>${esc(chargeBonusText(b.chargeLv))}</div>
       `
       card.appendChild(buildBox)
     }
@@ -3442,7 +3757,7 @@ export class DomUi {
     if (notice || (!adAvailable && !adFreeOwned)) {
       const tip = document.createElement('div')
       tip.style.cssText = 'font-size:12px;color:#e8c474;text-align:center;'
-      tip.textContent = notice || (!adAvailable ? '提示：当前网页环境未检测到 233 乐园激励视频服务，直接点击「返回游戏」即可正常游玩。' : '')
+      tip.textContent = notice || (!adAvailable ? AD_UNAVAILABLE_TIP : '')
       scroll.appendChild(tip)
     }
 
@@ -3530,7 +3845,7 @@ export class DomUi {
     if (notice || (!adAvailable && !adFreeOwned)) {
       const tip = document.createElement('div')
       tip.style.cssText = 'font-size:12px;color:#e8c474;text-align:center;'
-      tip.textContent = notice || (!adAvailable ? '需在 233 乐园 App 内观看激励视频领取奖励；当前可直接清草收集金币。' : '')
+      tip.textContent = notice || (!adAvailable ? AD_UNAVAILABLE_REWARD_TIP : '')
       scroll.appendChild(tip)
     }
 
@@ -3679,7 +3994,9 @@ export class DomUi {
         ? '🏰 无尽海草塔 · 开局第 1 抽：武器 3 选 1'
         : draft.phase === 'opening_skill'
         ? '🏰 无尽海草塔 · 开局第 2 抽：起手技能 3 选 1'
-        : `🏰 第 ${draft.floor - 1} 层通关 · 成长 ${draft.picksRemaining > 1 ? '3 选 2' : '3 选 1'}${draft.drawsLeft > 1 ? `（还剩 ${draft.drawsLeft} 抽）` : ''}`
+        : draft.phase === 'weapon_unlock'
+        ? `🏰 第 ${draft.floor - 1} 层 Boss 通关 · 新武器 ${draft.options.length} 选 1（还剩 ${draft.drawsLeft} 抽）`
+        : `🏰 第 ${draft.floor - 1} 层${draft.isBossReward ? ' Boss' : ''}通关 · 成长 ${draft.picksRemaining > 1 ? '3 选 2' : '3 选 1'}${draft.isBossReward ? '（保底高品质）' : ''}${draft.drawsLeft > 1 ? `（还剩 ${draft.drawsLeft} 抽）` : ''}`
     const wInfo = b.weaponId
       ? `${ROGUE_WEAPON_BY_ID[b.weaponId].icon}${b.weaponEvo ? ROGUE_WEAPON_BY_ID[b.weaponId].evoName : `${ROGUE_WEAPON_BY_ID[b.weaponId].name} Lv${b.weaponLv}`}`
       : '未选武器'
@@ -3687,10 +4004,16 @@ export class DomUi {
       <div style="min-width:0;flex:1;">
         <div style="font-size:${compact ? 15 : 18}px;font-weight:900;color:#ffe9b3;line-height:1.2;">${titleText}</div>
         <div style="font-size:11px;color:#cec0a2;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-          当前：${esc(wInfo)} · 流派 ${b.skillIds().length}/${ROGUE_SKILL_SLOTS} · 基础天赋 ${b.baseIds().length} · 🪙 ${rogueRun.coins}
+          当前：${esc(wInfo)}${b.weaponIds().length > 1 ? ` · 武器 ${b.weaponIds().length}/${ROGUE_WEAPONS.length}` : ''} · 流派 ${b.skillIds().length}/${ROGUE_SKILL_SLOTS} · 基础天赋 ${b.baseIds().length}
         </div>
       </div>
+      <div class="hay-glass hay-charge hay-charge-wide${this.lastDraftChargeLv !== undefined && this.lastDraftChargeLv < b.chargeLv ? ' flash' : ''}">
+        <div class="hay-charge-head"><b>⚡ 充能 Lv${b.chargeLv}</b><span>${rogueRun.coins}/${b.chargeReq()}</span></div>
+        <div class="hay-charge-bar"><div class="hay-charge-fill" style="width:${Math.round(Math.min(1, rogueRun.coins / Math.max(1, b.chargeReq())) * 100)}%"></div></div>
+        <div style="font-size:10px;color:#cec0a2;margin-top:2px;">${esc(chargeBonusText(b.chargeLv))}</div>
+      </div>
     `
+    this.lastDraftChargeLv = b.chargeLv
     head.appendChild(this.btn('保存返回', () => this.cb.onBackToHome()))
     wrap.appendChild(head)
 
@@ -3707,14 +4030,14 @@ export class DomUi {
     draft.options.forEach((opt: RogueDraftOption, idx: number) => {
       const col = rarityCol[opt.rarity] || '#e8c474'
       const card = document.createElement('div')
-      card.className = 'hay-glass hay-interactive'
+      card.className = `hay-glass hay-interactive hay-pick-card pick-d${Math.min(2, idx)}`
       card.style.cssText = `padding:${compact ? '7px 9px' : '11px 13px'};display:flex;flex-direction:column;justify-content:space-between;gap:${compact ? 4 : 6}px;border:1.5px solid ${col};background:linear-gradient(180deg, rgba(46,30,18,0.92) 0%, rgba(22,14,8,0.95) 100%);cursor:pointer;overflow:hidden;`
 
       const pips = opt.kind === 'infinite'
         ? `<span style="font-size:11px;font-weight:800;color:#ffb040;">无限 +${opt.toLv}</span>`
         : Array.from({ length: ROGUE_MAX_LV }, (_, i) => {
             const filled = i < opt.fromLv
-            const nextPip = i === opt.toLv - 1 && opt.toLv > opt.fromLv
+            const nextPip = i >= opt.fromLv && i < opt.toLv
             const bg = filled ? '#96be68' : nextPip ? col : 'rgba(255,255,255,0.14)'
             return `<span style="display:inline-block;width:${compact ? 11 : 14}px;height:6px;border-radius:2px;background:${bg};margin-right:3px;"></span>`
           }).join('')
@@ -3737,9 +4060,10 @@ export class DomUi {
           ${opt.subDesc ? `<div style="font-size:10.5px;color:#cec0a2;line-height:1.3;">${esc(opt.subDesc)}</div>` : ''}
         </div>
       `
+      const pick = () => this.playPickOut(grid, card, () => this.cb.onPickRogueCard?.(idx, opt.uid))
       const pickBtn = this.btn(
         opt.kind === 'weapon_evo' ? '✨ 融合超武' : '选择此项',
-        () => this.cb.onPickRogueCard?.(idx),
+        pick,
         opt.kind === 'weapon_evo' ? 'warm' : 'primary',
         adWaiting,
       )
@@ -3749,20 +4073,20 @@ export class DomUi {
       card.addEventListener('click', e => {
         if ((e.target as HTMLElement).tagName === 'BUTTON' || adWaiting) return
         this.cb.onUiClickSfx()
-        this.cb.onPickRogueCard?.(idx)
+        pick()
       })
       grid.appendChild(card)
     })
     wrap.appendChild(grid)
 
-    // Footer actions (Coin reroll / Ad free reroll / Boss double-pick)
+    // Footer: ad reroll (unlimited)
     const foot = document.createElement('div')
     foot.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-shrink:0;flex-wrap:wrap;'
     const leftHint = document.createElement('div')
     leftHint.style.cssText = 'font-size:11.5px;color:#cec0a2;'
     leftHint.textContent = draft.picksRemaining > 1
-      ? `✨ 三选二已激活：还可连续任选 ${draft.picksRemaining} 张！`
-      : `下一层：第 ${draft.floor} 层${draft.floor % 5 === 0 ? ' [Boss 关]' : ''}`
+      ? `✨ 还可连续任选 ${draft.picksRemaining} 张！`
+      : `下一层：第 ${draft.floor} 层${draft.floor % 5 === 0 ? ' [Boss 关]' : ''}${draft.phase === 'floor_clear' ? ' · 武器、技能、属性全随机' : ''}`
     foot.appendChild(leftHint)
 
     const actRow = document.createElement('div')
@@ -3770,25 +4094,72 @@ export class DomUi {
     if (adWaiting) {
       actRow.appendChild(this.btn('正在播放激励视频…', () => {}, 'default', true))
       actRow.appendChild(this.btn('取消', () => this.cb.onCancelAdWait()))
+    } else if (!rogueRun.draftRerollUseful()) {
+      actRow.appendChild(this.btn('已是全部可选武器', () => {}, 'default', true))
+    } else if (rogueRun.adRerollsLeft() <= 0) {
+      actRow.appendChild(this.btn('本轮刷新次数已用完', () => {}, 'default', true))
+    } else if (adFreeOwned || adAvailable) {
+      actRow.appendChild(this.btn(`${adFreeOwned ? '✓ 免广刷新' : '📺 看广告刷新'}（${rogueRun.adRerollsLeft()}/${ROGUE_AD_REROLL_LIMIT}）`, () => this.cb.onWatchRogueReroll?.(), 'warm'))
     } else {
-      const rCost = rogueRun.rerollCost()
-      const coinLbl = rCost === 0 ? `🎲 免费刷新（剩${draft.freeRerollsLeft}次）` : `🎲 刷新（${rCost}币）`
-      actRow.appendChild(this.btn(coinLbl, () => this.cb.onRerollRogueCoins?.(), 'default', rCost > rogueRun.coins))
-      if (!draft.adRerollUsed && (adFreeOwned || adAvailable)) {
-        actRow.appendChild(
-          this.btn(adFreeOwned ? '✓ 免广免费刷新' : '📺 看广告免费刷新', () => this.cb.onWatchRogueReroll?.(), 'warm'),
-        )
-      }
-      if (draft.isBossReward && !rogueRun.doubleUsed && !draft.doubleUsedThisDraft && draft.options.length >= 2 && (adFreeOwned || adAvailable)) {
-        actRow.appendChild(
-          this.btn(adFreeOwned ? '✨ 免广三选二' : '✨ 看广告三选二', () => this.cb.onWatchRogueDouble?.(), 'primary'),
-        )
-      }
+      actRow.appendChild(this.btn('📺 广告暂不可用', () => {}, 'default', true))
     }
     foot.appendChild(actRow)
     wrap.appendChild(foot)
 
     this.safeBox.appendChild(wrap)
+  }
+
+  /**
+   * 3 选 1 卡片离场：选中的卡上浮高亮后消失，其余卡下沉淡出，动画结束后再执行购买 / 选择。
+   * 动画期间整组锁定，避免连点。minidom（小游戏）不播 CSS 动画，只保留同样的短暂延时。
+   */
+  private lastDraftChargeLv: number | undefined = undefined
+
+  private playPickOut(grid: HTMLElement, chosen: HTMLElement, done: () => void) {
+    if (grid.dataset.picking === '1') return
+    grid.dataset.picking = '1'
+    for (const el of Array.from(grid.children) as HTMLElement[]) {
+      el.classList.add(el === chosen ? 'is-picked' : 'is-dismissed')
+    }
+    // Lock the whole page (back / refresh / upgrade buttons too) until the pick is applied.
+    const blocker = document.createElement('div')
+    blocker.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:9999;pointer-events:auto;'
+    this.safeBox.appendChild(blocker)
+    window.setTimeout(() => {
+      if (blocker.parentNode) blocker.parentNode.removeChild(blocker)
+      grid.dataset.picking = ''
+      done()
+      this.lastSig = '' // rebuild even if the pick was rejected, so the faded cards come back
+    }, 420)
+  }
+
+  /** 海草塔 HUD 充能条：满一级时先填满闪光，再从新等级的进度继续。 */
+  private updateChargeBar(R: { chargeBox?: HTMLElement; chargeFill?: HTMLElement; chargeLabel?: HTMLElement; lastChargeKey?: string; lastChargeLv?: number }, build: RogueBuild, balance: number) {
+    const lv = build.chargeLv
+    const key = `${lv}:${balance}`
+    if (key === R.lastChargeKey) return
+    R.lastChargeKey = key
+    const req = build.chargeReq()
+    const pct = `${Math.round(Math.min(1, balance / Math.max(1, req)) * 100)}%`
+    R.chargeLabel!.innerHTML = `<b>⚡ Lv${lv}</b><span>${formatNumber(balance)}/${formatNumber(req)}</span>`
+    const leveled = R.lastChargeLv !== undefined && lv > R.lastChargeLv
+    R.lastChargeLv = lv
+    if (!leveled) {
+      R.chargeFill!.style.width = pct
+      return
+    }
+    const box = R.chargeBox!, fill = R.chargeFill!
+    fill.style.width = '100%'
+    box.classList.remove('flash')
+    void box.offsetWidth // restart the flash animation
+    box.classList.add('flash')
+    window.setTimeout(() => {
+      fill.classList.add('no-anim')
+      fill.style.width = '0%'
+      void fill.offsetWidth
+      fill.classList.remove('no-anim')
+      fill.style.width = `${Math.round(Math.min(1, (R.lastChargeKey ? Number(R.lastChargeKey.split(':')[1]) : 0) / Math.max(1, build.chargeReq())) * 100)}%`
+    }, 380)
   }
 
   private buildResult(
@@ -3806,7 +4177,8 @@ export class DomUi {
     if (run.rogue && rogueRun) {
       const b = rogueRun.build
       const st = b.computeStats()
-      const canRevive = !rogueRun.reviveUsed && (adFreeOwned || adAvailable)
+      const revivesLeft = rogueRun.revivesLeft()
+      const canRevive = revivesLeft > 0 && (adFreeOwned || adAvailable) // 每局最多 5 次，每次 +1 分钟
       title = `🏰 无尽海草塔 · 止步第 ${rogueRun.floor} 层`
       body = `
         <div style="text-align:center;font-size:13.5px;line-height:1.65;color:#f4ebd4;">
@@ -3821,7 +4193,7 @@ export class DomUi {
       } else {
         if (canRevive) {
           btns.push(
-            this.btn(adFreeOwned ? '免广告复活 +45 秒' : '📺 看广告复活 +45 秒', () => this.cb.onWatchRogueRevive?.(), 'primary'),
+            this.btn(`${adFreeOwned ? '免广告续时 +1 分钟' : '📺 看广告续时 +1 分钟'}（本局剩 ${revivesLeft}/${ROGUE_REVIVE_LIMIT} 次）`, () => this.cb.onWatchRogueRevive?.(), 'primary'),
           )
         }
         btns.push(this.btn('重新开塔', () => this.cb.onStartRogueTower?.(true), canRevive ? 'default' : 'primary'))
@@ -3898,6 +4270,27 @@ export class DomUi {
   }
 
   // ==================== Helpers ====================
+  /** 抖音开始画面：游戏名 + 加载进度 + 《健康游戏忠告》+ 软著登记号 + 适龄提示。 */
+  private buildSplash() {
+    const wrap = document.createElement('div')
+    wrap.className = 'hay-splash'
+    wrap.innerHTML = splashHtml()
+    this.safeBox.appendChild(wrap)
+    const fill = wrap.querySelector('.hay-splash-fill') as HTMLElement | null
+    const pct = wrap.querySelector('.hay-splash-pct') as HTMLElement | null
+    if (!this.splashT0) this.splashT0 = Date.now()
+    const tick = () => {
+      // 没有真实进度回调：按时间平滑逼近 96%，加载完成后直接进首页
+      const p = Math.min(0.96, 1 - Math.exp(-(Date.now() - this.splashT0) / 1100))
+      const v = Math.max(4, Math.round(p * 100))
+      if (fill) fill.style.width = v + '%'
+      if (pct) pct.textContent = v + '%'
+    }
+    tick()
+    if (this.splashTimer) clearInterval(this.splashTimer)
+    this.splashTimer = setInterval(tick, 80)
+  }
+
   private buildCenterCard(title: string, bodyHtml: string, buttons: HTMLButtonElement[]) {
     const card = document.createElement('div')
     card.className = 'hay-panel'
@@ -4035,6 +4428,38 @@ const RARITY_COLORS: Record<TitleRarity, string> = {
   legend: '#ff9a4a',
 }
 
+/** 抖音开始画面内容（全屏）：居中游戏名与进度条，底部《健康游戏忠告》全文，左上角适龄提示。 */
+function splashHtml(): string {
+  const parts = HEALTH_NOTICE_TEXT.split('。').filter(Boolean).map(t => t + '。')
+  const half = Math.ceil(parts.length / 2)
+  const lines = [parts.slice(0, half).join(''), parts.slice(half).join('')].filter(Boolean)
+  const age = (AGE_TIP.split(/[：:]/).pop() || '').trim()
+  return `
+    <div class="hay-splash-age">
+      <div class="hay-splash-age-badge">${esc(age)}</div>
+      <div class="hay-splash-age-text">适龄提示</div>
+    </div>
+    <div class="hay-splash-gap"></div>
+    <div class="hay-splash-brand">
+      <div class="hay-splash-eyebrow">清草计划</div>
+      <div class="hay-splash-title">大海捞针</div>
+      <div class="hay-splash-tagline">十亿根干草，只藏了一根针</div>
+      <div class="hay-splash-bar"><div class="hay-splash-fill"></div></div>
+      <div class="hay-splash-status">正在进入谷仓 <span class="hay-splash-pct">4%</span></div>
+    </div>
+    <div class="hay-splash-gap"></div>
+    <div class="hay-splash-notice">
+      <div class="hay-splash-notice-head">
+        <div class="hay-splash-rule"></div>
+        <div class="hay-splash-notice-title">${esc(HEALTH_NOTICE_TITLE)}</div>
+        <div class="hay-splash-rule hay-splash-rule-r"></div>
+      </div>
+      ${lines.map(l => `<div class="hay-splash-notice-line">${esc(l)}</div>`).join('')}
+      <div class="hay-splash-copyright">${esc(COPYRIGHT_LINE)}</div>
+    </div>
+  `
+}
+
 function shortDate(ms: number): string {
   const d = new Date(ms)
   return `${d.getMonth() + 1}/${d.getDate()}`
@@ -4053,4 +4478,12 @@ function esc(s: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
+}
+
+/** 充能等级被动加成的说明文字。 */
+function chargeBonusText(lv: number): string {
+  const n = Math.max(0, lv - 1)
+  const power = Math.round(n * ROGUE_CHARGE_POWER_PER_LV * 100)
+  const speed = Math.round(Math.min(ROGUE_CHARGE_SPEED_CAP, n * ROGUE_CHARGE_SPEED_PER_LV) * 100)
+  return n > 0 ? `火力 +${power}% · 移速 +${speed}% · 高品质卡更常出现` : '金币充满后升级：火力、移速提升，高品质卡更常出现'
 }

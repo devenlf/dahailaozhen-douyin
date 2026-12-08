@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { copyFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { transform } from 'esbuild'
@@ -32,6 +32,19 @@ async function listJsFiles(dir) {
     else if (name.endsWith('.js') || name.endsWith('.mjs')) out.push(full)
   }
   return out
+}
+
+const MINI_GAMES = new Set(['bytedance-mini-game', 'wechatgame'])
+const MINI_PACKAGE_LIMIT = 4 * 1024 * 1024
+
+async function dirSize(dir) {
+  let total = 0
+  for (const name of await readdir(dir)) {
+    const full = join(dir, name)
+    const info = await stat(full)
+    total += info.isDirectory() ? await dirSize(full) : info.size
+  }
+  return total
 }
 
 const args = process.argv.slice(2)
@@ -100,6 +113,50 @@ for (const platform of targets) {
       })
       if (transformed.code !== source) await writeFile(file, transformed.code)
     }
+  }
+  if (MINI_GAMES.has(platform)) {
+    const outDir = join(root, 'build', platform)
+    // minidom 画 UI 用到的静态图（./ui/*.png）放进主包
+    if (process.env.DOUYIN_AUTOTEST === '1') {
+      // 自动化冒烟测试包（见 assets/scripts/dev/AutoTest.ts），不要拿来提审
+      const gameJs = join(outDir, 'game.js')
+      await writeFile(gameJs, 'globalThis.__DY_AUTOTEST__ = 1;\n' + await readFile(gameJs, 'utf8'))
+      console.log('  ⚠️ 已打开自动化测试开关（测试包）')
+    }
+    const outUiDir = join(outDir, 'ui')
+    await mkdir(outUiDir, { recursive: true })
+    for (const name of await readdir(join(root, 'static-ui'))) await copyFile(join(root, 'static-ui', name), join(outUiDir, name))
+    // 分包：单个包不能超过 4MB，把 resources（模型/贴图/音效）和 grand（大谷仓）挪成小游戏分包。
+    // 引擎在小游戏里按 settings.assets.subpackages 找 subpackages/<名字>/config.json，并先 loadSubpackage。
+    const SPLIT = ['resources', 'grand']
+    await rm(join(outDir, 'subpackages'), { recursive: true, force: true })
+    await mkdir(join(outDir, 'subpackages'), { recursive: true })
+    for (const name of SPLIT) {
+      await rename(join(outDir, 'assets', name), join(outDir, 'subpackages', name))
+      await writeFile(join(outDir, 'subpackages', name, 'game.js'), "require('./index.js');\n")
+    }
+    const settingsPath = join(outDir, 'src/settings.json')
+    const settings = JSON.parse(await readFile(settingsPath, 'utf8'))
+    settings.assets.subpackages = SPLIT
+    await writeFile(settingsPath, JSON.stringify(settings))
+    const gj = JSON.parse(await readFile(join(outDir, 'game.json'), 'utf8'))
+    gj.deviceOrientation = 'landscape'
+    gj.subpackages = SPLIT.map(name => ({ name, root: `subpackages/${name}/` }))
+    await writeFile(join(outDir, 'game.json'), JSON.stringify(gj, null, 2))
+    // 包体检查：主包 = 除分包目录外的全部文件
+    const gameJson = JSON.parse(await readFile(join(outDir, 'game.json'), 'utf8'))
+    const subRoots = (gameJson.subpackages || gameJson.subPackages || []).map(p => p.root.replace(/\/$/, ''))
+    let total = await dirSize(outDir)
+    let subTotal = 0
+    for (const r of subRoots) {
+      const size = await dirSize(join(outDir, r))
+      subTotal += size
+      console.log(`  分包 ${r}: ${(size / 1048576).toFixed(2)} MB`)
+      if (size > MINI_PACKAGE_LIMIT) throw new Error(`分包 ${r} 超过 4MB`)
+    }
+    const main = total - subTotal
+    console.log(`  主包: ${(main / 1048576).toFixed(2)} MB，总计 ${(total / 1048576).toFixed(2)} MB`)
+    if (main > MINI_PACKAGE_LIMIT) throw new Error('主包超过 4MB')
   }
   if (platform === 'android') {
     const project = join(root, 'build/android/proj')

@@ -1,6 +1,6 @@
 import {
-  Asset, BufferAsset, Camera, Color, ImageAsset, Layers, Material, Mesh, MeshRenderer, Node,
-  Quat, Texture2D, Vec3, primitives, resources, utils,
+  Asset, AssetManager, BufferAsset, Camera, Color, ImageAsset, Layers, Material, Mesh, MeshRenderer, Node,
+  Quat, Texture2D, Vec3, assetManager, primitives, resources, utils,
 } from 'cc'
 import { barnGeometry, barnParts, grandParts, lightBarn, texturedParts } from './Barn'
 import { CAMERA_CFG, HAY_CFG, PLAYER_CFG, SKILL_TREE, STEP_SEC, TOOLS, type Point3, type VenueId } from './game/config'
@@ -18,7 +18,26 @@ import {
 
 const put = (node: Node, x: number, y: number, z: number) => node.setPosition(x, y, -z)
 
+// 大谷仓模型单独成包（assets/grand），抖音小游戏里每个分包不能超过 4MB。
+const SPLIT_BUNDLES = ['grand']
+const bundleCache = new Map<string, Promise<AssetManager.Bundle>>()
+
+function getBundle(name: string): Promise<AssetManager.Bundle> {
+  let p = bundleCache.get(name)
+  if (!p) {
+    p = new Promise((resolve, reject) => assetManager.loadBundle(name, (err, b) => (err ? reject(err) : resolve(b))))
+    p.catch(() => bundleCache.delete(name))
+    bundleCache.set(name, p)
+  }
+  return p
+}
+
 export function loadAsset<T extends Asset>(path: string, type: new () => T): Promise<T> {
+  const slash = path.indexOf('/')
+  const head = slash > 0 ? path.slice(0, slash) : ''
+  if (SPLIT_BUNDLES.includes(head)) {
+    return getBundle(head).then(b => new Promise<T>((resolve, reject) => b.load(path.slice(slash + 1), type, (err, asset) => (err ? reject(err) : resolve(asset as T)))))
+  }
   return new Promise((resolve, reject) => resources.load(path, type, (err, asset) => (err ? reject(err) : resolve(asset))))
 }
 

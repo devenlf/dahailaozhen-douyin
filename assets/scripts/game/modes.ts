@@ -330,7 +330,14 @@ export class Tutorial {
       if (this.s.stats.removedTicks > 0) this.done.add('t_move')
       else return mobile ? '走近草垛，右侧滑动转向，按住右下「清理」拨开干草' : 'WASD 走近草垛，按住鼠标左键或 F 清理干草'
     }
-    if (!this.done.has('t_shop')) {
+    if (this.s.rogue) {
+      // 海草塔：coins fill the charge bar automatically (no shop to point at).
+      const needleBusy = this.s.needle.state === 'exposed' || this.s.needle.state === 'picked'
+      if (!this.done.has('t_rogue_charge') && !needleBusy && this.s.rogue.spec.floor <= 1 && this.s.stats.removedTicks > 0) {
+        if (this.s.eco.balance >= 30) this.done.add('t_rogue_charge')
+        else return '清草掉落的金币会自动给左上角充能条充能，充满升级永久提升火力与移速'
+      }
+    } else if (!this.done.has('t_shop')) {
       if (this.s.eco.purchases > 0) this.done.add('t_shop')
       else if (this.s.eco.balance >= 8) return '金币已够升级！点击右上角「商店」解锁火柴与强力技能'
     }

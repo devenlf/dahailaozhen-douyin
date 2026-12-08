@@ -4,6 +4,7 @@ import {
 } from 'cc'
 import { VIEW_MODEL_SCALE, type Point3 } from './game/config'
 import type { GameSession } from './game/session'
+import { animateVacuum, buildVacuumMeshes, mountVacuum, VortexFx, type VacuumRig } from './VacuumModel'
 
 export type PropModelName =
   | 'hand' | 'match' | 'lighter' | 'blowtorch' | 'flamethrower' | 'incinerator'
@@ -18,7 +19,8 @@ interface HoldDef {
   rotation: Point3
   muzzle: Point3
   scale: number
-  jet?: { r: number; len: number; core: Point3; outer: Point3 }
+  // reverse：反向喷流（飓风吸草器的气流从远处旋入喷口）
+  jet?: { r: number; len: number; core: Point3; outer: Point3; reverse?: boolean }
 }
 
 const HOLDS: Record<string, HoldDef> = {
@@ -41,9 +43,10 @@ const HOLDS: Record<string, HoldDef> = {
     name: 'incinerator', position: [0.225, -0.122, 0.42], rotation: [-2, -19, 4], muzzle: [0.075, -0.080, 0.53], scale: 0.36,
     jet: { r: 0.34, len: 3.55, core: [0.52, 0.80, 1.0], outer: [0.04, 0.44, 1.0] },
   },
+  // 飓风吸草器：程序化重型涡轮模型（VacuumModel.ts，移植自 TapTap ToolModels.lua BUILD.vacuum），持握/喷口/反向喷流与原版 PlayerView.lua 一致
   T06: {
-    name: 'fan_nozzle', position: [0.19, -0.11, 0.34], rotation: [-4, -10, 0], muzzle: [0, 0.01, 0.44], scale: 0.52,
-    jet: { r: 0.34, len: 3.4, core: [0.68, 0.98, 0.92], outer: [0.20, 0.78, 0.96] },
+    name: 'fan_nozzle', position: [0.24, -0.155, 0.39], rotation: [-4, -9, 2], muzzle: [0, 0.01, 0.65], scale: 0.66,
+    jet: { r: 0.26, len: 3.2, reverse: true, core: [0.38, 0.95, 1.0], outer: [0.16, 0.68, 0.95] },
   },
   RW_ANIMAL: {
     name: 'fan_nozzle', position: [0.22, -0.14, 0.36], rotation: [-4, -18, 0], muzzle: [0, 0.02, 0.35], scale: 0.62,
@@ -460,6 +463,8 @@ interface ToolSlotNodes {
   dualEnergyRings?: Node[]
   cuteCannon?: CuteCannonRig
   dualCuteCannon?: CuteCannonRig
+  vacuum?: VacuumRig
+  dualVacuum?: VacuumRig
 }
 
 export class Props {
@@ -475,6 +480,9 @@ export class Props {
   private fireBatch!: BillboardBatch
   private smokeBatch!: BillboardBatch
   private chaffBatch!: BillboardBatch
+  private vortex: VortexFx | null = null
+  private vacuumAngle = 0
+  private readonly jetDualVec = new Vec3()
 
   private readonly chips: ChipParticle[] = []
   private readonly smokes: SmokeParticle[] = []
@@ -598,17 +606,13 @@ export class Props {
       return rings
     }
 
-    const mountVacuumRings = (gunNode: Node): Node[] => {
-      const r1 = attachRenderer(gunNode, 'VacuumRingA', shroudRingMesh, matPlasmaCyan).node
-      r1.setPosition(0, 0.01, -0.34)
-      r1.setRotationFromEuler(90, 0, 0)
-      r1.setScale(1.45, 1.45, 1.45)
-      const r2 = attachRenderer(gunNode, 'VacuumRingB', throatRingMesh, matPlasmaCore).node
-      r2.setPosition(0, 0.01, -0.43)
-      r2.setRotationFromEuler(90, 0, 0)
-      r2.setScale(1.75, 1.75, 1.75)
-      return [r1, r2]
-    }
+    // 飓风吸草器：TapTap 原版程序化涡轮模型（主手 / 双持共用网格）
+    const vacuumMeshes = buildVacuumMeshes(poseQuat(new Quat(), HOLDS.T06.rotation))
+    const vacuumMat = new Material()
+    vacuumMat.initialize({ effectName: 'builtin-unlit', defines: { USE_VERTEX_COLOR: true } })
+    vacuumMat.setProperty('mainColor', new Color(255, 255, 255, 255))
+    this.extraMeshes.push(vacuumMeshes.body, vacuumMeshes.rotor, vacuumMeshes.midRotor, vacuumMeshes.coreRing)
+    this.extraMats.push(vacuumMat)
 
     const mkColorMat = (r: number, g: number, b: number, lit = false) => {
       const m = new Material()
@@ -840,15 +844,18 @@ export class Props {
       const mesh = isOverload ? overloadMesh : mdl.mesh
       const mat = isOverload
         ? blueIncMat
-        : isVacuum
-        ? this.tinted('fan_nozzle', 'vacuum', 155, 245, 232)
         : id === 'RW_LASER'
         ? this.tinted('flamethrower', 'laser_cannon', 225, 88, 82)
         : mdl.mat
       let node: Node
       let cuteCannon: CuteCannonRig | undefined
       let staffRings: Node[] | undefined
-      if (isCuteCannon) {
+      let vacuum: VacuumRig | undefined
+      if (isVacuum) {
+        node = new Node('Tool_' + id)
+        node.parent = this.camera
+        vacuum = mountVacuum(node, vacuumMeshes, vacuumMat)
+      } else if (isCuteCannon) {
         node = new Node('Tool_' + id)
         node.parent = this.camera
         cuteCannon = buildCuteAnimalCannon(node)
@@ -870,7 +877,7 @@ export class Props {
       const energyRings = isOverload
         ? mountOverloadAccents(node)
         : isVacuum
-        ? mountVacuumRings(node)
+        ? undefined
         : isThunderStaff
         ? staffRings
         : mountRogueAccents(id, node)
@@ -880,9 +887,14 @@ export class Props {
       let dualFlame: Node | undefined
       let dualEnergyRings: Node[] | undefined
       let dualCuteCannon: CuteCannonRig | undefined
+      let dualVacuum: VacuumRig | undefined
       if (id !== 'T00' && id !== 'T01') {
         let dualStaffRings: Node[] | undefined
-        if (isCuteCannon) {
+        if (isVacuum) {
+          dual = new Node('Dual_' + id)
+          dual.parent = this.camera
+          dualVacuum = mountVacuum(dual, vacuumMeshes, vacuumMat)
+        } else if (isCuteCannon) {
           dual = new Node('Dual_' + id)
           dual.parent = this.camera
           dualCuteCannon = buildCuteAnimalCannon(dual)
@@ -900,13 +912,13 @@ export class Props {
         dualTip.setPosition(h.muzzle[0], h.muzzle[1], -h.muzzle[2])
         dualFlame = makeMuzzleFlame(dual, h.muzzle)
         if (isOverload) dualEnergyRings = mountOverloadAccents(dual)
-        else if (isVacuum) dualEnergyRings = mountVacuumRings(dual)
+        else if (isVacuum) dualEnergyRings = undefined
         else if (isThunderStaff) dualEnergyRings = dualStaffRings
         else dualEnergyRings = mountRogueAccents(id, dual)
       }
       this.toolNodes.set(id, {
         node, tip, flame, dual, dualTip, dualFlame,
-        energyRings, dualEnergyRings, cuteCannon, dualCuteCannon,
+        energyRings, dualEnergyRings, cuteCannon, dualCuteCannon, vacuum, dualVacuum,
       })
     }
 
@@ -922,6 +934,7 @@ export class Props {
     this.fireBatch = new BillboardBatch(this.world, 'FlameJetsAndSparks', 280, this.fxTextures.get('flame_puff'), false)
     this.smokeBatch = new BillboardBatch(this.world, 'SmokePuffs', 64, this.fxTextures.get('smoke_puff'), true)
     this.chaffBatch = new BillboardBatch(this.world, 'StrawAndDebris', 360, undefined, false)
+    this.vortex = new VortexFx(this.world)
   }
 
   tinted(name: PropModelName, tag: string, r: number, g: number, b: number): Material {
@@ -1100,6 +1113,7 @@ export class Props {
       if (slot.dual) slot.dual.active = false
     }
     if (this.heldNeedle) this.heldNeedle.active = false
+    this.vortex?.hide()
     this.current = ''
   }
 
@@ -1191,19 +1205,11 @@ export class Props {
       if (wantDual && slot.dualEnergyRings) {
         for (const rNode of slot.dualEnergyRings) rNode.setScale(pulse, 1, pulse)
       }
-    } else if (id === 'T06' && slot.energyRings) {
-      const spin = (time * (firing ? 620 : 140)) % 360
-      const pulse = firing ? 1.55 + 0.14 * Math.sin(time * 28) : 1.45
-      const spinRings = (rings: Node[]) => {
-        for (let i = 0; i < rings.length; i++) {
-          const rNode = rings[i]
-          rNode.setRotationFromEuler(90, 0, i % 2 === 0 ? spin : -spin)
-          const base = i === 0 ? pulse : pulse * 1.18
-          rNode.setScale(base, base, base)
-        }
-      }
-      spinRings(slot.energyRings)
-      if (wantDual && slot.dualEnergyRings) spinRings(slot.dualEnergyRings)
+    } else if (id === 'T06' && slot.vacuum) {
+      // 涡轮叶轮：开火 1950°/s，待机 220°/s（同 TapTap PlayerView.lua）
+      this.vacuumAngle = (this.vacuumAngle + dt * (firing ? 1950 : 220)) % 360
+      animateVacuum(slot.vacuum, this.vacuumAngle, time, firing)
+      if (wantDual && slot.dualVacuum) animateVacuum(slot.dualVacuum, this.vacuumAngle, time, firing)
     } else if (id === 'RW_THUNDER' && slot.energyRings) {
       const surge = Math.max(0, 1 - (time - this.swingAt) * 4.5)
       const spin = (time * (firing || surge > 0 ? 640 : 210)) % 360
@@ -1326,19 +1332,26 @@ export class Props {
       const puffScale = mobile ? 1.14 : 1.0
       this.emitJet(from1, mainTo, hold.jet.r * scaleR, hold.jet, time, 0, mainN, puffScale, isMecha)
 
+      let dualFrom: Readonly<Vec3> | null = null
       if (wantDual && slot.dualTip) {
         const from2 = slot.dualTip.worldPosition
-        if (run.aim2) this.jetSubVec.set(run.aim2.x, run.aim2.y, -run.aim2.z)
-        else this.jetSubVec.set(mainTo.x + (from2.x - from1.x), mainTo.y + (from2.y - from1.y), mainTo.z + (from2.z - from1.z))
-        this.emitJet(from2, this.jetSubVec, hold.jet.r * scaleR, hold.jet, time + 1.7, 2.3, subN, puffScale, isMecha)
+        if (run.aim2) this.jetDualVec.set(run.aim2.x, run.aim2.y, -run.aim2.z)
+        else this.jetDualVec.set(mainTo.x + (from2.x - from1.x), mainTo.y + (from2.y - from1.y), mainTo.z + (from2.z - from1.z))
+        this.emitJet(from2, this.jetDualVec, hold.jet.r * scaleR, hold.jet, time + 1.7, 2.3, subN, puffScale, isMecha)
+        dualFrom = from2
       }
+
+      // 飓风吸草器专属 3D 负压旋风（风丝 + 被吸入的干草秆 + 收缩气环），双持时两把各一半
+      if (hold.jet.reverse && this.vortex) {
+        this.vortex.update(from1, mainTo, hold.jet.r * scaleR, time, dualFrom, dualFrom ? this.jetDualVec : null)
+      } else this.vortex?.hide()
 
       for (let sIdx = 0; sIdx < run.sideAims.length; sIdx++) {
         const sa = run.sideAims[sIdx]
         this.jetSubVec.set(sa.x, sa.y, -sa.z)
         this.emitJet(from1, this.jetSubVec, hold.jet.r * 0.58, hold.jet, time + sIdx * 0.9, sIdx + 1, subN, puffScale, isMecha)
       }
-    }
+    } else this.vortex?.hide()
 
     // Chips & sparks
     for (let i = this.chips.length - 1; i >= 0; i--) {
@@ -1408,14 +1421,19 @@ export class Props {
       this.fireBatch.quad(from.x, from.y, from.z, pulse, pulse, t * 3.5, 0.08, 0.56, 1.0, 0.45)
     }
     const JET_N = jetCount
+    // 反向喷流（飓风吸草器）：烟团从远端旋入喷口，抖动更宽、更淡（同 TapTap PlayerView.lua setJet 的 reverse 分支）
+    const rev = jet.reverse === true
     for (let i = 0; i < JET_N; i++) {
-      const u = ((i + 0.5) / JET_N + t * 2.1 + seed * 0.17) % 1
+      const phase = ((i + 0.5) / JET_N + t * (rev ? 2.8 : 2.1) + seed * 0.17) % 1
+      const u = rev ? 1 - phase : phase
       const w = 0.5 + 0.5 * Math.sin(t * 35 + i * 2.3 + seed)
-      const jit = r * 0.22 * u
+      const jit = r * (rev ? 0.42 : 0.22) * u
       const px = from.x + sx * u + Math.sin(i * 7.1 + t * 13) * jit
-      const py = from.y + sy * u + Math.cos(i * 5.3 + t * 11) * jit + u * u * 0.12
+      const py = from.y + sy * u + Math.cos(i * 5.3 + t * 11) * jit + u * u * (rev ? 0.15 : 0.12)
       const pz = from.z + sz * u + Math.sin(i * 3.7 + t * 17) * jit
-      const size = (0.022 + r * (0.12 + 0.88 * u)) * (0.86 + 0.28 * w) * puffScale
+      const size = rev
+        ? (0.025 + r * (0.1 + 0.9 * u)) * (0.85 + 0.3 * w) * puffScale
+        : (0.022 + r * (0.12 + 0.88 * u)) * (0.86 + 0.28 * w) * puffScale
       let cr: number, cg: number, cb: number
       if (u < 0.22) {
         const k = u / 0.22
@@ -1428,7 +1446,7 @@ export class Props {
         cr = o0 * (1 - 0.35 * k); cg = o1 * (1 - 0.70 * k); cb = o2 * (1 - 0.88 * k)
       }
       const fade = u > 0.84 ? (1 - u) / 0.16 : 1
-      const a = (bluePlasma ? 0.30 - 0.12 * u : 0.34 - 0.15 * u) * fade
+      const a = (rev ? 0.21 - 0.09 * u : bluePlasma ? 0.30 - 0.12 * u : 0.34 - 0.15 * u) * fade
       this.fireBatch.quad(px, py, pz, size, size * 1.05, (i * 0.8 + t * 2.1) % 6.28, cr, cg, cb, a)
     }
   }
@@ -1443,6 +1461,7 @@ export class Props {
     this.fireBatch?.hide()
     this.smokeBatch?.hide()
     this.chaffBatch?.hide()
+    this.vortex?.hide()
   }
 
   dispose() {
@@ -1450,6 +1469,8 @@ export class Props {
     this.fireBatch?.dispose()
     this.smokeBatch?.dispose()
     this.chaffBatch?.dispose()
+    this.vortex?.dispose()
+    this.vortex = null
     for (const slot of this.toolNodes.values()) {
       slot.node.destroy()
       slot.dual?.destroy()

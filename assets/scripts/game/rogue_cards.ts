@@ -586,14 +586,14 @@ export const ROGUE_BASES: readonly RogueBaseDef[] = [
     imgIcon: 'icon_coin.png',
     group: 'utility',
     rarity: 'common',
-    summary: '原版 M01：大幅提升大金币概率与金币收益，Lv3/6 送免费刷新',
+    summary: '原版 M01：大幅提升大金币概率与金币收益，Lv3/6 充能升级所需金币降低',
     levelDesc: [
       '×3 大金币概率 +7%，金币收益 +20%',
       '×3 大金币概率 +14%，金币收益 +40%',
-      '×3 大金币概率 +21%，过关抽卡自带 1 次免费刷新！',
+      '×3 大金币概率 +21%，金币收益 +60%，充能所需金币 -10%！',
       '×3 大金币概率 +28%，金币收益 +80%',
       '×3 大金币概率 +35%，金币收益 +100%',
-      '【满级】42% 大金币 + 120% 收益，过关自带 2 次免费刷新',
+      '【满级】42% 大金币 + 120% 收益，充能所需金币 -20%',
     ],
   },
   {
@@ -662,25 +662,72 @@ export interface RogueDraftOption {
 }
 
 export interface RogueDraftState {
-  phase: 'opening_weapon' | 'opening_skill' | 'floor_clear'
+  /** weapon_unlock = Boss reward「新武器三选一」(only while some weapons are not owned yet). */
+  phase: 'opening_weapon' | 'opening_skill' | 'floor_clear' | 'weapon_unlock'
   floor: number
   drawsLeft: number
   picksRemaining: number // normally 1; becomes 2 when Boss double-pick activated
   isBossReward: boolean
   options: RogueDraftOption[]
-  rerollCount: number
-  freeRerollsLeft: number
-  adRerollUsed: boolean
+  /** Rewarded-video rerolls used on this 3-choice draw (cap: ROGUE_AD_REROLL_LIMIT). */
+  adRerollsUsed: number
   doubleUsedThisDraft: boolean
 }
 
+/** Level of weapons obtained after the opening pick (paid flagship privilege adds +1). */
+export const ROGUE_LATER_WEAPON_START_LV = 2
+/** Each 3-choice draw may be rerolled by rewarded video at most this many times (ad-free pass too). */
+export const ROGUE_AD_REROLL_LIMIT = 5
+/** Time-up extensions per tower run (rewarded video / ad-free pass) and the seconds each one adds. */
+export const ROGUE_REVIVE_LIMIT = 5
+export const ROGUE_REVIVE_SEC = 60
+/** Coins granted when a brand-new tower run starts (fills the charge bar right away). */
+export const ROGUE_START_COINS = 100
+/** RI_SLOW stops at this level (hazard slow is capped at 60%). */
+export const ROGUE_INF_SLOW_MAX = 5
+
+/** Charge bar: coins needed to go from `lv` to `lv + 1` (before the 点石成金 discount). */
+export function rogueChargeBaseReq(lv: number): number {
+  const l = Math.max(1, Math.floor(lv))
+  return Math.round((100 * Math.pow(1.35, l - 1)) / 5) * 5
+}
+/** Passive bonus per charge level above Lv1. */
+export const ROGUE_CHARGE_POWER_PER_LV = 0.04
+export const ROGUE_CHARGE_SPEED_PER_LV = 0.015
+export const ROGUE_CHARGE_SPEED_CAP = 0.3
+/** High-quality card weight bonus per charge level above Lv1. */
+export const ROGUE_CHARGE_QUALITY_PER_LV = 0.1
+
+/** Normalizes a persisted draft (incl. pre-1.0.10 saves that used coin rerolls). */
+export function normalizeRogueDraft(raw: any): RogueDraftState | null {
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.options)) return null
+  const d = JSON.parse(JSON.stringify(raw))
+  const used = Number(d.adRerollsUsed)
+  d.adRerollsUsed = Number.isFinite(used) ? Math.max(0, Math.min(ROGUE_AD_REROLL_LIMIT, Math.floor(used))) : d.adRerollUsed ? 1 : 0
+  delete d.adRerollUsed
+  delete d.rerollCount
+  delete d.freeRerollsLeft
+  d.doubleUsedThisDraft = Boolean(d.doubleUsedThisDraft)
+  return d as RogueDraftState
+}
+
+export interface RogueWeaponState {
+  lv: number
+  evo: boolean
+}
+
 export interface RogueBuildSnapshot {
+  /** Held weapon (kept for older readers such as the saves page). */
   weaponId: RogueWeaponId | null
   weaponLv: number
   weaponEvo: boolean
+  /** All owned weapons (1.0.10+). */
+  weapons?: Partial<Record<RogueWeaponId, RogueWeaponState>>
+  weaponOrder?: RogueWeaponId[]
   skills: Partial<Record<RogueSkillId, number>>
   bases: Partial<Record<RogueBaseId, number>>
   inf: Partial<Record<RogueInfId, number>>
+  chargeLv?: number
   paidMechaBonus: boolean
   paidStormBonus: boolean
 }
@@ -739,22 +786,101 @@ export interface RogueComputedStats {
   anchorRange: number
   anchorSlowMul: number // e.g. 0.4 means needle moves at 40% speed
   globalHazardSlowMul: number
-  freeRerollsPerFloor: number
+  /** Charge-bar requirement multiplier from 点石成金 (1 / 0.9 / 0.8). */
+  chargeReqMul: number
+  chargeLv: number
 }
 
 export class RogueBuild {
-  weaponId: RogueWeaponId | null = null
-  weaponLv = 0
-  weaponEvo = false
+  /** Owned weapons in acquisition order — all 6 can be owned; only the held one fires. */
+  weaponOrder: RogueWeaponId[] = []
+  weapons: Partial<Record<RogueWeaponId, RogueWeaponState>> = {}
+  activeWeapon: RogueWeaponId | null = null
   skills: Partial<Record<RogueSkillId, number>> = {}
   bases: Partial<Record<RogueBaseId, number>> = {}
   inf: Partial<Record<RogueInfId, number>> = {}
+  /** 金币充能条等级（Lv1 起）：每级被动火力/移速加成，并提高高品质卡出现概率。 */
+  chargeLv = 1
   paidMechaBonus = false
   paidStormBonus = false
 
   constructor(opts?: { paidMecha?: boolean; paidStorm?: boolean }) {
     this.paidMechaBonus = Boolean(opts?.paidMecha)
     this.paidStormBonus = Boolean(opts?.paidStorm)
+  }
+
+  // ---- Held-weapon accessors (most gameplay reads the held weapon through these) ----
+  get weaponId(): RogueWeaponId | null {
+    return this.activeWeapon
+  }
+
+  set weaponId(id: RogueWeaponId | null) {
+    if (!id) {
+      this.activeWeapon = null
+      return
+    }
+    this.ensureWeapon(id, 1)
+    this.activeWeapon = id
+  }
+
+  get weaponLv(): number {
+    return this.activeWeapon ? this.weaponLvOf(this.activeWeapon) : 0
+  }
+
+  set weaponLv(v: number) {
+    if (this.activeWeapon) this.ensureWeapon(this.activeWeapon, 1).lv = Math.max(1, Math.min(ROGUE_MAX_LV, Math.floor(v)))
+  }
+
+  get weaponEvo(): boolean {
+    return this.activeWeapon ? this.weaponEvoOf(this.activeWeapon) : false
+  }
+
+  set weaponEvo(v: boolean) {
+    if (this.activeWeapon) this.ensureWeapon(this.activeWeapon, 1).evo = Boolean(v)
+  }
+
+  weaponIds(): RogueWeaponId[] {
+    return this.weaponOrder.filter(id => (this.weapons[id]?.lv || 0) > 0)
+  }
+
+  ownsWeapon(id: string | null | undefined): boolean {
+    return Boolean(id && (this.weapons[id as RogueWeaponId]?.lv || 0) > 0)
+  }
+
+  weaponLvOf(id: RogueWeaponId): number {
+    return this.weapons[id]?.lv || 0
+  }
+
+  weaponEvoOf(id: RogueWeaponId): boolean {
+    return Boolean(this.weapons[id]?.evo)
+  }
+
+  unownedWeapons(): RogueWeaponDef[] {
+    return ROGUE_WEAPONS.filter(w => !this.ownsWeapon(w.id))
+  }
+
+  /** Switch the held weapon (only owned ones). */
+  switchWeapon(id: RogueWeaponId): boolean {
+    if (!this.ownsWeapon(id) || this.activeWeapon === id) return false
+    this.activeWeapon = id
+    return true
+  }
+
+  /** Starting level of a newly obtained weapon: first pick Lv1, later ones Lv2; paid flagship +1. */
+  startLvFor(id: RogueWeaponId): number {
+    const headStart = (id === 'RW_PLASMA' && this.paidMechaBonus) || (id === 'RW_VACUUM' && this.paidStormBonus)
+    const base = this.weaponIds().length === 0 ? 1 : ROGUE_LATER_WEAPON_START_LV
+    return Math.min(ROGUE_MAX_LV, base + (headStart ? 1 : 0))
+  }
+
+  private ensureWeapon(id: RogueWeaponId, startLv: number): RogueWeaponState {
+    let st = this.weapons[id]
+    if (!st || st.lv <= 0) {
+      st = { lv: Math.max(1, Math.min(ROGUE_MAX_LV, startLv)), evo: false }
+      this.weapons[id] = st
+      if (this.weaponOrder.indexOf(id) < 0) this.weaponOrder.push(id)
+    }
+    return st
   }
 
   skillIds(): RogueSkillId[] {
@@ -777,27 +903,29 @@ export class RogueBuild {
     return this.inf[id] || 0
   }
 
-  canEvolveWeapon(): boolean {
-    if (!this.weaponId || this.weaponEvo || this.weaponLv < ROGUE_MAX_LV) return false
-    const w = ROGUE_WEAPON_BY_ID[this.weaponId]
-    return this.skillLv(w.evoSkill) >= 1
+  canEvolveWeapon(id: RogueWeaponId | null = this.activeWeapon): boolean {
+    if (!id || !this.ownsWeapon(id) || this.weaponEvoOf(id) || this.weaponLvOf(id) < ROGUE_MAX_LV) return false
+    return this.skillLv(ROGUE_WEAPON_BY_ID[id].evoSkill) >= 1
   }
 
   applyOption(opt: RogueDraftOption) {
     if (opt.kind === 'weapon_pick') {
       const wid = opt.id as RogueWeaponId
-      this.weaponId = wid
-      // Paid ¥1.9 / Ad-Free weapon privilege: start at Lv2 when picking the matching flagship weapon
-      const headStart =
-        (wid === 'RW_PLASMA' && this.paidMechaBonus) ||
-        (wid === 'RW_VACUUM' && this.paidStormBonus)
-      this.weaponLv = headStart ? 2 : 1
-      this.weaponEvo = false
+      if (!ROGUE_WEAPON_BY_ID[wid] || this.ownsWeapon(wid)) return
+      // Paid ¥1.9 / Ad-Free weapon privilege: the matching flagship weapon starts one level higher.
+      this.ensureWeapon(wid, this.startLvFor(wid))
+      if (!this.activeWeapon) this.activeWeapon = wid
     } else if (opt.kind === 'weapon_up') {
-      this.weaponLv = Math.min(ROGUE_MAX_LV, Math.max(this.weaponLv + 1, opt.toLv))
+      const wid = (this.ownsWeapon(opt.id) ? opt.id : this.activeWeapon) as RogueWeaponId | null
+      if (!wid) return
+      const st = this.ensureWeapon(wid, 1)
+      st.lv = Math.min(ROGUE_MAX_LV, Math.max(st.lv + 1, opt.toLv))
     } else if (opt.kind === 'weapon_evo') {
-      this.weaponLv = ROGUE_MAX_LV
-      this.weaponEvo = true
+      const wid = (this.ownsWeapon(opt.id) ? opt.id : this.activeWeapon) as RogueWeaponId | null
+      if (!wid) return
+      const st = this.ensureWeapon(wid, ROGUE_MAX_LV)
+      st.lv = ROGUE_MAX_LV
+      st.evo = true
     } else if (opt.kind === 'skill') {
       const sid = opt.id as RogueSkillId
       this.skills[sid] = Math.min(ROGUE_MAX_LV, (this.skills[sid] || 0) + 1)
@@ -849,7 +977,8 @@ export class RogueBuild {
     // Weapon Lv1->Lv6 base curve: 1.0 -> 1.22 -> 1.50 -> 1.80 -> 2.15 -> 2.55 (EVO -> 3.45)
     const wCurve = [1.0, 1.22, 1.50, 1.80, 2.15, 2.55][wLv - 1] * (evo ? 1.38 : 1.0)
     const hasteBonus = [0, 0.10, 0.20, 0.30, 0.40, 0.50, 0.62][hasteLv]
-    const rateMul = wCurve * (1 + hasteBonus) * (1 + infPower * 0.08)
+    const chargeBonus = Math.max(0, this.chargeLv - 1)
+    const rateMul = wCurve * (1 + hasteBonus) * (1 + infPower * 0.08) * (1 + chargeBonus * ROGUE_CHARGE_POWER_PER_LV)
 
     const wRadCurve = [1.0, 1.10, 1.22, 1.32, 1.44, 1.56][wLv - 1] * (evo ? 1.15 : 1.0)
     const wideBonus = [0, 0.10, 0.19, 0.28, 0.37, 0.46, 0.56][wideLv]
@@ -883,7 +1012,7 @@ export class RogueBuild {
     let scorchSec = [0, 5, 7, 9, 11, 13, 16][scorchLv]
     if (wid === 'RW_INCIN' && wLv >= 6) scorchSec = Math.max(scorchSec, evo ? 30 : 8)
 
-    const moveSpeedMul = 1 + [0, 0.08, 0.15, 0.22, 0.28, 0.34, 0.40][sprintLv]
+    const moveSpeedMul = (1 + [0, 0.08, 0.15, 0.22, 0.28, 0.34, 0.40][sprintLv]) * (1 + Math.min(ROGUE_CHARGE_SPEED_CAP, chargeBonus * ROGUE_CHARGE_SPEED_PER_LV))
     const staminaBonusSec = staminaLv * 1.2
     const staminaRegenMul = 1 + staminaLv * 0.18
     const jetpackFuelSec = jetpackLv >= 2 ? [0, 0, 2.5, 3.5, 4.5, 5.5, 7.0][jetpackLv] : 0
@@ -902,7 +1031,7 @@ export class RogueBuild {
     const anchorRange = anchorLv > 0 ? [0, 5, 7, 9, 11, 13, 16][anchorLv] : 0
     const anchorSlowMul = anchorLv > 0 ? [1, 0.70, 0.58, 0.46, 0.35, 0.25, 0.15][anchorLv] : 1
     const globalHazardSlowMul = Math.max(0.40, 1 - infSlow * 0.12)
-    const freeRerollsPerFloor = midasLv >= 6 ? 2 : midasLv >= 3 ? 1 : 0
+    const chargeReqMul = midasLv >= 6 ? 0.8 : midasLv >= 3 ? 0.9 : 1
 
     return {
       weaponDef: w,
@@ -954,7 +1083,8 @@ export class RogueBuild {
       anchorRange,
       anchorSlowMul,
       globalHazardSlowMul,
-      freeRerollsPerFloor,
+      chargeReqMul,
+      chargeLv: this.chargeLv,
     }
   }
 
@@ -967,33 +1097,13 @@ export class RogueBuild {
       const j = rng.int(0, i)
       const t = pool[i]; pool[i] = pool[j]; pool[j] = t
     }
-    return pool.slice(0, 3).map((w, idx) => {
-      const headStart =
-        (w.id === 'RW_PLASMA' && this.paidMechaBonus) ||
-        (w.id === 'RW_VACUUM' && this.paidStormBonus)
-      const startLv = headStart ? 2 : 1
-      return {
-        uid: `wp_${w.id}_${idx}`,
-        kind: 'weapon_pick',
-        id: w.id,
-        name: w.name,
-        icon: w.icon,
-        imgIcon: w.imgIcon,
-        rarity: headStart ? 'epic' : 'rare',
-        fromLv: 0,
-        toLv: startLv,
-        maxLv: ROGUE_MAX_LV,
-        badge: headStart ? `神器特权 · Lv${startLv}起步` : `初始武器 · ${w.tag}`,
-        desc: w.summary,
-        subDesc: `配对超武钥匙：「${ROGUE_SKILL_BY_ID[w.evoSkill].name}」→ ${w.evoName}`,
-      }
-    })
+    return pool.slice(0, 3).map((w, idx) => this.newWeaponOption(w, idx))
   }
 
   private skillOption(s: RogueSkillDef): RogueDraftOption {
     const cur = this.skillLv(s.id)
     const next = Math.min(ROGUE_MAX_LV, cur + 1)
-    const paired = Boolean(this.weaponId && s.pairsWith === this.weaponId)
+    const paired = Boolean(s.pairsWith && this.ownsWeapon(s.pairsWith))
     return {
       uid: `sk_${s.id}_${next}`,
       kind: 'skill',
@@ -1007,7 +1117,7 @@ export class RogueBuild {
       maxLv: ROGUE_MAX_LV,
       badge: paired ? `超武钥匙 · Lv${cur}→${next}` : cur === 0 ? '新流派技能' : `技能升星 · Lv${cur}→${next}`,
       desc: s.levelDesc[next - 1],
-      subDesc: paired && this.weaponId ? `配合「${ROGUE_WEAPON_BY_ID[this.weaponId].name} Lv6」可进化超武` : s.summary,
+      subDesc: paired && s.pairsWith ? `配合「${ROGUE_WEAPON_BY_ID[s.pairsWith].name} Lv6」可进化超武` : s.summary,
     }
   }
 
@@ -1032,28 +1142,34 @@ export class RogueBuild {
     }
   }
 
-  private weaponUpgradeOption(): RogueDraftOption | null {
-    if (!this.weaponId) return null
-    const w = ROGUE_WEAPON_BY_ID[this.weaponId]
-    if (this.canEvolveWeapon()) {
-      return {
-        uid: `wevo_${w.id}`,
-        kind: 'weapon_evo',
-        id: w.id,
-        name: w.evoName,
-        icon: w.icon,
-        imgIcon: w.imgIcon,
-        rarity: 'legend',
-        fromLv: ROGUE_MAX_LV,
-        toLv: ROGUE_MAX_LV,
-        maxLv: ROGUE_MAX_LV,
-        badge: '✨ 超武终极进化',
-        desc: w.evoDesc,
-        subDesc: `由「${w.name} Lv6」+「${ROGUE_SKILL_BY_ID[w.evoSkill].name}」融合进化`,
-      }
+  /** Super-evolution card for an owned Lv6 weapon whose key skill is owned. */
+  private weaponEvoOption(id: RogueWeaponId): RogueDraftOption {
+    const w = ROGUE_WEAPON_BY_ID[id]
+    return {
+      uid: `wevo_${w.id}`,
+      kind: 'weapon_evo',
+      id: w.id,
+      name: w.evoName,
+      icon: w.icon,
+      imgIcon: w.imgIcon,
+      rarity: 'legend',
+      fromLv: ROGUE_MAX_LV,
+      toLv: ROGUE_MAX_LV,
+      maxLv: ROGUE_MAX_LV,
+      badge: '✨ 超武终极进化',
+      desc: w.evoDesc,
+      subDesc: `由「${w.name} Lv6」+「${ROGUE_SKILL_BY_ID[w.evoSkill].name}」融合进化`,
     }
-    if (this.weaponLv >= ROGUE_MAX_LV) return null
-    const next = this.weaponLv + 1
+  }
+
+  /** +1 level card for a specific owned weapon (null when maxed / not owned). */
+  weaponLevelOption(id: RogueWeaponId): RogueDraftOption | null {
+    if (!this.ownsWeapon(id)) return null
+    const w = ROGUE_WEAPON_BY_ID[id]
+    const cur = this.weaponLvOf(id)
+    if (cur >= ROGUE_MAX_LV) return null
+    const next = cur + 1
+    const held = this.activeWeapon === id
     return {
       uid: `wup_${w.id}_${next}`,
       kind: 'weapon_up',
@@ -1062,13 +1178,50 @@ export class RogueBuild {
       icon: w.icon,
       imgIcon: w.imgIcon,
       rarity: next === 3 || next === 6 ? 'epic' : 'rare',
-      fromLv: this.weaponLv,
+      fromLv: cur,
       toLv: next,
       maxLv: ROGUE_MAX_LV,
-      badge: `武器升级 · Lv${this.weaponLv}→${next}`,
+      badge: `武器升级 · Lv${cur}→${next}${this.weaponIds().length > 1 ? (held ? ' · 手持' : ' · 备用') : ''}`,
       desc: w.levelDesc[next - 1],
       subDesc: next === ROGUE_MAX_LV ? `满级后配合「${ROGUE_SKILL_BY_ID[w.evoSkill].name}」即可进化超武！` : w.tag,
     }
+  }
+
+  /** Card for obtaining a weapon not owned yet. */
+  newWeaponOption(w: RogueWeaponDef, idx = 0): RogueDraftOption {
+    const first = this.weaponIds().length === 0
+    const startLv = this.startLvFor(w.id)
+    const headStart = (w.id === 'RW_PLASMA' && this.paidMechaBonus) || (w.id === 'RW_VACUUM' && this.paidStormBonus)
+    return {
+      uid: `wp_${w.id}_${idx}`,
+      kind: 'weapon_pick',
+      id: w.id,
+      name: w.name,
+      icon: w.icon,
+      imgIcon: w.imgIcon,
+      rarity: headStart ? 'epic' : 'rare',
+      fromLv: 0,
+      toLv: startLv,
+      maxLv: ROGUE_MAX_LV,
+      badge: first
+        ? (headStart ? `神器特权 · Lv${startLv}起步` : `初始武器 · ${w.tag}`)
+        : `新武器 · Lv${startLv}起步 · ${headStart ? '神器特权' : w.tag}`,
+      desc: w.summary,
+      subDesc: first
+        ? `配对超武钥匙：「${ROGUE_SKILL_BY_ID[w.evoSkill].name}」→ ${w.evoName}`
+        : `加入武器栏，可随时切换 · 超武钥匙「${ROGUE_SKILL_BY_ID[w.evoSkill].name}」`,
+    }
+  }
+
+  /** Boss reward「新武器三选一」: up to 3 weapons not owned yet. */
+  makeNewWeaponOptions(seed: number): RogueDraftOption[] {
+    const rng = new RNG(seed)
+    const pool = [...this.unownedWeapons()]
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = rng.int(0, i)
+      const t = pool[i]; pool[i] = pool[j]; pool[j] = t
+    }
+    return pool.slice(0, 3).map((w, idx) => this.newWeaponOption(w, idx))
   }
 
   makeOpeningSkillOptions(seed: number): RogueDraftOption[] {
@@ -1099,87 +1252,101 @@ export class RogueBuild {
     return out
   }
 
+  /** High-quality card: super evolution, a new weapon, or an epic/legend card. */
+  static isPremium(opt: RogueDraftOption): boolean {
+    return opt.kind === 'weapon_evo' || opt.kind === 'weapon_pick' || opt.rarity === 'epic' || opt.rarity === 'legend'
+  }
+
+  /** Every card that may show up in a floor-clear 3-choice, with its draw weight. */
+  growthPool(floor: number): { opt: RogueDraftOption; w: number }[] {
+    const pool: { opt: RogueDraftOption; w: number }[] = []
+    const owned = this.weaponIds()
+    // Weapons: super evolution > held weapon level > backup weapon level; new weapons from Floor 2
+    for (const id of owned) {
+      if (this.canEvolveWeapon(id)) pool.push({ opt: this.weaponEvoOption(id), w: 12 })
+      else {
+        const up = this.weaponLevelOption(id)
+        if (up) pool.push({ opt: up, w: id === this.activeWeapon ? 4 : 2 })
+      }
+    }
+    if (floor >= 2 && owned.length > 0) {
+      this.unownedWeapons().forEach((w, i) => pool.push({ opt: this.newWeaponOption(w, i), w: 0.3 }))
+    }
+    // Skills (5 slots; evo keys only for unlocked weapons)
+    const slotsFull = this.skillIds().length >= ROGUE_SKILL_SLOTS
+    for (const sk of ROGUE_SKILLS) {
+      const lv = this.skillLv(sk.id)
+      if (lv >= ROGUE_MAX_LV || !this.skillUnlocked(sk) || (slotsFull && lv === 0)) continue
+      const keyFor = owned.find(id => ROGUE_WEAPON_BY_ID[id].evoSkill === sk.id)
+      const w = keyFor && lv === 0 && this.weaponLvOf(keyFor) >= 4 ? 3 : lv > 0 ? 1.6 : 1
+      pool.push({ opt: this.skillOption(sk), w })
+    }
+    // Attributes / needle-finding talents
+    const noFinder = this.baseLv('RB_DETECTOR') === 0 && this.baseLv('RB_NEEDLE_EYE') === 0
+    for (const b of ROGUE_BASES) {
+      const lv = this.baseLv(b.id)
+      if (lv >= ROGUE_MAX_LV) continue
+      let w = lv > 0 ? 1.2 : 1
+      if (noFinder && floor >= 2 && floor <= 4 && (b.id === 'RB_DETECTOR' || b.id === 'RB_NEEDLE_EYE')) w = 2
+      if (b.id === 'RB_ANCHOR' && lv === 0 && floor >= 6) w = 1.6
+      pool.push({ opt: this.baseOption(b), w })
+    }
+    // Higher charge level → high-quality cards show up more often
+    const qMul = 1 + Math.max(0, this.chargeLv - 1) * ROGUE_CHARGE_QUALITY_PER_LV
+    for (const e of pool) if (RogueBuild.isPremium(e.opt)) e.w *= qMul
+    return pool
+  }
+
+  /**
+   * Floor-clear 3-choice: one shared random pool of weapons, skills and attributes (weighted).
+   * Boss floors guarantee at least one high-quality card.
+   */
   makeGrowthOptions(floor: number, seed: number, isBossReward = false): RogueDraftOption[] {
     const rng = new RNG(seed)
+    const pool = this.growthPool(floor)
     const out: RogueDraftOption[] = []
     const used = new Set<string>()
-
-    const ownedSkills = this.skillIds()
-    const slotsFull = ownedSkills.length >= ROGUE_SKILL_SLOTS
-    const upgradableSkills = ROGUE_SKILLS.filter(s => {
-      const lv = this.skillLv(s.id)
-      if (lv >= ROGUE_MAX_LV) return false
-      return slotsFull ? lv > 0 : true
-    })
-    const upgradableBases = ROGUE_BASES.filter(b => this.baseLv(b.id) < ROGUE_MAX_LV)
-
-    // ---- Slot A: Weapon EVO / Weapon Upgrade / Boss guaranteed Evo-Key ----
-    const wUp = this.weaponUpgradeOption()
-    const shouldOfferWeapon = wUp && (this.canEvolveWeapon() || isBossReward || rng.float() < 0.72)
-    if (shouldOfferWeapon && wUp) {
-      out.push(wUp)
-      used.add(wUp.id)
-    } else if (upgradableSkills.length > 0) {
-      // Favor already-owned skills or weapon's evo-key skill
-      const ownedUp = upgradableSkills.filter(s => this.skillLv(s.id) > 0)
-      const pickPool = ownedUp.length > 0 && rng.float() < 0.7 ? ownedUp : upgradableSkills
-      const s = pickPool[rng.int(0, pickPool.length - 1)]
-      out.push(this.skillOption(s))
-      used.add(s.id)
+    const draw = (cands: { opt: RogueDraftOption; w: number }[]): RogueDraftOption | null => {
+      const live = cands.filter(e => !used.has(e.opt.id))
+      const total = live.reduce((t, e) => t + e.w, 0)
+      if (live.length === 0 || total <= 0) return null
+      let r = rng.float() * total
+      for (const e of live) {
+        r -= e.w
+        if (r <= 0) return e.opt
+      }
+      return live[live.length - 1].opt
     }
-
-    // ---- Slot B: Synergy Skill (prefer weapon's evo-key if weapon Lv >= 4 and missing) ----
-    const wDef = this.weaponId ? ROGUE_WEAPON_BY_ID[this.weaponId] : null
-    const evoKeyMissing = wDef && this.weaponLv >= 4 && this.skillLv(wDef.evoSkill) === 0 && !slotsFull
-    if (evoKeyMissing && wDef && !used.has(wDef.evoSkill)) {
-      out.push(this.skillOption(ROGUE_SKILL_BY_ID[wDef.evoSkill]))
-      used.add(wDef.evoSkill)
-    } else {
-      const candB = upgradableSkills.filter(s => !used.has(s.id))
-      if (candB.length > 0) {
-        const ownedB = candB.filter(s => this.skillLv(s.id) > 0)
-        const poolB = ownedB.length > 0 && rng.float() < 0.55 ? ownedB : candB
-        const s = poolB[rng.int(0, poolB.length - 1)]
-        out.push(this.skillOption(s))
-        used.add(s.id)
+    if (isBossReward) {
+      // No premium card left in the pool (late game): an infinite breakthrough keeps the guarantee.
+      const prem = draw(pool.filter(e => RogueBuild.isPremium(e.opt))) ?? this.infiniteOption()
+      if (prem) {
+        out.push({ ...prem, badge: `👑 Boss 保底 · ${prem.badge}` })
+        used.add(prem.id)
       }
     }
-
-    // ---- Slot C: Base Attribute / Needle-Finding Talent (boost detector/needle on Floor 2-3 & anchor on Floor 6+) ----
-    const candC = upgradableBases.filter(b => !used.has(b.id))
-    if (candC.length > 0) {
-      let chosen: RogueBaseDef | null = null
-      if (floor >= 2 && floor <= 4 && this.baseLv('RB_DETECTOR') === 0 && this.baseLv('RB_NEEDLE_EYE') === 0 && rng.float() < 0.65) {
-        chosen = rng.float() < 0.6 ? ROGUE_BASE_BY_ID.RB_DETECTOR : ROGUE_BASE_BY_ID.RB_NEEDLE_EYE
-      } else if (floor >= 6 && this.baseLv('RB_ANCHOR') === 0 && rng.float() < 0.45) {
-        chosen = ROGUE_BASE_BY_ID.RB_ANCHOR
-      }
-      if (!chosen || used.has(chosen.id) || this.baseLv(chosen.id) >= ROGUE_MAX_LV) {
-        chosen = candC[rng.int(0, candC.length - 1)]
-      }
-      out.push(this.baseOption(chosen))
-      used.add(chosen.id)
+    while (out.length < 3) {
+      const o = draw(pool)
+      if (!o) break
+      out.push(o)
+      used.add(o.id)
     }
-
-    // Fill any remaining slots up to 3 (fallback to other upgradable skills/bases, then Infinite Breakthrough cards)
-    const fallbackPools: RogueDraftOption[] = [
-      ...(wUp && !used.has(wUp.id) ? [wUp] : []),
-      ...upgradableSkills.filter(s => !used.has(s.id)).map(s => this.skillOption(s)),
-      ...upgradableBases.filter(b => !used.has(b.id)).map(b => this.baseOption(b)),
-    ]
-    while (out.length < 3 && fallbackPools.length > 0) {
-      const idx = rng.int(0, fallbackPools.length - 1)
-      const item = fallbackPools.splice(idx, 1)[0]
-      if (!used.has(item.id)) {
-        out.push(item)
-        used.add(item.id)
-      }
+    // Everything maxed: infinite breakthroughs fill the remaining places
+    while (out.length < 3) {
+      const inf = this.infiniteOption(used)
+      if (!inf) break
+      out.push(inf)
+      used.add(inf.id)
     }
+    return out
+  }
+
+  /** Next infinite-breakthrough card not in `used` (RI_SLOW stops at its cap). */
+  private infiniteOption(used: Set<string> = new Set()): RogueDraftOption | null {
     for (const inf of ROGUE_INF_CARDS) {
-      if (out.length >= 3) break
-      if (used.has(inf.id)) continue
+      if (used.has(inf.id) || !this.infUpgradeable(inf.id)) continue
       const cur = this.infLv(inf.id)
-      out.push({
+      return {
         uid: `inf_${inf.id}_${cur + 1}`,
         kind: 'infinite',
         id: inf.id,
@@ -1191,20 +1358,56 @@ export class RogueBuild {
         maxLv: 99,
         badge: `无限突破 · +${cur + 1}`,
         desc: inf.desc,
-      })
-      used.add(inf.id)
+      }
     }
-    return out
+    return null
+  }
+
+  private infUpgradeable(id: RogueInfId): boolean {
+    return id !== 'RI_SLOW' || this.infLv(id) < ROGUE_INF_SLOW_MAX
+  }
+
+  /** Evo-key skills only appear once their paired weapon is unlocked. */
+  skillUnlocked(s: RogueSkillDef): boolean {
+    const keyOf = ROGUE_WEAPONS.find(w => w.evoSkill === s.id)
+    return !keyOf || this.ownsWeapon(keyOf.id) || this.skillLv(s.id) > 0
+  }
+
+  // ==================== 金币充能条 ====================
+
+  /** Coins needed for the next charge level (点石成金 lowers it). */
+  chargeReq(): number {
+    const mul = this.computeStats().chargeReqMul
+    return Math.max(5, Math.round((rogueChargeBaseReq(this.chargeLv) * mul) / 5) * 5)
+  }
+
+  /** Feeds coins into the charge bar: every full bar consumes its cost and raises the level. */
+  chargeUp(balance: number): { gained: number; left: number } {
+    let left = Math.max(0, Math.floor(balance))
+    let gained = 0
+    for (let guard = 0; guard < 200; guard++) {
+      const req = this.chargeReq()
+      if (left < req) break
+      left -= req
+      this.chargeLv += 1
+      gained += 1
+    }
+    return { gained, left }
   }
 
   snapshot(): RogueBuildSnapshot {
+    const weapons: Partial<Record<RogueWeaponId, RogueWeaponState>> = {}
+    for (const id of this.weaponIds()) weapons[id] = { lv: this.weaponLvOf(id), evo: this.weaponEvoOf(id) }
     return {
       weaponId: this.weaponId,
       weaponLv: this.weaponLv,
       weaponEvo: this.weaponEvo,
+      weapons,
+      weaponOrder: this.weaponIds(),
       skills: { ...this.skills },
       bases: { ...this.bases },
       inf: { ...this.inf },
+      chargeLv: this.chargeLv,
       paidMechaBonus: this.paidMechaBonus,
       paidStormBonus: this.paidStormBonus,
     }
@@ -1216,7 +1419,23 @@ export class RogueBuild {
       paidStorm: Boolean(snap?.paidStormBonus),
     })
     if (!snap || typeof snap !== 'object') return b
-    if (snap.weaponId && ROGUE_WEAPON_BY_ID[snap.weaponId]) {
+    b.chargeLv = Math.max(1, Math.floor(Number(snap.chargeLv) || 1))
+    if (snap.weapons && typeof snap.weapons === 'object') {
+      const order = [
+        ...(Array.isArray(snap.weaponOrder) ? snap.weaponOrder : []),
+        ...(Object.keys(snap.weapons) as RogueWeaponId[]),
+      ]
+      for (const id of order) {
+        const ws = snap.weapons[id]
+        if (!ROGUE_WEAPON_BY_ID[id] || !ws || b.ownsWeapon(id)) continue
+        const lv = Math.max(0, Math.min(ROGUE_MAX_LV, Math.floor(Number(ws.lv) || 0)))
+        if (lv <= 0) continue
+        b.weapons[id] = { lv, evo: Boolean(ws.evo) && lv >= ROGUE_MAX_LV }
+        b.weaponOrder.push(id)
+      }
+      b.activeWeapon = snap.weaponId && b.ownsWeapon(snap.weaponId) ? snap.weaponId : b.weaponOrder[0] || null
+    } else if (snap.weaponId && ROGUE_WEAPON_BY_ID[snap.weaponId]) {
+      // Pre-1.0.10 single-weapon save
       b.weaponId = snap.weaponId
       b.weaponLv = Math.max(1, Math.min(ROGUE_MAX_LV, Math.floor(Number(snap.weaponLv) || 1)))
       b.weaponEvo = Boolean(snap.weaponEvo)

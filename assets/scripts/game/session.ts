@@ -1,6 +1,6 @@
 import {
   AUTOSAVE_SEC, BOOM_CFG, HAY_CFG, LEVELS, LOGIC_HZ, MAX_FRAME_DT, PLAYER_CFG,
-  SKILL_TREE, STAND_CFG, STEP_SEC, VENUES,
+  SKILL_TREE, STAND_CFG, STEP_SEC, TOOL_SWITCH_SEC, VENUES,
   type Aabb6, type LevelConfig, type Point3, type VenueConfig,
 } from './config'
 import {
@@ -21,7 +21,7 @@ import {
   applyDailyStart, DAILY_MUTATOR_BY_ID, StormSystem, TreasureHunt,
   type DailyState, type DetectorSignal,
 } from './storm_season'
-import { RogueBuild, type RogueComputedStats } from './rogue_cards'
+import { RogueBuild, type RogueComputedStats, type RogueWeaponId } from './rogue_cards'
 import { RogueFloorRuntime, type RogueFloorSpec } from './rogue_tower'
 import type { DurableAdState } from '../Ads'
 
@@ -816,6 +816,17 @@ export class GameSession {
       this.events.push({ type: 'ToolPurchased', toolId: id, cost: res.cost, level: res.level })
     }
     return res
+  }
+
+  /** 海草塔：switch the held weapon among owned ones (plays the normal tool-switch delay). */
+  switchRogueWeapon(id: string): boolean {
+    if (!this.rogue || !this.rogue.build.switchWeapon(id as RogueWeaponId)) return false
+    // Keep the remaining fire cooldown: switching back and forth must not bypass the fire rate.
+    this.tools.switchTimer = TOOL_SWITCH_SEC
+    this.tools.carry = 0
+    this.rogue.activeBeam = null
+    this.wantSave = true
+    return true
   }
 
   equip(id: string): boolean {

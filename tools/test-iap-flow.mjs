@@ -42,7 +42,7 @@ const compiled = await build({
   plugins: [{
     name: 'engine-boundaries',
     setup(builder) {
-      builder.onResolve({ filter: /^(cc|\.\/World|\.\/Sfx|\.\/ui\/DomUi)$/ }, args => ({
+      builder.onResolve({ filter: /^(cc|\.\/World|\.\/Sfx|\.\/ui\/DomUi|\.\/ui\/dom-env|\.\/ui\/MiniDomLayer)$/ }, args => ({
         path: args.path,
         namespace: 'engine-boundary',
       }))
@@ -59,6 +59,10 @@ const compiled = await build({
           ? 'export class World {}'
           : args.path === './Sfx'
           ? 'export class Sfx {}'
+          : args.path === './ui/dom-env'
+          ? 'export const useMiniDom = false; export function getMiniDom() { return null }'
+          : args.path === './ui/MiniDomLayer'
+          ? 'export class MiniDomLayer {}'
           : 'export class DomUi {}',
       }))
     },
