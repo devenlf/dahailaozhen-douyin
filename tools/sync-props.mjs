@@ -3,9 +3,10 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { MeshoptSimplifier } from 'meshoptimizer'
+import { makerRoot } from './maker-project.mjs'
 
 const project = fileURLToPath(new URL('../', import.meta.url))
-const source = join(project, '../大海捞针/game/assets')
+const source = join(makerRoot, 'assets')
 const output = join(project, 'assets/resources/props')
 const sizes = [4, 4, 8, 12, 16, 4, 4]
 await MeshoptSimplifier.ready

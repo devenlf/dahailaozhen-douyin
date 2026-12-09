@@ -3,8 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { build } from 'esbuild'
-
-const makerDir = existsSync(resolve('../大海捞针/game')) ? resolve('../大海捞针/game') : resolve('../game')
+import { makerRoot as makerDir } from './maker-project.mjs'
 
 const bundle = await build({
   stdin: {

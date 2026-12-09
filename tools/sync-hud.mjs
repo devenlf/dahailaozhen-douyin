@@ -2,8 +2,9 @@ import { execFileSync } from 'node:child_process'
 import { mkdir } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
+import { makerRoot } from './maker-project.mjs'
 
-const source = fileURLToPath(new URL('../../大海捞针/game/assets/Textures/UI/', import.meta.url))
+const source = join(makerRoot, 'assets/Textures/UI')
 const hudOut = fileURLToPath(new URL('../assets/resources/hud/', import.meta.url))
 const uiOut = fileURLToPath(new URL('../static-ui/', import.meta.url))
 await mkdir(hudOut, { recursive: true })
