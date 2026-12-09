@@ -3,6 +3,7 @@ import {
   resources, Texture2D, utils, Vec3, primitives,
 } from 'cc'
 import { VIEW_MODEL_SCALE, type Point3 } from './game/config'
+import { ROGUE_WEAPON_BY_ID } from './game/rogue_cards'
 import type { GameSession } from './game/session'
 import { animateVacuum, buildVacuumMeshes, mountVacuum, VortexFx, type VacuumRig } from './VacuumModel'
 
@@ -1320,7 +1321,9 @@ export class Props {
     this.chaffBatch.begin(this.camera)
 
     if (firing && hold.jet) {
-      const scaleR = 1 + 0.08 * toolDef.flameLevel
+      const scaleR = toolDef.rogueKind === 'wind'
+        ? toolDef.radiusM / ROGUE_WEAPON_BY_ID.RW_VACUUM.baseRadius
+        : 1 + 0.08 * toolDef.flameLevel
       const [ex, ey, ez] = run.player.eye()
       const [fx, fy, fz] = run.player.forward()
       if (run.aim) this.jetMainVec.set(run.aim.x, run.aim.y, -run.aim.z)

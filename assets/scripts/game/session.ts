@@ -170,6 +170,7 @@ export class GameSession {
     age: number; maxAge: number
     armTime: number; armDuration: number
     blastR: number
+    rogueStats?: RogueComputedStats
   }[] = []
 
   countdown: {
@@ -544,12 +545,14 @@ export class GameSession {
     nx: number, ny: number, nz: number,
     blastR: number,
     fallbackIdx?: number,
+    armDuration = PLASMA_ARM_SEC,
+    rogueStats?: RogueComputedStats,
   ) {
     // Anchor the overload core slightly above/outside the hay surface so straw never buries it
     const lx = hitX + nx * 0.28
     const ly = Math.max(0.36, hitY + Math.max(0.28, ny) * 0.34)
     const lz = hitZ + nz * 0.28
-    this.clear(hitX, hitY, hitZ, 0.58, 22, fallbackIdx, 'fire', 0, 1, 0)
+    this.clear(hitX, hitY, hitZ, 0.58, 22, fallbackIdx, 'fire', 0, 1, 0, rogueStats?.hardHayMul)
     this.events.push({
       type: 'PlasmaLatched',
       x: lx, y: ly, z: lz,
@@ -563,13 +566,13 @@ export class GameSession {
       px: lx, py: ly, pz: lz,
       bx: hitX, by: hitY, bz: hitZ,
       vx: 0, vy: 0, vz: 0,
-      age: 0, maxAge: PLASMA_ARM_SEC,
-      armTime: 0, armDuration: PLASMA_ARM_SEC,
-      blastR,
+      age: 0, maxAge: armDuration,
+      armTime: 0, armDuration,
+      blastR, rogueStats,
     }
   }
 
-  private detonatePlasmaOrb(cx: number, cy: number, cz: number, blastR: number, fxX = cx, fxY = cy, fxZ = cz) {
+  private detonatePlasmaOrb(cx: number, cy: number, cz: number, blastR: number, fxX = cx, fxY = cy, fxZ = cz, st?: RogueComputedStats) {
     if (this.escape) {
       const hit = this.grid.raycast(cx, cy + 0.5, cz, 0, -1, 0, 1.5)
       if (hit) this.escape.registerHit(hit)
@@ -580,12 +583,14 @@ export class GameSession {
         this.monster.fireStep(1.2, true, cx, cy, cz, (-0.4 - cx) / (wd || 1), (5.1 - cy) / (wd || 1), (0 - cz) / (wd || 1), blastR + 2)
       }
     }
+    // Tower orbs are the weapon’s primary attack. Classic mecha uses a separate bonus shot.
+    const mainPower = st ? 6 : 1
     this.plasmaBlasting = true
     let rOuter: { removed: number }, rInner: { removed: number }, rTop: { removed: number }
     try {
-      rOuter = this.clear(cx, cy, cz, blastR, 140, undefined, 'blast', 0, 1, 0)
-      rInner = this.clear(cx, Math.max(0.1, cy - 0.14), cz, blastR * 0.74, 160, undefined, 'blast', 0, 1, 0)
-      rTop = this.clear(cx, cy + 0.22, cz, blastR * 0.84, 110, undefined, 'blast', 0, 1, 0)
+      rOuter = this.clear(cx, cy, cz, blastR, 140 * mainPower, undefined, 'blast', 0, 1, 0, st?.hardHayMul)
+      rInner = this.clear(cx, Math.max(0.1, cy - 0.14), cz, blastR * 0.74, 160 * mainPower, undefined, 'blast', 0, 1, 0, st?.hardHayMul)
+      rTop = this.clear(cx, cy + 0.22, cz, blastR * 0.84, 110 * mainPower, undefined, 'blast', 0, 1, 0, st?.hardHayMul)
     } finally {
       this.plasmaBlasting = false
     }
@@ -594,8 +599,7 @@ export class GameSession {
         this.openCrate(cr)
       }
     }
-    if (this.rogue) {
-      const st = this.rogue.build.computeStats()
+    if (this.rogue && st) {
       this.rogue.damageRollingHayNear(cx, cz, blastR * 1.25, 80 * st.rateMul, this, st, e => this.events.push(e))
       if (this.rogue.bossShellHp > 0 && Math.hypot(cx - this.needle.x, cz - this.needle.z) <= blastR + 1.1) {
         this.rogue.damageBossShell(55 * st.hardHayMul, e => this.events.push(e))
@@ -605,7 +609,7 @@ export class GameSession {
         for (const ang of [0, Math.PI]) {
           const sx = cx + Math.cos(ang) * blastR * 0.9
           const sz = cz + Math.sin(ang) * blastR * 0.9
-          this.clear(sx, cy, sz, blastR * 0.52, 65, undefined, 'blast', 0, 1, 0)
+          this.clear(sx, cy, sz, blastR * 0.52, 65, undefined, 'blast', 0, 1, 0, st.hardHayMul)
         }
       }
       if (st.weaponDef.id === 'RW_PLASMA' && st.weaponLv >= 6) {
@@ -636,7 +640,7 @@ export class GameSession {
         o.armTime += dt
         if (o.armTime >= o.armDuration) {
           this.plasmaOrbs.splice(i, 1)
-          this.detonatePlasmaOrb(o.bx, o.by, o.bz, o.blastR, o.x, o.y, o.z)
+          this.detonatePlasmaOrb(o.bx, o.by, o.bz, o.blastR, o.x, o.y, o.z, o.rogueStats)
         }
         continue
       }
@@ -676,7 +680,7 @@ export class GameSession {
           hitInfo.x, hitInfo.y, hitInfo.z,
           hitInfo.nx, hitInfo.ny, hitInfo.nz,
           o.blastR,
-          hitInfo.idx,
+          hitInfo.idx, o.armDuration, o.rogueStats,
         )
         this.plasmaOrbs[i] = latched
       } else {
@@ -824,6 +828,7 @@ export class GameSession {
     // Keep the remaining fire cooldown: switching back and forth must not bypass the fire rate.
     this.tools.switchTimer = TOOL_SWITCH_SEC
     this.tools.carry = 0
+    this.tools.firing = false
     this.rogue.activeBeam = null
     this.wantSave = true
     return true
@@ -907,11 +912,11 @@ export class GameSession {
     }
   }
 
-  clear(cx: number, cy: number, cz: number, r: number, ticks: number, fallbackIdx: number | undefined, src: string, dx = 0, dy = -1, dz = 0): { removed: number; reach: number } {
+  clear(cx: number, cy: number, cz: number, r: number, ticks: number, fallbackIdx: number | undefined, src: string, dx = 0, dy = -1, dz = 0, sourceHardHayMul?: number): { removed: number; reach: number } {
     if (ticks <= 0) return { removed: 0, reach: 0 }
     if (this.rogue && this.rogue.spec.hardMul > 1.0) {
-      const st = this.rogue.build.computeStats()
-      const effHard = Math.max(1.0, this.rogue.spec.hardMul / st.hardHayMul)
+      const hardHayMul = sourceHardHayMul ?? this.rogue.build.computeStats().hardHayMul
+      const effHard = Math.max(1.0, this.rogue.spec.hardMul / hardHayMul)
       ticks = Math.max(1, Math.round(ticks / effHard))
     }
     let bodyRemoved = 0, bodyReward = 0
@@ -1101,9 +1106,13 @@ export class GameSession {
     firePressed: boolean,
     tool: EffectiveToolDef,
   ) {
+    this.tools.switchTimer = Math.max(0, this.tools.switchTimer - dt)
+    if (this.tools.switchTimer > 0) return
+
     const rt = this.rogue!
     const st = rt.build.computeStats()
     const w = st.weaponDef
+    this.tools.firing = false
     const wantFire = fireHeld || firePressed
     const dmax = HAY_CFG.densityMax
     const hl = Math.hypot(dx, dz)
@@ -1225,7 +1234,7 @@ export class GameSession {
           maxAge: Math.min(1.6, vLen / speed + 0.12),
           armTime: 0,
           armDuration: armDur,
-          blastR,
+          blastR, rogueStats: st,
         })
       }
       return
@@ -1348,8 +1357,6 @@ export class GameSession {
           dualTarget,
           sideTargets: sideTargets.length > 0 ? sideTargets : undefined,
         }
-      } else {
-        this.tools.firing = false
       }
       return
     }

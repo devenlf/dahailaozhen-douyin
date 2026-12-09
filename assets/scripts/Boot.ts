@@ -4,7 +4,7 @@ import {
 import {
   boomFirepower, boomSupply, coinSupport, disabledAds, disasterAid, endlessRevive, escapeSupply,
   hasGrantedAdReward, loadRewardedAds, mechaTrial, newAdRewardRequest, persistAdReward,
-  rogueReroll, rogueRevive, stormTrial,
+  roguePlasmaUnlock, rogueReroll, rogueRevive, rogueVacuumUnlock, stormTrial,
   type AdPlacement, type AdRewardRequest, type DurableAdState, type RewardedAds,
 } from './Ads'
 import {
@@ -22,8 +22,8 @@ import {
   LEGACY_LEADERBOARD_KEY, ProfileStore, recordModeOf, RunTracker, TITLE_BY_ID, type ClearOutcome,
 } from './game/profile'
 import { RelicStore } from './game/relics'
-import { ROGUE_REVIVE_SEC } from './game/rogue_cards'
-import { ROGUE_AFFIX_META, RogueTowerRun } from './game/rogue_tower'
+import { isOrangeWeaponPick, ownsRogueWeaponEntitlement, ROGUE_REVIVE_SEC } from './game/rogue_cards'
+import { ROGUE_AFFIX_META, RogueTowerRun, type RogueTowerRunSnapshot } from './game/rogue_tower'
 import { GameSession } from './game/session'
 import { dailyDateKey, dailySpec } from './game/storm_season'
 import type { PlayerInput } from './game/systems'
@@ -280,7 +280,7 @@ export class Boot extends Component {
       onEndlessRetryPractice: () => this.retryEndlessPractice(),
       onEndlessFinish: () => this.finishEndlessRun(),
       onStartRogueTower: fresh => this.startRogueTower(fresh),
-      onPickRogueCard: (idx, uid) => this.pickRogueCard(idx, uid),
+      onPickRogueCard: (idx, uid, seq) => { void this.pickRogueCard(idx, uid, seq) },
       onSwitchRogueWeapon: id => this.switchRogueWeapon(id),
       onWatchRogueReroll: () => { void this.watchRogueReroll() },
       onWatchRogueRevive: () => { void this.watchRogueRevive() },
@@ -1181,10 +1181,7 @@ export class Boot extends Component {
       }
     }
 
-    const rr = new RogueTowerRun(freshSeed(), {
-      paidMecha: this.hasMechaSkin(),
-      paidStorm: this.hasStormVacuum(),
-    })
+    const rr = new RogueTowerRun(freshSeed())
     rr.startOpeningDraft()
     this.rogueRun = rr
     this.run = null
@@ -1224,24 +1221,26 @@ export class Boot extends Component {
     this.changePage('playing', '')
   }
 
-  private pickRogueCard(index: number, uid?: string) {
-    if (!this.rogueRun || !this.rogueRun.pendingDraft || this.page !== 'rogue_draft') return
-    // The UI calls back after the exit animation: make sure the card is still the one the player tapped.
-    if (uid && this.rogueRun.pendingDraft.options[index]?.uid !== uid) return
-    const res = this.rogueRun.pickDraftOption(index)
-    if (!res.picked) return
+  private async pickRogueCard(index: number, uid?: string, seq?: number) {
+    const rr = this.rogueRun
+    const picked = rr?.pendingDraft?.options[index]
+    if (!rr || !picked || (uid !== undefined && uid !== picked.uid) || (seq !== undefined && seq !== rr.draftSeq)) return
+    const unlock = isOrangeWeaponPick(picked)
+    const placement = unlock ? (picked.id === 'RW_PLASMA' ? roguePlasmaUnlock : rogueVacuumUnlock) : null
+    const entitled = ownsRogueWeaponEntitlement(picked.id, this.hasAdFreePass(), this.hasMechaSkin(), this.hasStormVacuum())
+    const next = await this.commitRogueDraftAction(placement, unlock && !entitled, run => Boolean(run.pickDraftOption(index, unlock).picked))
+    if (!next || next !== this.rogueRun || this.page !== 'rogue_draft') return
     this.sfx.play('confirm')
-    if (res.picked.kind === 'weapon_pick' && this.rogueRun.build.weaponIds().length > 1) {
-      this.showToast(`🗡️ 新武器「${res.picked.name}」Lv${res.picked.toLv} 入手！进关后点底部武器栏切换`, 3.6)
-    } else if (res.picked.kind === 'weapon_evo') {
-      this.showToast(`✨ 超武进化成功！「${res.picked.name}」火力全开！`, 3.6)
-    } else if (res.picked.toLv === 6) {
-      this.showToast(`🌟 「${res.picked.name}」已升至满级 Lv6！`, 2.6)
+    if (picked.kind === 'weapon_pick' && next.build.weaponIds().length > 1) {
+      this.showToast(`🗡️ 新武器「${picked.name}」Lv${picked.toLv} 入手！进关后点底部武器栏切换`, 3.6)
+    } else if (picked.kind === 'weapon_evo') {
+      this.showToast(`✨ 超武进化成功！「${picked.name}」火力全开！`, 3.6)
+    } else if (picked.toLv === 6) {
+      this.showToast(`🌟 「${picked.name}」已升至满级 Lv6！`, 2.6)
     }
     // A pick can lower the bar (点石成金): level up right away instead of showing an over-full bar.
     this.absorbRogueCharge()
-    this.saveRogue()
-    if (res.status === 'ready') {
+    if (!next.pendingDraft) {
       this.enterRogueFloor()
     } else {
       this.domUi.invalidate()
@@ -1286,40 +1285,71 @@ export class Boot extends Component {
   }
 
   private async watchRogueReroll() {
-    if (!this.rogueRun || !this.rogueRun.pendingDraft || this.rogueRun.adRerollsLeft() <= 0 || !this.rogueRun.draftRerollUseful()) return
-    if (this.activeReward) return
-    if (this.hasAdFreePass()) {
-      trackAdFreeClaim(rogueReroll, 1)
-      this.rogueRun.rerollDraft()
-      this.sfx.play('confirm')
-      this.saveRogue()
-      this.showToast(`免广告卡特权：已刷新本轮三选一（本轮还可刷新 ${this.rogueRun.adRerollsLeft()} 次）`, 2.2)
-      this.domUi.invalidate()
-      return
-    }
-    if (!this.ads.available(rogueReroll)) {
-      this.showToast('激励视频暂不可用，请稍后再试', 2.4)
-      return
-    }
-    const req = newAdRewardRequest(rogueReroll, 1)
-    this.activeReward = req
-    trackAd('request', rogueReroll, 1)
-    this.domUi.invalidate()
+    const rr = this.rogueRun
+    if (!rr?.pendingDraft || !rr.rerollsLeft() || !rr.draftRerollUseful()) return
+    const free = rr.pendingDraft.rerollsUsed === 0
+    const next = await this.commitRogueDraftAction(free ? null : rogueReroll, !free && !this.hasAdFreePass(),
+      run => run.rerollDraft(!free))
+    if (next) this.sfx.play('confirm')
+  }
+
+  /** Cards, remaining refreshes and the video receipt are committed in the same tower save. */
+  private async commitRogueDraftAction(
+    placement: AdPlacement | null, needsVideo: boolean, apply: (next: RogueTowerRun) => boolean,
+  ): Promise<RogueTowerRun | null> {
+    const rr = this.rogueRun
+    const draft = rr?.pendingDraft
+    if (!rr || !draft || this.page !== 'rogue_draft' || this.activeReward || this.iapPending) return null
+    const seq = rr.draftSeq
+    let request: AdRewardRequest | null = null
     try {
-      const outcome = await this.ads.show(rogueReroll)
-      if (!this.isValid || this.activeReward !== req) return
-      if (outcome === 'completed') {
-        trackAd('complete', rogueReroll, 1)
-        this.rogueRun?.rerollDraft()
-        this.sfx.play('confirm')
-        this.saveRogue()
-        this.showToast(`已刷新本轮三选一（本轮还可刷新 ${this.rogueRun?.adRerollsLeft() ?? 0} 次）`, 2.2)
-      } else {
-        trackAd(outcome === 'dismissed' ? 'dismiss' : 'fail', rogueReroll, 1)
-        this.showToast('未完整观看视频，未刷新抽卡', 2.0)
+      if (placement && needsVideo) {
+        if (!this.ads.available(placement)) {
+          this.notice = '视频暂不可用，可以继续选其他卡。'
+          return null
+        }
+        if (!this.saveRogue()) {
+          this.notice = '当前无法保存进度，请稍后重试。'
+          return null
+        }
+        request = newAdRewardRequest(placement, 1)
+        if (hasGrantedAdReward(rr.adRewards, request.requestId)) return null
+        this.activeReward = request
+        this.notice = ''
+        this.domUi.invalidate()
+        trackAd('request', placement, 1)
+        const outcome = await this.ads.show(placement)
+        if (!this.isValid || this.activeReward !== request || this.rogueRun !== rr ||
+          rr.pendingDraft !== draft || rr.draftSeq !== seq || this.page !== 'rogue_draft') return null
+        if (outcome !== 'completed') {
+          trackAd(outcome === 'dismissed' ? 'dismiss' : 'fail', placement, 1)
+          this.notice = outcome === 'dismissed' ? '视频未看完，已保留本轮卡片和刷新次数。' : '视频暂不可用，请稍后重试。'
+          return null
+        }
       }
+      const next = RogueTowerRun.fromSnapshot(rr.snapshot())
+      if (!apply(next)) return null
+      if (request) {
+        const id = request.requestId
+        persistAdReward(rr.adRewards, request, () => {}, receipt => {
+          receipt.grantedAdIds = [...(rr.adRewards.grantedAdIds || []), id]
+          next.adRewards = receipt
+          this.writeRogueSnapshot(next.snapshot())
+        })
+        trackAd('complete', request.rewardCode, 1)
+      } else {
+        this.writeRogueSnapshot(next.snapshot())
+        if (placement && this.hasAdFreePass()) trackAdFreeClaim(placement, 1)
+      }
+      this.rogueRun = next
+      this.notice = ''
+      return next
+    } catch {
+      if (request) trackAd('fail', request.rewardCode, 1)
+      this.notice = '操作未完成，本轮卡片和刷新次数已保留。'
+      return null
     } finally {
-      if (this.activeReward === req) this.activeReward = null
+      if (request && this.activeReward === request) this.activeReward = null
       this.domUi.invalidate()
     }
   }
@@ -1359,8 +1389,7 @@ export class Boot extends Component {
     if (!this.rogueRun) return false
     try {
       const snap = this.rogueRun.snapshot(this.run && this.run.rogue ? this.run.snapshot() : null)
-      sys.localStorage.setItem(ROGUE_KEY, JSON.stringify(snap))
-      this.rogueSave = snap
+      this.writeRogueSnapshot(snap)
       if (this.run) this.run.wantSave = false
       this.resetAutoSaveState()
       this.lastAutoSaveAt = this.time
@@ -1368,6 +1397,11 @@ export class Boot extends Component {
     } catch {
       return false
     }
+  }
+
+  private writeRogueSnapshot(snap: RogueTowerRunSnapshot) {
+    sys.localStorage.setItem(ROGUE_KEY, JSON.stringify(snap))
+    this.rogueSave = snap
   }
 
   private clearRogueStorage() {

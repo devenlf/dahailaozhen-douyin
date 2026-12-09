@@ -25,7 +25,8 @@ const MIME = {
   '.bin': 'application/octet-stream',
 }
 
-const INJECTED_MOCK_SCRIPT = `<script>
+// The game checks this script marker before probing the rewarded-video bridge.
+const INJECTED_MOCK_SCRIPT = `<script id="233-reward-sdk">
 (() => {
   if (location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') return;
   if (new URLSearchParams(location.search).get('mock233') !== '1') return;

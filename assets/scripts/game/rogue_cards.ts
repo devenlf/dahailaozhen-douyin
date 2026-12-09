@@ -17,6 +17,10 @@ export type RogueWeaponId =
   | 'RW_VACUUM'
   | 'RW_LASER'
 
+export function isOrangeWeapon(id: string): id is 'RW_PLASMA' | 'RW_VACUUM' {
+  return id === 'RW_PLASMA' || id === 'RW_VACUUM'
+}
+
 export type RogueSkillId =
   | 'RS_BEAST'
   | 'RS_MAGNET'
@@ -136,12 +140,12 @@ export const ROGUE_WEAPONS: readonly RogueWeaponDef[] = [
     summary: '连发高速电光等离子球，吸附草面蓄能 0.35~0.5s 后轰出巨型陨石坑',
     evoDesc: '引爆后留下 3 秒蓝色电磁力场，持续融草并强行定身场内逃跑金针！',
     levelDesc: [
-      '单发电磁球（1.45s 间隔，0.50s 过载引爆，1.65m 巨坑）',
-      '间隔缩至 1.28s，引爆延迟 0.42s，爆炸半径 +12%',
-      '【质变】感电余震：爆炸瞬间溅射 2 道弧光副爆',
-      '间隔 1.12s，穿透外层浅草直炸深处硬草',
-      '间隔 0.98s，半径 +22%，命中附带 1.5s 电磁减速',
-      '【满级】双核分裂：主球爆后裂出 2 颗小磁球二次轰炸',
+      '重型电磁球：每 1.45 秒发射，主爆半径 1.65 米',
+      '发射间隔缩至 1.28 秒，爆炸半径增至 1.82 米，吸附后更快引爆',
+      '每 1.16 秒一发，半径 2.01 米；爆炸追加两道弧光副爆',
+      '发射间隔缩至 1.04 秒，爆炸半径 2.18 米，强化破硬草能力',
+      '每 0.94 秒一发，爆炸半径增至 2.38 米',
+      '每 0.84 秒一发，半径 2.57 米；双核分裂追加两次轰炸',
     ],
     baseRate: 165,
     baseRadius: 1.65,
@@ -211,12 +215,12 @@ export const ROGUE_WEAPONS: readonly RogueWeaponDef[] = [
     summary: '强力负压气旋卷草吸金吸气泡，蓄能掀起移动火龙卷自动扫场',
     evoDesc: '常驻最多 3 道高速追踪火龙卷清场，全图金币与强化气泡自动飞来！',
     levelDesc: [
-      '7.0m 负压气旋吸草 + 9m 自动吸金吸气泡',
-      '吸草速率 +18%，范围 +10%，吸金扩至 10.5m',
-      '【质变】暴风蓄能：吸草自动蓄能释放移动火龙卷',
-      '射程 8.2m，吸率 +20%，火龙卷移速 +20%',
-      '吸金扩至 13m，气旋半径 +18%',
-      '【满级】负压锁针（9.5m）：气旋可大幅减速并拖拽逃跑金针',
+      '负压气旋半径 1.45 米、射程 7 米，吸金范围 9 米',
+      '气旋半径 1.68 米、射程 7.56 米，吸金范围 10.5 米',
+      '气旋半径 1.94 米、射程 8.12 米；吸草蓄能释放移动火龙卷',
+      '气旋半径增至 2.25 米，射程 8.96 米',
+      '气旋半径 2.58 米、射程 9.8 米，吸金范围 14 米',
+      '气旋半径 2.90 米、射程 10.85 米，持续开火可拖慢并拉近移动金针',
     ],
     baseRate: 132,
     baseRadius: 1.45,
@@ -314,7 +318,7 @@ export const ROGUE_SKILLS: readonly RogueSkillDef[] = [
     icon: '🔱',
     category: 'evo_key',
     pairsWith: 'RW_INCIN',
-    rarity: 'epic',
+    rarity: 'legend',
     summary: '副手追加同步辅助火力，6 把武器全兼容（终极焚烧器超武钥匙）',
     levelDesc: [
       '副手同步追加 45% 效率辅助攻击（双炮/双棍/双火/双激光）',
@@ -331,7 +335,7 @@ export const ROGUE_SKILLS: readonly RogueSkillDef[] = [
     icon: '🔥',
     category: 'evo_key',
     pairsWith: 'RW_VACUUM',
-    rarity: 'epic',
+    rarity: 'legend',
     summary: '清草蓄满掀起移动火龙卷横扫厚草区（飓风吸草器超武钥匙）',
     levelDesc: [
       '清草蓄满掀起 1 道移动火龙卷席卷草堆',
@@ -348,7 +352,7 @@ export const ROGUE_SKILLS: readonly RogueSkillDef[] = [
     icon: '☄',
     category: 'evo_key',
     pairsWith: 'RW_LASER',
-    rarity: 'epic',
+    rarity: 'legend',
     summary: '命中草体延迟二次热爆，显著缩短激光烧断延迟（激光巨枪超武钥匙）',
     levelDesc: [
       '命中草体 1.5s 后二次热爆；激光延迟 -6%',
@@ -398,7 +402,7 @@ export const ROGUE_SKILLS: readonly RogueSkillDef[] = [
     name: '破甲穿刺',
     icon: '🗡',
     category: 'synergy',
-    rarity: 'rare',
+    rarity: 'epic',
     summary: '增加射程，对压缩硬草与 Boss 护针草壳造成高额破甲倍率',
     levelDesc: [
       '射程 +8%，对压缩硬草 / Boss 壳伤害 1.4×',
@@ -486,7 +490,7 @@ export const ROGUE_BASES: readonly RogueBaseDef[] = [
     name: '金针感应 · 隔空摄针',
     icon: '🧭',
     group: 'needle',
-    rarity: 'rare',
+    rarity: 'legend',
     summary: '放宽金针暴露判定、透草泛金光并大幅扩大隔空拾取/放回范围',
     levelDesc: [
       '金针更容易暴露，靠近 4m 泛出透草微光，拾取距 2.0m',
@@ -502,7 +506,7 @@ export const ROGUE_BASES: readonly RogueBaseDef[] = [
     name: '磁力锚定',
     icon: '🧲',
     group: 'needle',
-    rarity: 'rare',
+    rarity: 'epic',
     summary: '电磁锁链压制附近逃跑金针，禁止其受惊瞬移！',
     levelDesc: [
       '5m 内施加电磁锚定：禁止金针瞬移，移速 -30%',
@@ -519,7 +523,7 @@ export const ROGUE_BASES: readonly RogueBaseDef[] = [
     icon: '🏃',
     imgIcon: 'ui_dash.png',
     group: 'mobility',
-    rarity: 'common',
+    rarity: 'rare',
     summary: '原版 C01+C03+C04：解锁冲锋加速，Lv3 解锁人形推土机撞草',
     levelDesc: [
       '解锁冲锋，移动与冲刺速度 +8%',
@@ -535,7 +539,7 @@ export const ROGUE_BASES: readonly RogueBaseDef[] = [
     name: '心肺强化',
     icon: '🫁',
     group: 'mobility',
-    rarity: 'common',
+    rarity: 'rare',
     summary: '原版 C02：大幅增加冲锋/喷气体力上限与恢复速度',
     levelDesc: [
       '体力上限 +1.2s，体力恢复速度 +18%',
@@ -552,7 +556,7 @@ export const ROGUE_BASES: readonly RogueBaseDef[] = [
     icon: '🚀',
     imgIcon: 'ui_jump.png',
     group: 'mobility',
-    rarity: 'common',
+    rarity: 'rare',
     summary: '原版 J01+J02：二段跳与空中喷气悬浮，居高俯瞰草海找针',
     levelDesc: [
       '解锁「二段跳」，空中可再跳一次',
@@ -568,7 +572,7 @@ export const ROGUE_BASES: readonly RogueBaseDef[] = [
     name: '电流光环',
     icon: '⚡',
     group: 'utility',
-    rarity: 'common',
+    rarity: 'epic',
     summary: '原版 M02：周身自动电击清草并扩大吸金币半径，克制近身草团',
     levelDesc: [
       '周身 1.1m 持续电草，吸金币范围 +1.1m',
@@ -585,7 +589,7 @@ export const ROGUE_BASES: readonly RogueBaseDef[] = [
     icon: '🪙',
     imgIcon: 'icon_coin.png',
     group: 'utility',
-    rarity: 'common',
+    rarity: 'legend',
     summary: '原版 M01：大幅提升大金币概率与金币收益，Lv3/6 充能升级所需金币降低',
     levelDesc: [
       '×3 大金币概率 +7%，金币收益 +20%',
@@ -602,7 +606,7 @@ export const ROGUE_BASES: readonly RogueBaseDef[] = [
     icon: '📦',
     imgIcon: 'icon_crate.png',
     group: 'utility',
-    rarity: 'common',
+    rarity: 'epic',
     summary: '原版 X01+X02：强化气泡更久、开箱双倍收益并增加每关补给箱',
     levelDesc: [
       '强化气泡持续 +25%，计时沙漏延秒 +15%',
@@ -618,7 +622,7 @@ export const ROGUE_BASES: readonly RogueBaseDef[] = [
     name: '时间沙漏',
     icon: '⏳',
     group: 'utility',
-    rarity: 'common',
+    rarity: 'epic',
     summary: '增加每关基础时限，清草与碎障自动返还秒数',
     levelDesc: [
       '每关基础时限 +10s，每清 10% 草量返还 +1.5s',
@@ -661,6 +665,14 @@ export interface RogueDraftOption {
   subDesc?: string
 }
 
+export function isOrangeWeaponPick(opt: RogueDraftOption): boolean {
+  return opt.kind === 'weapon_pick' && isOrangeWeapon(opt.id)
+}
+
+export function ownsRogueWeaponEntitlement(id: string, adFree: boolean, mecha: boolean, storm: boolean): boolean {
+  return adFree || (id === 'RW_PLASMA' && mecha) || (id === 'RW_VACUUM' && storm)
+}
+
 export interface RogueDraftState {
   /** weapon_unlock = Boss reward「新武器三选一」(only while some weapons are not owned yet). */
   phase: 'opening_weapon' | 'opening_skill' | 'floor_clear' | 'weapon_unlock'
@@ -669,15 +681,13 @@ export interface RogueDraftState {
   picksRemaining: number // normally 1; becomes 2 when Boss double-pick activated
   isBossReward: boolean
   options: RogueDraftOption[]
-  /** Rewarded-video rerolls used on this 3-choice draw (cap: ROGUE_AD_REROLL_LIMIT). */
-  adRerollsUsed: number
+  /** Successful refreshes on this hand, including the first free one. */
+  rerollsUsed: number
   doubleUsedThisDraft: boolean
 }
 
-/** Level of weapons obtained after the opening pick (paid flagship privilege adds +1). */
-export const ROGUE_LATER_WEAPON_START_LV = 2
-/** Each 3-choice draw may be rerolled by rewarded video at most this many times (ad-free pass too). */
-export const ROGUE_AD_REROLL_LIMIT = 5
+/** One free reroll, followed by up to two rewarded rerolls. */
+export const ROGUE_REROLL_LIMIT = 3
 /** Time-up extensions per tower run (rewarded video / ad-free pass) and the seconds each one adds. */
 export const ROGUE_REVIVE_LIMIT = 5
 export const ROGUE_REVIVE_SEC = 60
@@ -698,17 +708,46 @@ export const ROGUE_CHARGE_SPEED_CAP = 0.3
 /** High-quality card weight bonus per charge level above Lv1. */
 export const ROGUE_CHARGE_QUALITY_PER_LV = 0.1
 
+function newWeaponBadge(w: RogueWeaponDef, first: boolean): string {
+  return `${first ? '初始武器' : '新武器'} · Lv1起步 · ${w.tag}`
+}
+
 /** Normalizes a persisted draft (incl. pre-1.0.10 saves that used coin rerolls). */
 export function normalizeRogueDraft(raw: any): RogueDraftState | null {
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.options)) return null
   const d = JSON.parse(JSON.stringify(raw))
-  const used = Number(d.adRerollsUsed)
-  d.adRerollsUsed = Number.isFinite(used) ? Math.max(0, Math.min(ROGUE_AD_REROLL_LIMIT, Math.floor(used))) : d.adRerollUsed ? 1 : 0
+  const oldUses = (Number(d.rerollCount) || 0) + (d.adRerollUsed ? 1 : 0)
+  const used = Number(d.rerollsUsed ?? d.adRerollsUsed ?? oldUses)
+  d.rerollsUsed = Number.isFinite(used) ? Math.max(0, Math.min(ROGUE_REROLL_LIMIT, Math.floor(used))) : 0
+  delete d.adRerollsUsed
   delete d.adRerollUsed
   delete d.rerollCount
   delete d.freeRerollsLeft
   d.doubleUsedThisDraft = Boolean(d.doubleUsedThisDraft)
-  return d as RogueDraftState
+  for (const opt of d.options as RogueDraftOption[]) {
+    if (opt.kind === 'skill') {
+      const def = ROGUE_SKILL_BY_ID[opt.id as RogueSkillId]
+      if (def) opt.rarity = def.rarity
+    } else if (opt.kind === 'base') {
+      const def = ROGUE_BASE_BY_ID[opt.id as RogueBaseId]
+      if (def) opt.rarity = def.rarity
+    } else if (opt.kind === 'weapon_pick' || opt.kind === 'weapon_up') {
+      const w = ROGUE_WEAPON_BY_ID[opt.id as RogueWeaponId]
+      if (!w) continue
+      if (opt.kind === 'weapon_pick') {
+        opt.fromLv = 0
+        opt.toLv = 1
+        opt.rarity = isOrangeWeapon(w.id) ? 'legend' : 'rare'
+        opt.desc = w.summary
+        const prefix = opt.badge?.startsWith('👑 Boss 保底 · ') ? '👑 Boss 保底 · ' : ''
+        opt.badge = prefix + newWeaponBadge(w, d.phase === 'opening_weapon')
+      } else if (isOrangeWeapon(w.id)) {
+        opt.rarity = 'legend'
+        opt.desc = w.levelDesc[opt.toLv - 1]
+      }
+    }
+  }
+  return d
 }
 
 export interface RogueWeaponState {
@@ -728,8 +767,6 @@ export interface RogueBuildSnapshot {
   bases: Partial<Record<RogueBaseId, number>>
   inf: Partial<Record<RogueInfId, number>>
   chargeLv?: number
-  paidMechaBonus: boolean
-  paidStormBonus: boolean
 }
 
 export interface RogueComputedStats {
@@ -801,14 +838,6 @@ export class RogueBuild {
   inf: Partial<Record<RogueInfId, number>> = {}
   /** 金币充能条等级（Lv1 起）：每级被动火力/移速加成，并提高高品质卡出现概率。 */
   chargeLv = 1
-  paidMechaBonus = false
-  paidStormBonus = false
-
-  constructor(opts?: { paidMecha?: boolean; paidStorm?: boolean }) {
-    this.paidMechaBonus = Boolean(opts?.paidMecha)
-    this.paidStormBonus = Boolean(opts?.paidStorm)
-  }
-
   // ---- Held-weapon accessors (most gameplay reads the held weapon through these) ----
   get weaponId(): RogueWeaponId | null {
     return this.activeWeapon
@@ -866,13 +895,6 @@ export class RogueBuild {
     return true
   }
 
-  /** Starting level of a newly obtained weapon: first pick Lv1, later ones Lv2; paid flagship +1. */
-  startLvFor(id: RogueWeaponId): number {
-    const headStart = (id === 'RW_PLASMA' && this.paidMechaBonus) || (id === 'RW_VACUUM' && this.paidStormBonus)
-    const base = this.weaponIds().length === 0 ? 1 : ROGUE_LATER_WEAPON_START_LV
-    return Math.min(ROGUE_MAX_LV, base + (headStart ? 1 : 0))
-  }
-
   private ensureWeapon(id: RogueWeaponId, startLv: number): RogueWeaponState {
     let st = this.weapons[id]
     if (!st || st.lv <= 0) {
@@ -912,14 +934,13 @@ export class RogueBuild {
     if (opt.kind === 'weapon_pick') {
       const wid = opt.id as RogueWeaponId
       if (!ROGUE_WEAPON_BY_ID[wid] || this.ownsWeapon(wid)) return
-      // Paid ¥1.9 / Ad-Free weapon privilege: the matching flagship weapon starts one level higher.
-      this.ensureWeapon(wid, this.startLvFor(wid))
+      this.ensureWeapon(wid, 1)
       if (!this.activeWeapon) this.activeWeapon = wid
     } else if (opt.kind === 'weapon_up') {
       const wid = (this.ownsWeapon(opt.id) ? opt.id : this.activeWeapon) as RogueWeaponId | null
       if (!wid) return
       const st = this.ensureWeapon(wid, 1)
-      st.lv = Math.min(ROGUE_MAX_LV, Math.max(st.lv + 1, opt.toLv))
+      st.lv = Math.min(ROGUE_MAX_LV, st.lv + 1)
     } else if (opt.kind === 'weapon_evo') {
       const wid = (this.ownsWeapon(opt.id) ? opt.id : this.activeWeapon) as RogueWeaponId | null
       if (!wid) return
@@ -980,7 +1001,10 @@ export class RogueBuild {
     const chargeBonus = Math.max(0, this.chargeLv - 1)
     const rateMul = wCurve * (1 + hasteBonus) * (1 + infPower * 0.08) * (1 + chargeBonus * ROGUE_CHARGE_POWER_PER_LV)
 
-    const wRadCurve = [1.0, 1.10, 1.22, 1.32, 1.44, 1.56][wLv - 1] * (evo ? 1.15 : 1.0)
+    const radiusByLevel = wid === 'RW_VACUUM'
+      ? [1, 1.16, 1.34, 1.55, 1.78, 2]
+      : [1, 1.10, 1.22, 1.32, 1.44, 1.56]
+    const wRadCurve = radiusByLevel[wLv - 1] * (evo ? 1.15 : 1)
     const wideBonus = [0, 0.10, 0.19, 0.28, 0.37, 0.46, 0.56][wideLv]
     const radiusMul = wRadCurve * (1 + wideBonus)
 
@@ -1091,13 +1115,7 @@ export class RogueBuild {
   // ==================== 3-Choice Draft Option Generators ====================
 
   makeWeaponPickOptions(seed: number): RogueDraftOption[] {
-    const rng = new RNG(seed)
-    const pool = [...ROGUE_WEAPONS]
-    for (let i = pool.length - 1; i > 0; i--) {
-      const j = rng.int(0, i)
-      const t = pool[i]; pool[i] = pool[j]; pool[j] = t
-    }
-    return pool.slice(0, 3).map((w, idx) => this.newWeaponOption(w, idx))
+    return this.makeNewWeaponOptions(seed, this.unownedWeapons().filter(w => !isOrangeWeapon(w.id)))
   }
 
   private skillOption(s: RogueSkillDef): RogueDraftOption {
@@ -1111,7 +1129,7 @@ export class RogueBuild {
       name: s.name,
       icon: s.icon,
       imgIcon: s.imgIcon,
-      rarity: paired ? 'epic' : s.rarity,
+      rarity: s.rarity,
       fromLv: cur,
       toLv: next,
       maxLv: ROGUE_MAX_LV,
@@ -1132,7 +1150,7 @@ export class RogueBuild {
       name: b.name,
       icon: b.icon,
       imgIcon: b.imgIcon,
-      rarity: b.group === 'needle' ? 'rare' : b.rarity,
+      rarity: b.rarity,
       fromLv: cur,
       toLv: next,
       maxLv: ROGUE_MAX_LV,
@@ -1177,7 +1195,7 @@ export class RogueBuild {
       name: w.name,
       icon: w.icon,
       imgIcon: w.imgIcon,
-      rarity: next === 3 || next === 6 ? 'epic' : 'rare',
+      rarity: isOrangeWeapon(id) ? 'legend' : next === 3 || next === 6 ? 'epic' : 'rare',
       fromLv: cur,
       toLv: next,
       maxLv: ROGUE_MAX_LV,
@@ -1190,8 +1208,6 @@ export class RogueBuild {
   /** Card for obtaining a weapon not owned yet. */
   newWeaponOption(w: RogueWeaponDef, idx = 0): RogueDraftOption {
     const first = this.weaponIds().length === 0
-    const startLv = this.startLvFor(w.id)
-    const headStart = (w.id === 'RW_PLASMA' && this.paidMechaBonus) || (w.id === 'RW_VACUUM' && this.paidStormBonus)
     return {
       uid: `wp_${w.id}_${idx}`,
       kind: 'weapon_pick',
@@ -1199,13 +1215,11 @@ export class RogueBuild {
       name: w.name,
       icon: w.icon,
       imgIcon: w.imgIcon,
-      rarity: headStart ? 'epic' : 'rare',
+      rarity: isOrangeWeapon(w.id) ? 'legend' : 'rare',
       fromLv: 0,
-      toLv: startLv,
+      toLv: 1,
       maxLv: ROGUE_MAX_LV,
-      badge: first
-        ? (headStart ? `神器特权 · Lv${startLv}起步` : `初始武器 · ${w.tag}`)
-        : `新武器 · Lv${startLv}起步 · ${headStart ? '神器特权' : w.tag}`,
+      badge: newWeaponBadge(w, first),
       desc: w.summary,
       subDesc: first
         ? `配对超武钥匙：「${ROGUE_SKILL_BY_ID[w.evoSkill].name}」→ ${w.evoName}`
@@ -1214,9 +1228,9 @@ export class RogueBuild {
   }
 
   /** Boss reward「新武器三选一」: up to 3 weapons not owned yet. */
-  makeNewWeaponOptions(seed: number): RogueDraftOption[] {
+  makeNewWeaponOptions(seed: number, candidates = this.unownedWeapons()): RogueDraftOption[] {
     const rng = new RNG(seed)
-    const pool = [...this.unownedWeapons()]
+    const pool = [...candidates]
     for (let i = pool.length - 1; i > 0; i--) {
       const j = rng.int(0, i)
       const t = pool[i]; pool[i] = pool[j]; pool[j] = t
@@ -1252,8 +1266,30 @@ export class RogueBuild {
     return out
   }
 
+  /** Prefer the held orange weapon, then the first eligible one in acquisition order. */
+  orangeUpgradeTarget(): RogueWeaponId | undefined {
+    const eligible = (id: RogueWeaponId) => isOrangeWeapon(id) && this.weaponLvOf(id) < ROGUE_MAX_LV
+    if (this.activeWeapon && eligible(this.activeWeapon)) return this.activeWeapon
+    return this.weaponIds().find(eligible)
+  }
+
+  guaranteeOrangeUpgrade(options: RogueDraftOption[]) {
+    const id = this.orangeUpgradeTarget()
+    if (!id) return
+    const existing = options.find(o => o.kind === 'weapon_up' && o.id === id)
+    const card = existing || this.weaponLevelOption(id)
+    if (!card) return
+    if (!existing) {
+      // The Boss reward occupies slot 0. Keep it when replacing the last ordinary slot.
+      options.splice(Math.min(options.length, 2), 1, card)
+    }
+    if (!card.badge.includes('第3刷保底')) card.badge += ' · 第3刷保底'
+  }
+
   /** High-quality card: super evolution, a new weapon, or an epic/legend card. */
   static isPremium(opt: RogueDraftOption): boolean {
+    // Orange weapon upgrades keep the same quality-weight milestones as ordinary weapons.
+    if (opt.kind === 'weapon_up') return opt.toLv === 3 || opt.toLv === 6
     return opt.kind === 'weapon_evo' || opt.kind === 'weapon_pick' || opt.rarity === 'epic' || opt.rarity === 'legend'
   }
 
@@ -1266,7 +1302,8 @@ export class RogueBuild {
       if (this.canEvolveWeapon(id)) pool.push({ opt: this.weaponEvoOption(id), w: 12 })
       else {
         const up = this.weaponLevelOption(id)
-        if (up) pool.push({ opt: up, w: id === this.activeWeapon ? 4 : 2 })
+        const weight = id === this.activeWeapon ? 4 : 2
+        if (up) pool.push({ opt: up, w: isOrangeWeapon(id) ? weight * 0.75 : weight })
       }
     }
     if (floor >= 2 && owned.length > 0) {
@@ -1408,16 +1445,11 @@ export class RogueBuild {
       bases: { ...this.bases },
       inf: { ...this.inf },
       chargeLv: this.chargeLv,
-      paidMechaBonus: this.paidMechaBonus,
-      paidStormBonus: this.paidStormBonus,
     }
   }
 
   static fromSnapshot(snap: Partial<RogueBuildSnapshot> | null | undefined): RogueBuild {
-    const b = new RogueBuild({
-      paidMecha: Boolean(snap?.paidMechaBonus),
-      paidStorm: Boolean(snap?.paidStormBonus),
-    })
+    const b = new RogueBuild()
     if (!snap || typeof snap !== 'object') return b
     b.chargeLv = Math.max(1, Math.floor(Number(snap.chargeLv) || 1))
     if (snap.weapons && typeof snap.weapons === 'object') {

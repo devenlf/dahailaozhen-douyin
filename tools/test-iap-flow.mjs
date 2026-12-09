@@ -29,6 +29,7 @@ const compiled = await build({
       export { Boot } from './assets/scripts/Boot.ts'
       export { GameSession } from './assets/scripts/game/session.ts'
       export { EndlessRun } from './assets/scripts/game/modes.ts'
+      export { RogueTowerRun } from './assets/scripts/game/rogue_tower.ts'
     `,
     resolveDir: resolve('.'),
     loader: 'ts',
@@ -68,7 +69,7 @@ const compiled = await build({
     },
   }],
 })
-const { Boot, GameSession, EndlessRun } = await import('data:text/javascript;base64,' + Buffer.from(compiled.outputFiles[0].contents).toString('base64'))
+const { Boot, GameSession, EndlessRun, RogueTowerRun } = await import('data:text/javascript;base64,' + Buffer.from(compiled.outputFiles[0].contents).toString('base64'))
 
 function newEnvironment() {
   environment = {
@@ -1420,6 +1421,143 @@ for (const format of ['split', 'combined']) {
   assert.ok(profileWrites >= 1 && profileWrites <= 3, `failing storage: backed-off profile writes, got ${profileWrites}`)
   assert.ok(boot.profile.dirty, 'unsaved progress stays pending')
   env.failWrites = false
+}
+
+// Exercise the same Boot actions as the tower's card and refresh buttons, with real reward saves.
+const towerKey = 'needle-haystack.v2.rogue'
+function towerDraft(boot, id) {
+  const rr = new RogueTowerRun(1000)
+  rr.build.weaponId = 'RW_INCIN'
+  rr.onFloorClear(30, 0)
+  if (id) {
+    const card = rr.build.growthPool(2).find(e => e.opt.id === id).opt
+    rr.pendingDraft.options = [card, ...rr.pendingDraft.options.filter(o => o.id !== id)].slice(0, 3)
+  }
+  boot.rogueRun = rr
+  boot.run = null
+  boot.page = 'rogue_draft'
+  boot.enterRogueFloor = () => { boot.page = 'playing' }
+  return rr
+}
+
+{
+  const env = newEnvironment(), boot = newBoot()
+  let ads = 0
+  let available = false, result = 'completed'
+  boot.ads = { available: () => available, show: async () => { ads++; return result } }
+  towerDraft(boot)
+  await boot.watchRogueReroll()
+  assert.equal(boot.rogueRun.pendingDraft.rerollsUsed, 1)
+  assert.equal(ads, 0, 'first refresh works with no SDK')
+  const afterFree = env.values.get(towerKey)
+  await boot.watchRogueReroll()
+  assert.equal(env.values.get(towerKey), afterFree)
+  available = true
+  env.failWrites = true
+  await boot.watchRogueReroll()
+  assert.equal(ads, 0, 'failed preflight cannot open a video')
+  env.failWrites = false
+  for (result of ['dismissed', 'failed', 'unavailable']) {
+    await boot.watchRogueReroll()
+    assert.equal(env.values.get(towerKey), afterFree)
+  }
+  result = 'completed'
+  env.beforeWrite = (key, value) => {
+    if (key === towerKey && JSON.parse(value).adRewards.grantedAdIds.length) throw Error('quota')
+  }
+  await boot.watchRogueReroll()
+  assert.equal(env.values.get(towerKey), afterFree)
+  assert.equal(boot.rogueRun.pendingDraft.rerollsUsed, 1)
+  assert.equal(boot.activeReward, null)
+  env.beforeWrite = undefined
+  await boot.watchRogueReroll()
+  await boot.watchRogueReroll()
+  const capped = JSON.parse(env.values.get(towerKey))
+  assert.equal(capped.pendingDraft.rerollsUsed, 3)
+  assert.equal(capped.adRewards.grantedAdIds.length, 2)
+  const calls = ads
+  await boot.watchRogueReroll()
+  assert.equal(ads, calls)
+}
+
+{
+  const env = newEnvironment(), boot = newBoot()
+  const rr = towerDraft(boot, 'RW_PLASMA')
+  let finish, calls = 0
+  boot.ads = { available: () => true, show: () => { calls++; return new Promise(r => { finish = r }) } }
+  const pick = () => boot.pickRogueCard(0, rr.pendingDraft.options[0].uid, rr.draftSeq)
+  const pending = pick()
+  await pick()
+  await boot.watchRogueReroll()
+  assert.equal(calls, 1, 'one request at a time')
+  boot.cancelActiveAd()
+  finish('completed')
+  await pending
+  assert.equal(boot.rogueRun.build.ownsWeapon('RW_PLASMA'), false)
+  const stale = pick()
+  const replacement = towerDraft(boot, 'RW_VACUUM')
+  finish('completed')
+  await stale
+  assert.equal(boot.rogueRun, replacement)
+  assert.equal(boot.rogueRun.adRewards.grantedAdIds.length, 0)
+  assert.equal(boot.rogueRun.build.ownsWeapon('RW_PLASMA'), false)
+  const opt = replacement.pendingDraft.options[0]
+  await boot.pickRogueCard(0, opt.uid, replacement.draftSeq - 1)
+  assert.equal(calls, 2, 'an old animated pick must never activate a card in a different hand')
+  const buy = boot.pickRogueCard(0, opt.uid, replacement.draftSeq)
+  finish('completed')
+  await buy
+  const snap = JSON.parse(env.values.get(towerKey))
+  assert.equal(snap.build.weapons.RW_VACUUM.lv, 1)
+  assert.equal(snap.adRewards.grantedAdIds.length, 1)
+  assert.equal(snap.adRewards.lastAdReward.rewardCode, 'rogue-vacuum-unlock')
+  assert.equal(snap.pendingDraft, null)
+}
+
+for (const [purchase, unlocked, other] of [
+  ['buyMechaSkin', 'RW_PLASMA', 'RW_VACUUM'],
+  ['buyStormVacuum', 'RW_VACUUM', 'RW_PLASMA'],
+  ['buyAdFreePass', 'RW_PLASMA', 'RW_VACUUM'],
+]) {
+  const env = newEnvironment(), boot = newBoot()
+  await boot[purchase]()
+  let ads = 0
+  boot.ads = { available: () => true, show: async () => { ads++; return 'dismissed' } }
+  for (const id of [unlocked, other]) {
+    const rr = towerDraft(boot, id)
+    await boot.pickRogueCard(0, rr.pendingDraft.options[0].uid, rr.draftSeq)
+    assert.equal(boot.rogueRun.build.ownsWeapon(id), id === unlocked || purchase === 'buyAdFreePass')
+  }
+  assert.equal(ads, purchase === 'buyAdFreePass' ? 0 : 1)
+  const before = ads
+  towerDraft(boot)
+  await boot.watchRogueReroll()
+  await boot.watchRogueReroll()
+  assert.equal(ads - before, purchase === 'buyAdFreePass' ? 0 : 1, 'single-product purchases only unlock their own weapon')
+  assert.equal(boot.rogueRun.pendingDraft.rerollsUsed, purchase === 'buyAdFreePass' ? 2 : 1)
+  env.uid = 'another_player'
+  await boot.iap.ensureReady(true)
+  towerDraft(boot, unlocked)
+  await boot.pickRogueCard(0)
+  assert.equal(boot.rogueRun.build.ownsWeapon(unlocked), false, 'previous account cannot waive an activation')
+}
+
+{
+  newEnvironment()
+  const boot = newBoot()
+  boot.ads = { available: () => false, show: async () => { throw Error('ordinary choice opened SDK') } }
+  for (const id of ['RS_DUAL', 'RB_MIDAS']) {
+    const rr = towerDraft(boot, id)
+    await boot.pickRogueCard(0, rr.pendingDraft.options[0].uid, rr.draftSeq)
+    assert.equal(boot.page, 'playing')
+    assert.equal(boot.rogueRun.build.skillLv(id) || boot.rogueRun.build.baseLv(id), 1)
+  }
+  const rr = towerDraft(boot)
+  rr.build.applyOption({kind: 'weapon_pick', id: 'RW_PLASMA'})
+  rr.pendingDraft.options[0] = rr.build.weaponLevelOption('RW_PLASMA')
+  await boot.pickRogueCard(0)
+  assert.equal(boot.rogueRun.build.weaponLvOf('RW_PLASMA'), 2)
+  assert.equal(boot.rogueRun.adRewards.grantedAdIds.length, 0)
 }
 
 console.log('PASS Boot/IAP recovery, account synchronization, dialog feedback, atomic ad-free rewards, order locks, late callbacks, autosave backoff/recovery and Mecha multi-SKU')

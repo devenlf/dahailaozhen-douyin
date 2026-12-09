@@ -21,7 +21,7 @@ const mod = await import('data:text/javascript;base64,' + Buffer.from(bundle.out
 const {
   ROGUE_WEAPONS, ROGUE_SKILLS, ROGUE_BASES, ROGUE_INF_CARDS, ROGUE_MAX_LV, ROGUE_SKILL_SLOTS,
   RogueBuild, RogueTowerRun, rogueFloorSpec, GameSession, ProfileStore,
-  ROGUE_START_COINS, rogueChargeBaseReq, normalizeRogueDraft, ROGUE_AD_REROLL_LIMIT, ROGUE_REVIVE_LIMIT, ROGUE_REVIVE_SEC,
+  ROGUE_START_COINS, rogueChargeBaseReq, normalizeRogueDraft, isOrangeWeapon, isOrangeWeaponPick, ROGUE_REROLL_LIMIT, ROGUE_REVIVE_LIMIT, ROGUE_REVIVE_SEC,
 } = mod
 
 const mkInput = (patch = {}) => ({
@@ -45,9 +45,9 @@ for (const w of ROGUE_WEAPONS) assert.equal(w.levelDesc.length, 6, `${w.id} must
 for (const s of ROGUE_SKILLS) assert.equal(s.levelDesc.length, 6, `${s.id} must have 6 levels`)
 for (const b of ROGUE_BASES) assert.equal(b.levelDesc.length, 6, `${b.id} must have 6 levels`)
 
-// 2. Opening double draft (Weapon 3-choose-1 -> Skill 3-choose-1 -> ready) + paid head-start + dual-track slots
+// 2. Opening double draft (Weapon 3-choose-1 -> Skill 3-choose-1 -> ready) + dual-track slots
 {
-  const rr = new RogueTowerRun(20261208, { paidMecha: true, paidStorm: true })
+  const rr = new RogueTowerRun(20261208)
   const d1 = rr.startOpeningDraft()
   assert.equal(d1.phase, 'opening_weapon')
   assert.equal(d1.options.length, 3)
@@ -286,25 +286,29 @@ for (const b of ROGUE_BASES) assert.equal(b.levelDesc.length, 6, `${b.id} must h
 
   // Old (1.0.9) drafts: coin-reroll fields are migrated to the ad counter
   const old = normalizeRogueDraft({ phase: 'floor_clear', floor: 3, drawsLeft: 1, picksRemaining: 1, isBossReward: false, options: [], rerollCount: 2, freeRerollsLeft: 1, adRerollUsed: true, doubleUsedThisDraft: false })
-  assert.equal(old.adRerollsUsed, 1)
+  assert.equal(old.rerollsUsed, 3)
   assert.equal('rerollCount' in old, false)
   assert.equal('adRerollUsed' in old, false)
 }
 
-// 8. Rewarded-video reroll: 5 per 3-choice draw, never costs coins; time extension: 5 per run, +60s each
+// 8. Three refreshes per hand: first free, two rewarded. Five +60s extensions per run.
 {
-  assert.equal(ROGUE_AD_REROLL_LIMIT, 5)
+  assert.equal(ROGUE_REROLL_LIMIT, 3)
   assert.equal(ROGUE_REVIVE_LIMIT, 5)
   assert.equal(ROGUE_REVIVE_SEC, 60)
   const rr = new RogueTowerRun(77)
   rr.startOpeningDraft()
-  assert.equal(rr.adRerollsLeft(), 5)
-  for (let i = 0; i < 5; i++) assert.equal(rr.rerollDraft(), true, `reroll #${i + 1}`)
-  assert.equal(rr.rerollDraft(), false, '6th reroll on the same draw is refused')
-  assert.equal(rr.pendingDraft.adRerollsUsed, 5)
+  assert.equal(rr.rerollsLeft(), 3)
+  assert.equal(rr.rerollDraft(), true)
+  assert.equal(rr.rerollDraft(), false, 'second refresh requires a grant')
+  assert.equal(rr.rerollDraft(true), true)
+  assert.equal(rr.rerollDraft(), false, 'third refresh requires a grant')
+  assert.equal(rr.rerollDraft(true), true)
+  assert.equal(rr.rerollDraft(true), false, 'fourth refresh refused, even with a grant')
+  assert.equal(rr.pendingDraft.rerollsUsed, 3)
   assert.equal(rr.coins, 100)
   rr.pickDraftOption(0)
-  assert.equal(rr.adRerollsLeft(), 5, 'each new draw gets its own 5 rerolls')
+  assert.equal(rr.rerollsLeft(), 3, 'new hand renews the free first refresh')
   // Revives: counted per run, survive save/restore, not reset by floor clears
   assert.equal(rr.revivesLeft(), 5)
   rr.revivesUsed = 3
@@ -324,7 +328,7 @@ for (const b of ROGUE_BASES) assert.equal(b.levelDesc.length, 6, `${b.id} must h
   rr.pendingDraft = normalizeRogueDraft({ phase: 'weapon_unlock', floor: 6, drawsLeft: 2, picksRemaining: 1, isBossReward: false, options: rr.build.makeNewWeaponOptions(1), adRerollsUsed: 0, doubleUsedThisDraft: false })
   assert.equal(rr.draftRerollUseful(), false)
   assert.equal(rr.rerollDraft(), false)
-  assert.equal(rr.pickDraftOption(0).status, 'draft', 'legacy draw still resolves into the Boss growth draw')
+  assert.equal(rr.pickDraftOption(0, true).status, 'draft', 'legacy draw still resolves into the Boss growth draw')
   assert.equal(rr.pendingDraft.isBossReward, true)
 }
 
@@ -372,9 +376,9 @@ for (const b of ROGUE_BASES) assert.equal(b.levelDesc.length, 6, `${b.id} must h
   b.applyOption({ kind: 'weapon_pick', id: 'RW_LASER' })
   assert.equal(b.weaponId, 'RW_INCIN', 'held weapon never changes on its own')
   assert.equal(b.weaponLvOf('RW_INCIN'), 1)
-  assert.equal(b.weaponLvOf('RW_LASER'), 2, 'later weapons start at Lv2')
+  assert.equal(b.weaponLvOf('RW_LASER'), 1, 'later weapons start at Lv1')
   b.applyOption({ kind: 'weapon_up', id: 'RW_LASER', toLv: 3 })
-  assert.equal(b.weaponLvOf('RW_LASER'), 3)
+  assert.equal(b.weaponLvOf('RW_LASER'), 2, 'a stale upgrade card only grants one level')
   assert.equal(b.weaponLvOf('RW_INCIN'), 1, 'upgrade applies only to the targeted weapon')
   b.weapons.RW_LASER.lv = 6
   b.skills[ROGUE_WEAPONS.find(w => w.id === 'RW_LASER').evoSkill] = 1
@@ -386,7 +390,8 @@ for (const b of ROGUE_BASES) assert.equal(b.levelDesc.length, 6, `${b.id} must h
   b.applyOption(evo)
   assert.equal(b.weaponEvoOf('RW_LASER'), true)
   assert.equal(b.weaponEvo, false)
-  assert.equal(b.makeOpeningSkillOptions(1)[0].rarity, 'epic', 'key skill of an owned weapon shows as paired')
+  assert.equal(b.makeOpeningSkillOptions(1)[0].rarity, 'legend')
+  assert.match(b.makeOpeningSkillOptions(1)[0].badge, /超武钥匙/)
   assert.equal(b.switchWeapon('RW_LASER'), true)
   assert.equal(b.computeStats().weaponDef.id, 'RW_LASER')
   assert.equal(b.switchWeapon('RW_LASER'), false, 'already held')
@@ -396,10 +401,40 @@ for (const b of ROGUE_BASES) assert.equal(b.levelDesc.length, 6, `${b.id} must h
   assert.equal(back.weaponId, 'RW_LASER')
   assert.equal(back.weaponEvoOf('RW_LASER'), true)
 
-  const pb = new RogueBuild({ paidMecha: true })
-  pb.applyOption({ kind: 'weapon_pick', id: 'RW_INCIN' })
-  pb.applyOption({ kind: 'weapon_pick', id: 'RW_PLASMA' })
-  assert.equal(pb.weaponLvOf('RW_PLASMA'), 3, 'paid flagship obtained later starts one level higher')
+  const pb = new RogueBuild()
+  for (const w of ROGUE_WEAPONS) {
+    const pick = pb.newWeaponOption(w)
+    assert.equal(pick.toLv, 1, w.id)
+    pb.applyOption({ ...pick, toLv: 3 })
+    assert.equal(pb.weaponLvOf(w.id), 1, w.id)
+    for (let lv = 2; lv <= ROGUE_MAX_LV; lv++) {
+      const up = pb.weaponLevelOption(w.id)
+      assert.equal(up.toLv, lv)
+      pb.applyOption(up)
+      assert.equal(pb.weaponLvOf(w.id), lv)
+    }
+  }
+
+  const oldDraft = new RogueTowerRun(31)
+  oldDraft.startOpeningDraft()
+  const oldSnapshot = oldDraft.snapshot()
+  const plasma = pb.newWeaponOption(ROGUE_WEAPONS.find(w => w.id === 'RW_PLASMA'))
+  oldSnapshot.pendingDraft.options[0] = { ...plasma, toLv: 2, badge: '神器特权 · Lv2起步' }
+  const migrated = RogueTowerRun.fromSnapshot(oldSnapshot)
+  assert.ok(migrated.pendingDraft.options.every(o => !isOrangeWeaponPick(o) && o.toLv === 1))
+  assert.deepEqual(migrated.pendingDraft.options.slice(1), oldSnapshot.pendingDraft.options.slice(1))
+  oldSnapshot.pendingDraft.phase = 'floor_clear'
+  oldSnapshot.pendingDraft.floor = 2
+  oldSnapshot.pendingDraft.drawsLeft = 1
+  oldSnapshot.build.paidMechaBonus = true
+  const oldReward = RogueTowerRun.fromSnapshot(oldSnapshot)
+  const restoredOrange = oldReward.pendingDraft.options[0]
+  assert.equal(restoredOrange.toLv, 1)
+  assert.equal(restoredOrange.rarity, 'legend')
+  assert.match(restoredOrange.badge, /Lv1起步/)
+  assert.equal(oldReward.pickDraftOption(0).picked, undefined, 'saved paid flags cannot grant a weapon')
+  oldReward.pickDraftOption(0, true)
+  assert.equal(oldReward.build.weaponLvOf('RW_PLASMA'), 1)
   const legacy = RogueBuild.fromSnapshot({ weaponId: 'RW_VACUUM', weaponLv: 4, weaponEvo: false, skills: {}, bases: {}, inf: {} })
   assert.deepEqual(legacy.weaponIds(), ['RW_VACUUM'])
   assert.equal(legacy.weaponLv, 4)
@@ -427,6 +462,30 @@ for (const b of ROGUE_BASES) assert.equal(b.levelDesc.length, 6, `${b.id} must h
   const restored = GameSession.fromSnapshot(JSON.parse(JSON.stringify(s.snapshot())))
   assert.equal(restored.toolDef().id, extra, 'held weapon survives save/restore')
   assert.equal(restored.rogue.build.chargeLv, rr.build.chargeLv)
+}
+
+// After a switch, all six weapons resume their firing behavior once the delay expires.
+for (const w of ROGUE_WEAPONS) {
+  const b = new RogueBuild()
+  b.weaponId = w.id === 'RW_INCIN' ? 'RW_VACUUM' : 'RW_INCIN'
+  b.applyOption(b.newWeaponOption(w))
+  const spec = rogueFloorSpec(1, 31)
+  const s = new GameSession({ levelId: spec.level.id, seed: 3, ranked: true, rogueSpec: spec, rogueBuild: b })
+  assert.equal(s.switchRogueWeapon(w.id), true)
+  const input = mkInput({ fireHeld: true })
+  for (let i = 0; i < 6; i++) s.frame(1 / 60, input)
+  assert.ok(s.tools.switchTimer > 0, w.id)
+  assert.equal(s.tools.firing, false, w.id)
+  assert.equal(s.rogue.weaponCd, 0, w.id)
+  for (let i = 0; i < 12; i++) s.frame(1 / 60, input)
+  assert.equal(s.tools.switchTimer, 0, w.id)
+  if (w.kind === 'fire' || w.kind === 'wind' || w.kind === 'laser') {
+    assert.equal(s.tools.firing, true, w.id)
+    if (w.kind === 'laser') assert.ok(s.rogue.activeBeam)
+  } else {
+    const effect = w.kind === 'plasma' ? 'PlasmaFired' : w.kind === 'thunder' ? 'ThunderArc' : 'Swing'
+    assert.ok(s.popEvents().some(e => e.type === effect), w.id)
+  }
 }
 
 // 11. Floor-1 tip explains the charge bar (never the main-mode shop)
@@ -482,6 +541,149 @@ for (const b of ROGUE_BASES) assert.equal(b.levelDesc.length, 6, `${b.id} must h
     s.needle.state = 'picked'
     assert.match(s.tutorial.update(true) || '', /金针/)
   }
+}
+
+// Every level and restored hand uses the same ability tier, including an equipped weapon's key.
+{
+  const tiers = {
+    rare: 'RS_HASTE RS_WIDE RS_SCORCH RS_CHAIN RB_DETECTOR RB_SPRINT RB_STAMINA RB_JETPACK',
+    epic: 'RS_PIERCE RS_VOLT RS_MAGNET RS_BEAST RS_SPLIT RB_ANCHOR RB_AURA RB_CRATE RB_TIME',
+    legend: 'RS_DUAL RS_FUSION RS_STORM RB_NEEDLE_EYE RB_MIDAS',
+  }
+  const seen = new Set()
+  for (const [rarity, ids] of Object.entries(tiers)) for (const id of ids.split(' ')) {
+    seen.add(id)
+    const b = new RogueBuild()
+    for (const w of ROGUE_WEAPONS) b.applyOption({ kind: 'weapon_pick', id: w.id })
+    for (let lv = 1; lv <= 6; lv++) {
+      const card = b.growthPool(6).find(e => e.opt.id === id).opt
+      assert.equal(card.toLv, lv, id)
+      assert.equal(card.rarity, rarity, id)
+      assert.equal(isOrangeWeaponPick(card), false)
+      const restored = normalizeRogueDraft({ options: [{ ...card, rarity: 'common' }] }).options[0]
+      assert.equal(restored.rarity, rarity)
+      assert.equal(restored.badge, card.badge)
+      if (ROGUE_WEAPONS.some(w => w.evoSkill === id)) assert.match(card.badge, /超武钥匙/)
+      b.applyOption(card)
+    }
+  }
+  assert.deepEqual(seen, new Set([...ROGUE_SKILLS, ...ROGUE_BASES].map(c => c.id)))
+}
+
+// Orange weapons enter the growth pool after floor 1, and their natural upgrade weights
+// stay 25% lower for both held and backup weapons across every level and charge bonus.
+{
+  const b = new RogueBuild()
+  for (let seed = 1; seed <= 128; seed++) {
+    const opts = b.makeWeaponPickOptions(seed)
+    assert.equal(new Set(opts.map(o => o.id)).size, 3)
+    assert.ok(opts.every(o => !isOrangeWeapon(o.id) && o.toLv === 1))
+  }
+  b.weaponId = 'RW_INCIN'
+  const gold = new Set()
+  for (let seed = 1; seed <= 512; seed++) {
+    for (const o of b.makeGrowthOptions(2, seed)) if (isOrangeWeaponPick(o)) {
+      assert.equal(o.toLv, 1)
+      assert.equal(o.rarity, 'legend')
+      gold.add(o.id)
+    }
+  }
+  assert.deepEqual(gold, new Set(['RW_PLASMA', 'RW_VACUUM']))
+  for (const id of gold) b.applyOption({ kind: 'weapon_pick', id })
+  for (const id of gold) for (const charge of [1, 12]) for (let lv = 1; lv < 6; lv++) {
+    b.chargeLv = charge
+    for (const wid of b.weaponIds()) b.weapons[wid].lv = lv
+    const weight = wid => b.growthPool(6).find(e => e.opt.id === wid).w
+    b.switchWeapon('RW_INCIN')
+    const regularHeld = weight('RW_INCIN'), orangeBackup = weight(id)
+    b.switchWeapon(id)
+    assert.equal(weight(id), regularHeld * 0.75)
+    assert.equal(orangeBackup, weight('RW_INCIN') * 0.75)
+    assert.equal(b.weaponLevelOption(id).rarity, 'legend')
+  }
+}
+
+// Third refresh and Boss guarantee can both land in the same hand. A key, an unowned
+// orange or a max-level evolution cannot occupy the orange-upgrade guarantee.
+for (const boss of [false, true]) for (const mode of ['held', 'backup', 'heldMax', 'allMax', 'none']) {
+  for (let seed = 201; seed <= 300; seed++) {
+    const rr = new RogueTowerRun(seed)
+    const b = rr.build
+    b.weaponId = 'RW_INCIN'
+    if (mode !== 'none') {
+      for (const id of ['RW_VACUUM', 'RW_PLASMA']) b.applyOption({ kind: 'weapon_pick', id })
+      if (mode !== 'backup') b.switchWeapon('RW_PLASMA')
+      if (mode === 'heldMax' || mode === 'allMax') { b.weapons.RW_PLASMA.lv = 6; b.skills.RS_MAGNET = 1 }
+      if (mode === 'allMax') b.weapons.RW_VACUUM.lv = 6
+    }
+    rr.floor = boss ? 5 : 3
+    rr.onFloorClear(60, 0)
+    rr.rerollDraft()
+    rr.rerollDraft(true)
+    const reloaded = RogueTowerRun.fromSnapshot(rr.snapshot())
+    assert.equal(reloaded.rerollDraft(true), true)
+    const opts = reloaded.pendingDraft.options
+    const target = mode === 'held' ? 'RW_PLASMA' : mode === 'backup' || mode === 'heldMax' ? 'RW_VACUUM' : undefined
+    assert.equal(reloaded.build.orangeUpgradeTarget(), target)
+    assert.equal(new Set(opts.map(o => o.id)).size, 3)
+    if (target) {
+      const o = opts.find(o => o.id === target && o.kind === 'weapon_up')
+      assert.ok(o && o.badge.includes('第3刷保底'))
+    } else assert.ok(opts.every(o => !o.badge.includes('第3刷保底')))
+    if (boss) assert.ok(RogueBuild.isPremium(opts[0]) && opts[0].badge.includes('Boss 保底'))
+    assert.deepEqual(RogueTowerRun.fromSnapshot(reloaded.snapshot()).pendingDraft, reloaded.snapshot().pendingDraft)
+    assert.equal(reloaded.rerollDraft(true), false)
+
+    // Saves made after 5 refreshes under the old rules get their third-refresh reward on migration.
+    const old = rr.snapshot()
+    delete old.pendingDraft.rerollsUsed
+    old.pendingDraft.adRerollsUsed = 5
+    const legacy = RogueTowerRun.fromSnapshot(old)
+    assert.equal(legacy.rerollsLeft(), 0)
+    if (target) assert.ok(legacy.pendingDraft.options.some(o => o.kind === 'weapon_up' && o.id === target))
+  }
+}
+
+// The live projectile keeps its firing weapon's fuse, blast and evolution after switching.
+{
+  const spec = rogueFloorSpec(4, 31)
+  const b = new RogueBuild()
+  b.weaponId = 'RW_PLASMA'
+  b.applyOption({ kind: 'weapon_pick', id: 'RW_VACUUM' })
+  const s = new GameSession({ levelId: spec.level.id, seed: 31, rogueSpec: spec, rogueBuild: b })
+  let oldCadence = Infinity, oldBlast = 0, oldRange = 0, oldWind = 0
+  for (let lv = 1; lv <= 6; lv++) {
+    b.switchWeapon('RW_PLASMA'); b.weaponLv = lv
+    const plasma = s.toolDef()
+    assert.ok(plasma.cadence < oldCadence && plasma.radiusM > oldBlast)
+    oldCadence = plasma.cadence; oldBlast = plasma.radiusM
+    b.switchWeapon('RW_VACUUM'); b.weaponLv = lv
+    const wind = s.toolDef()
+    assert.ok(wind.rangeM > oldRange && wind.radiusM > oldWind)
+    oldRange = wind.rangeM; oldWind = wind.radiusM
+    if (lv === 1) assert.deepEqual([oldCadence, oldBlast, oldRange, oldWind], [1.45, 1.65, 7, 1.45])
+  }
+  const round2 = v => Math.round(v * 100) / 100
+  assert.deepEqual([oldCadence, oldBlast, oldRange, oldWind].map(round2), [0.84, 2.57, 10.85, 2.90])
+  b.switchWeapon('RW_PLASMA'); b.weaponEvo = true
+  s.frame(0.05, mkInput({fireHeld: true, firePressed: true}))
+  assert.equal(s.plasmaOrbs.length, 1)
+  s.switchRogueWeapon('RW_VACUUM')
+  for (let i = 0; i < 40 && s.plasmaOrbs[0]?.phase !== 'arming'; i++) s.frame(0.05, mkInput())
+  assert.equal(s.plasmaOrbs[0].phase, 'arming')
+  assert.equal(s.plasmaOrbs[0].armDuration, 0.35)
+  const blasts = []
+  const clear = s.clear.bind(s)
+  s.clear = (...args) => { if (args[6] === 'blast') blasts.push(args[4]); return clear(...args) }
+  for (let i = 0; i < 10 && s.plasmaOrbs.length; i++) s.frame(0.05, mkInput())
+  assert.deepEqual(blasts, [840, 960, 660, 65, 65])
+  assert.equal(s.rogue.plasmaFields.length, 1)
+  assert.equal(s.rogue.delayedBlasts.length, 2)
+  const classic = new GameSession({ levelId: 'barn_main', seed: 31 })
+  const standard = []
+  classic.clear = (...args) => { standard.push(args[4]); return { removed: 0, reach: 0 } }
+  classic.detonatePlasmaOrb(0, 1, 0, 2.35)
+  assert.deepEqual(standard, [140, 160, 110], 'classic mecha retains its original bonus shot')
 }
 
 console.log('PASS 无尽海草塔 (Rogue Tower): 6 weapons (all ownable, switchable) (incl. 1-3s delayed laser), 12 skills, 10 base cards, 6 levels + EVO, moving hay/needle, boss shell, dual needle & persistence')

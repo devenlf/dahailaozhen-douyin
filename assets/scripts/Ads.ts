@@ -9,6 +9,8 @@ export type AdPlacement =
   | 'disaster-aid'
   | 'mecha-trial'
   | 'storm-trial'
+  | 'rogue-plasma-unlock'
+  | 'rogue-vacuum-unlock'
   | 'rogue-reroll'
   | 'rogue-revive'
 
@@ -22,6 +24,8 @@ export const endlessRevive: AdPlacement = 'endless-revive'
 export const disasterAid: AdPlacement = 'disaster-aid'
 export const mechaTrial: AdPlacement = 'mecha-trial'
 export const stormTrial: AdPlacement = 'storm-trial'
+export const roguePlasmaUnlock: AdPlacement = 'rogue-plasma-unlock'
+export const rogueVacuumUnlock: AdPlacement = 'rogue-vacuum-unlock'
 export const rogueReroll: AdPlacement = 'rogue-reroll'
 export const rogueRevive: AdPlacement = 'rogue-revive'
 
@@ -34,7 +38,7 @@ export const ACTIVE_PLACEMENTS: readonly AdPlacement[] = [
   disasterAid,
   mechaTrial,
   stormTrial,
-  rogueReroll,
+  roguePlasmaUnlock, rogueVacuumUnlock, rogueReroll,
   rogueRevive,
 ]
 
@@ -255,7 +259,7 @@ function validateAdRewardQuantity(rewardCode: AdPlacement, quantity: number) {
   if (rewardCode === stormTrial && quantity !== 60) {
     throw Error('Invalid storm trial duration')
   }
-  if (rewardCode === rogueReroll && quantity !== 1) {
+  if ((rewardCode === rogueReroll || rewardCode === roguePlasmaUnlock || rewardCode === rogueVacuumUnlock) && quantity !== 1) {
     throw Error('Invalid rogue draft reward quantity')
   }
   if (rewardCode === rogueRevive && quantity !== 60) {

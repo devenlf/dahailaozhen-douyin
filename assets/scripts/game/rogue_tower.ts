@@ -7,7 +7,7 @@ import { HAY_CFG, type LevelConfig } from './config'
 import type { DurableAdState } from '../Ads'
 import { deriveSeed, RNG } from './rng'
 import {
-  normalizeRogueDraft, RogueBuild, ROGUE_AD_REROLL_LIMIT, ROGUE_REVIVE_LIMIT, ROGUE_START_COINS,
+  isOrangeWeaponPick, normalizeRogueDraft, RogueBuild, ROGUE_REROLL_LIMIT, ROGUE_REVIVE_LIMIT, ROGUE_START_COINS,
   type RogueBuildSnapshot, type RogueComputedStats,
   type RogueDraftOption, type RogueDraftState,
 } from './rogue_cards'
@@ -1010,9 +1010,9 @@ export class RogueTowerRun {
   adRewards: DurableAdState = { grantedAdIds: [] }
   stageSnapshot: any | null = null
 
-  constructor(seed: number, opts?: { paidMecha?: boolean; paidStorm?: boolean }) {
+  constructor(seed: number) {
     this.seed = seed || 1
-    this.build = new RogueBuild(opts)
+    this.build = new RogueBuild()
     this.coins = ROGUE_START_COINS
   }
 
@@ -1025,7 +1025,7 @@ export class RogueTowerRun {
       picksRemaining: 1,
       isBossReward: false,
       options: this.build.makeWeaponPickOptions(s),
-      adRerollsUsed: 0,
+      rerollsUsed: 0,
       doubleUsedThisDraft: false,
     }
     return this.pendingDraft
@@ -1043,10 +1043,10 @@ export class RogueTowerRun {
     return true
   }
 
-  /** Rewarded-video rerolls still available on the current 3-choice draw. */
-  adRerollsLeft(): number {
+  /** Rerolls still available on the current 3-choice draw. */
+  rerollsLeft(): number {
     const d = this.pendingDraft
-    return d ? Math.max(0, ROGUE_AD_REROLL_LIMIT - (d.adRerollsUsed || 0)) : 0
+    return d ? Math.max(0, ROGUE_REROLL_LIMIT - (d.rerollsUsed || 0)) : 0
   }
 
   /** Time-up extensions left in this run. */
@@ -1054,11 +1054,12 @@ export class RogueTowerRun {
     return Math.max(0, ROGUE_REVIVE_LIMIT - this.revivesUsed)
   }
 
-  /** Rerolls the current draw after a completed rewarded video (or ad-free pass); 5 per draw. */
-  rerollDraft(): boolean {
+  /** Only the first refresh of a hand is free. */
+  rerollDraft(rewardGranted = false): boolean {
     const d = this.pendingDraft
-    if (!d || this.adRerollsLeft() <= 0 || !this.draftRerollUseful()) return false
-    d.adRerollsUsed = (d.adRerollsUsed || 0) + 1
+    if (!d || this.rerollsLeft() <= 0 || !this.draftRerollUseful()) return false
+    if (d.rerollsUsed > 0 && !rewardGranted) return false
+    d.rerollsUsed += 1
     const s = deriveSeed(this.seed, `draft_rr_${this.draftSeq++}`)
     if (d.phase === 'opening_weapon') {
       d.options = this.build.makeWeaponPickOptions(s)
@@ -1068,15 +1069,17 @@ export class RogueTowerRun {
       d.options = this.build.makeOpeningSkillOptions(s)
     } else {
       d.options = this.build.makeGrowthOptions(d.floor, s, d.isBossReward)
+      if (d.rerollsUsed === ROGUE_REROLL_LIMIT) this.build.guaranteeOrangeUpgrade(d.options)
     }
     return true
   }
 
   /** Picks one option; returns 'draft' if another pick/draw remains, or 'ready' to enter the floor. */
-  pickDraftOption(index: number): { status: 'draft' | 'ready'; picked?: RogueDraftOption } {
+  pickDraftOption(index: number, unlockGranted = false): { status: 'draft' | 'ready'; picked?: RogueDraftOption } {
     const d = this.pendingDraft
     if (!d || index < 0 || index >= d.options.length) return { status: 'draft' }
     const picked = d.options[index]
+    if (!picked || (isOrangeWeaponPick(picked) && !unlockGranted)) return { status: 'draft' }
     this.build.applyOption(picked)
     d.picksRemaining = Math.max(0, d.picksRemaining - 1)
     d.options.splice(index, 1)
@@ -1094,7 +1097,7 @@ export class RogueTowerRun {
         picksRemaining: 1,
         isBossReward: false,
         options: this.build.makeOpeningSkillOptions(s),
-        adRerollsUsed: 0,
+        rerollsUsed: 0,
         doubleUsedThisDraft: false,
       }
       return { status: 'draft', picked }
@@ -1112,7 +1115,7 @@ export class RogueTowerRun {
         picksRemaining: 1,
         isBossReward: bossGrowth,
         options: this.build.makeGrowthOptions(d.floor, s, bossGrowth),
-        adRerollsUsed: 0,
+        rerollsUsed: 0,
         doubleUsedThisDraft: false,
       }
       return { status: 'draft', picked }
@@ -1138,7 +1141,7 @@ export class RogueTowerRun {
       picksRemaining: 1,
       isBossReward: wasBoss,
       options: this.build.makeGrowthOptions(this.floor, s, wasBoss),
-      adRerollsUsed: 0,
+      rerollsUsed: 0,
       doubleUsedThisDraft: false,
     }
     return this.pendingDraft
@@ -1179,7 +1182,22 @@ export class RogueTowerRun {
     run.doubleUsed = Boolean(snap.doubleUsed)
     run.draftSeq = Math.max(1, Math.floor(Number(snap.draftSeq) || 1))
     run.build = RogueBuild.fromSnapshot(snap.build)
-    run.pendingDraft = normalizeRogueDraft(snap.pendingDraft)
+    const d = run.pendingDraft = normalizeRogueDraft(snap.pendingDraft)
+    if (d?.phase === 'opening_weapon' && d.options.some(isOrangeWeaponPick)) {
+      const kept = new Set(d.options.filter(opt => !isOrangeWeaponPick(opt)).map(opt => opt.id))
+      const replacements = run.build.makeWeaponPickOptions(deriveSeed(run.seed, 'legacy_opening'))
+        .filter(opt => !kept.has(opt.id))
+      d.options = d.options.flatMap(opt => isOrangeWeaponPick(opt) ? replacements.splice(0, 1) : [opt])
+    }
+    if (d && d.phase === 'floor_clear' && d.rerollsUsed === ROGUE_REROLL_LIMIT && snap.pendingDraft?.rerollsUsed === undefined) {
+      run.build.guaranteeOrangeUpgrade(d.options)
+    }
+    // Old Boss weapon-only draws can contain just the two now-gated weapons.
+    if (d?.phase === 'weapon_unlock' && d.options.every(isOrangeWeaponPick)) {
+      const fallback = run.build.makeGrowthOptions(d.floor, deriveSeed(run.seed, 'legacy_free_choice'))
+        .find(opt => !isOrangeWeaponPick(opt))
+      if (fallback) d.options.push(fallback)
+    }
     run.adRewards = snap.adRewards && Array.isArray(snap.adRewards.grantedAdIds)
       ? JSON.parse(JSON.stringify(snap.adRewards))
       : { grantedAdIds: [] }

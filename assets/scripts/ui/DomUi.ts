@@ -12,7 +12,7 @@ import type { RelicStore } from '../game/relics'
 import { PLASMA_CANNON_CD, type GameSession } from '../game/session'
 import { DAILY_MUTATOR_BY_ID, dailyDateKey, dailySpec } from '../game/storm_season'
 import {
-  ROGUE_AD_REROLL_LIMIT, ROGUE_BASE_BY_ID, ROGUE_CHARGE_POWER_PER_LV, ROGUE_REVIVE_LIMIT, ROGUE_CHARGE_SPEED_CAP, ROGUE_CHARGE_SPEED_PER_LV, ROGUE_MAX_LV,
+  isOrangeWeapon, isOrangeWeaponPick, ownsRogueWeaponEntitlement, ROGUE_REROLL_LIMIT, ROGUE_BASE_BY_ID, ROGUE_CHARGE_POWER_PER_LV, ROGUE_REVIVE_LIMIT, ROGUE_CHARGE_SPEED_CAP, ROGUE_CHARGE_SPEED_PER_LV, ROGUE_MAX_LV,
   ROGUE_SKILL_BY_ID, ROGUE_SKILL_SLOTS, ROGUE_WEAPONS, ROGUE_WEAPON_BY_ID, type RogueBuild,
   type RogueDraftOption, type RogueRarity,
 } from '../game/rogue_cards'
@@ -121,7 +121,7 @@ export interface UiCallbacks {
   onEndlessRetryPractice: () => void
   onEndlessFinish: () => void
   onStartRogueTower?: (fresh: boolean) => void
-  onPickRogueCard?: (idx: number, uid?: string) => void
+  onPickRogueCard?: (idx: number, uid?: string, seq?: number) => void
   onSwitchRogueWeapon?: (weaponId: string) => void
   onWatchRogueReroll?: () => void
   onWatchRogueRevive?: () => void
@@ -1275,7 +1275,7 @@ export class DomUi {
             rogueRun.pendingDraft?.phase,
             rogueRun.pendingDraft?.drawsLeft,
             rogueRun.pendingDraft?.picksRemaining,
-            rogueRun.pendingDraft?.adRerollsUsed,
+            rogueRun.pendingDraft?.rerollsUsed,
             rogueRun.pendingDraft?.options.map(o => o.uid).join(','),
             rogueRun.build.chargeLv,
             rogueRun.revivesUsed,
@@ -1329,7 +1329,7 @@ export class DomUi {
           if (endlessRun) this.buildEndlessCard(endlessRun, run, adAvailable, adWaiting, adFreeOwned, iapPending, notice)
           break
         case 'rogue_draft':
-          if (rogueRun) this.buildRogueDraft(rogueRun, adAvailable, adWaiting, adFreeOwned)
+          if (rogueRun) this.buildRogueDraft(rogueRun, adAvailable, adWaiting, adFreeOwned, notice)
           break
         case 'confirm':
           this.buildConfirm(notice)
@@ -3976,11 +3976,14 @@ export class DomUi {
     adAvailable: boolean,
     adWaiting: boolean,
     adFreeOwned: boolean,
+    notice: string,
   ) {
     const draft = rogueRun.pendingDraft
     if (!draft) return
+    const drawSeq = rogueRun.draftSeq
     const b = rogueRun.build
     const compact = this.viewH < 430
+    const tight = this.viewW < 660 && this.viewH < 370
 
     const wrap = document.createElement('div')
     wrap.className = 'hay-panel'
@@ -4000,21 +4003,24 @@ export class DomUi {
     const wInfo = b.weaponId
       ? `${ROGUE_WEAPON_BY_ID[b.weaponId].icon}${b.weaponEvo ? ROGUE_WEAPON_BY_ID[b.weaponId].evoName : `${ROGUE_WEAPON_BY_ID[b.weaponId].name} Lv${b.weaponLv}`}`
       : '未选武器'
+    const shortTitle = draft.phase === 'opening_weapon' ? '开局 · 选武器'
+      : draft.phase === 'opening_skill' ? '开局 · 选起手技能'
+      : `第 ${draft.floor - 1} 层${draft.isBossReward || draft.phase === 'weapon_unlock' ? ' Boss' : ''} · ${draft.phase === 'weapon_unlock' ? '选新武器' : '选成长卡'}`
     head.innerHTML = `
       <div style="min-width:0;flex:1;">
-        <div style="font-size:${compact ? 15 : 18}px;font-weight:900;color:#ffe9b3;line-height:1.2;">${titleText}</div>
+        <div style="font-size:${compact ? 15 : 18}px;font-weight:900;color:#ffe9b3;line-height:1.2;">${tight ? shortTitle : titleText}</div>
         <div style="font-size:11px;color:#cec0a2;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
           当前：${esc(wInfo)}${b.weaponIds().length > 1 ? ` · 武器 ${b.weaponIds().length}/${ROGUE_WEAPONS.length}` : ''} · 流派 ${b.skillIds().length}/${ROGUE_SKILL_SLOTS} · 基础天赋 ${b.baseIds().length}
         </div>
       </div>
-      <div class="hay-glass hay-charge hay-charge-wide${this.lastDraftChargeLv !== undefined && this.lastDraftChargeLv < b.chargeLv ? ' flash' : ''}">
+      <div ${tight ? 'style="min-width:105px;width:115px;"' : ''} class="hay-glass hay-charge hay-charge-wide${this.lastDraftChargeLv !== undefined && this.lastDraftChargeLv < b.chargeLv ? ' flash' : ''}">
         <div class="hay-charge-head"><b>⚡ 充能 Lv${b.chargeLv}</b><span>${rogueRun.coins}/${b.chargeReq()}</span></div>
         <div class="hay-charge-bar"><div class="hay-charge-fill" style="width:${Math.round(Math.min(1, rogueRun.coins / Math.max(1, b.chargeReq())) * 100)}%"></div></div>
-        <div style="font-size:10px;color:#cec0a2;margin-top:2px;">${esc(chargeBonusText(b.chargeLv))}</div>
+        ${tight ? '' : `<div style="font-size:10px;color:#cec0a2;margin-top:2px;">${esc(chargeBonusText(b.chargeLv))}</div>`}
       </div>
     `
     this.lastDraftChargeLv = b.chargeLv
-    head.appendChild(this.btn('保存返回', () => this.cb.onBackToHome()))
+    head.appendChild(this.btn('保存返回', () => this.cb.onBackToHome(), 'default', adWaiting))
     wrap.appendChild(head)
 
     // 3 Cards Grid
@@ -4027,6 +4033,7 @@ export class DomUi {
       legend: '#ffb040',
     }
 
+    const rarityName: Record<RogueRarity, string> = { common: '普通', rare: '蓝卡', epic: '紫卡', legend: '橙卡' }
     draft.options.forEach((opt: RogueDraftOption, idx: number) => {
       const col = rarityCol[opt.rarity] || '#e8c474'
       const card = document.createElement('div')
@@ -4039,39 +4046,48 @@ export class DomUi {
             const filled = i < opt.fromLv
             const nextPip = i >= opt.fromLv && i < opt.toLv
             const bg = filled ? '#96be68' : nextPip ? col : 'rgba(255,255,255,0.14)'
-            return `<span style="display:inline-block;width:${compact ? 11 : 14}px;height:6px;border-radius:2px;background:${bg};margin-right:3px;"></span>`
+            return `<span style="display:inline-block;width:${compact ? 11 : 14}px;height:6px;border-radius:2px;background:${bg};"></span>`
           }).join('')
 
       const iconHtml = opt.imgIcon
         ? `<img src="./ui/${opt.imgIcon}" style="width:${compact ? 30 : 38}px;height:${compact ? 30 : 38}px;object-fit:contain;flex-shrink:0;" alt="">`
         : `<div style="font-size:${compact ? 26 : 32}px;line-height:1;flex-shrink:0;">${opt.icon}</div>`
 
+      const subDesc = tight && opt.kind === 'weapon_pick'
+        ? `超武钥匙 · ${ROGUE_SKILL_BY_ID[ROGUE_WEAPON_BY_ID[opt.id as keyof typeof ROGUE_WEAPON_BY_ID].evoSkill].name}`
+        : opt.subDesc
       card.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:${compact ? 3 : 5}px;min-height:0;overflow:hidden;">
-          <div style="font-size:10.5px;font-weight:800;color:${col};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(opt.badge)}</div>
-          <div style="display:flex;align-items:center;gap:8px;">
+          <div style="flex:none;font-size:10.5px;font-weight:800;color:${col};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${rarityName[opt.rarity]} · ${esc(rogueDraftBadge(opt))}</div>
+          <div style="flex:none;display:flex;align-items:center;gap:${tight ? 4 : 8}px;">
             ${iconHtml}
             <div style="min-width:0;flex:1;">
-              <div style="font-size:${compact ? 13.5 : 15.5}px;font-weight:900;color:#ffe9b3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(opt.name)}</div>
-              <div style="margin-top:2px;">${pips}</div>
+              <div style="font-size:${compact ? 13.5 : 15.5}px;font-weight:900;color:#ffe9b3;line-height:1.15;overflow-wrap:anywhere;">${esc(opt.name)}</div>
+              <div style="display:flex;gap:${tight ? 2 : 3}px;margin-top:4px;">${pips}</div>
             </div>
           </div>
-          <div style="font-size:${compact ? 11.5 : 12.5}px;color:#f4ebd4;line-height:1.38;">${esc(opt.desc)}</div>
-          ${opt.subDesc ? `<div style="font-size:10.5px;color:#cec0a2;line-height:1.3;">${esc(opt.subDesc)}</div>` : ''}
+          <div style="min-height:0;overflow-y:auto;overflow-x:hidden;">
+            <div style="font-size:${compact ? 11.5 : 12.5}px;color:#f4ebd4;line-height:1.38;">${esc(opt.desc)}</div>
+            ${subDesc ? `<div style="margin-top:3px;font-size:10.5px;color:#cec0a2;line-height:1.3;">${esc(subDesc)}</div>` : ''}
+          </div>
         </div>
       `
-      const pick = () => this.playPickOut(grid, card, () => this.cb.onPickRogueCard?.(idx, opt.uid))
-      const pickBtn = this.btn(
-        opt.kind === 'weapon_evo' ? '✨ 融合超武' : '选择此项',
-        pick,
-        opt.kind === 'weapon_evo' ? 'warm' : 'primary',
-        adWaiting,
-      )
+      const unlock = isOrangeWeaponPick(opt)
+      const needsVideo = unlock && !ownsRogueWeaponEntitlement(opt.id, adFreeOwned, this.mechaOwnedCached, this.stormOwnedCached)
+      const select = () => this.cb.onPickRogueCard?.(idx, opt.uid, drawSeq)
+      // Keep the SDK call on the button's user gesture. Other cards can play their exit animation.
+      const pick = needsVideo ? select : () => this.playPickOut(grid, card, select)
+      const label = needsVideo ? (adAvailable ? '📺 看视频激活 Lv1' : '激活视频暂不可用')
+        : unlock ? '权益激活 Lv1'
+        : opt.kind === 'weapon_evo' ? '✨ 融合超武'
+        : opt.kind === 'weapon_up' && isOrangeWeapon(opt.id) ? `升级至 Lv${opt.toLv}` : '选择此项'
+      const pickBtn = this.btn(label, pick, unlock || opt.kind === 'weapon_evo' ? 'warm' : 'primary',
+        adWaiting || (needsVideo && !adAvailable))
       pickBtn.style.width = '100%'
       if (compact) { pickBtn.style.height = '28px'; pickBtn.style.fontSize = '12px' }
       card.appendChild(pickBtn)
       card.addEventListener('click', e => {
-        if ((e.target as HTMLElement).tagName === 'BUTTON' || adWaiting) return
+        if ((e.target as HTMLElement).tagName === 'BUTTON' || adWaiting || needsVideo) return
         this.cb.onUiClickSfx()
         pick()
       })
@@ -4079,7 +4095,7 @@ export class DomUi {
     })
     wrap.appendChild(grid)
 
-    // Footer: ad reroll (unlimited)
+    // Refresh cost and pity target belong to the current hand.
     const foot = document.createElement('div')
     foot.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-shrink:0;flex-wrap:wrap;'
     const leftHint = document.createElement('div')
@@ -4087,6 +4103,13 @@ export class DomUi {
     leftHint.textContent = draft.picksRemaining > 1
       ? `✨ 还可连续任选 ${draft.picksRemaining} 张！`
       : `下一层：第 ${draft.floor} 层${draft.floor % 5 === 0 ? ' [Boss 关]' : ''}${draft.phase === 'floor_clear' ? ' · 武器、技能、属性全随机' : ''}`
+    const target = draft.phase === 'floor_clear' && b.orangeUpgradeTarget()
+    if (target && rogueRun.draftRerollUseful()) {
+      const weapon = ROGUE_WEAPON_BY_ID[target].name
+      if (draft.rerollsUsed < ROGUE_REROLL_LIMIT) leftHint.textContent = `第 3 次刷新必出「${weapon}」升级`
+      else if (draft.options.some(o => o.kind === 'weapon_up' && o.id === target)) leftHint.textContent = `第 3 刷保底已出现 · ${weapon}升级`
+    }
+    if (notice) leftHint.textContent = notice
     foot.appendChild(leftHint)
 
     const actRow = document.createElement('div')
@@ -4095,13 +4118,14 @@ export class DomUi {
       actRow.appendChild(this.btn('正在播放激励视频…', () => {}, 'default', true))
       actRow.appendChild(this.btn('取消', () => this.cb.onCancelAdWait()))
     } else if (!rogueRun.draftRerollUseful()) {
-      actRow.appendChild(this.btn('已是全部可选武器', () => {}, 'default', true))
-    } else if (rogueRun.adRerollsLeft() <= 0) {
-      actRow.appendChild(this.btn('本轮刷新次数已用完', () => {}, 'default', true))
-    } else if (adFreeOwned || adAvailable) {
-      actRow.appendChild(this.btn(`${adFreeOwned ? '✓ 免广刷新' : '📺 看广告刷新'}（${rogueRun.adRerollsLeft()}/${ROGUE_AD_REROLL_LIMIT}）`, () => this.cb.onWatchRogueReroll?.(), 'warm'))
+      actRow.appendChild(this.btn('已展示全部可选卡', () => {}, 'default', true))
+    } else if (rogueRun.rerollsLeft() <= 0) {
+      actRow.appendChild(this.btn('本轮 3 次刷新已用完', () => {}, 'default', true))
     } else {
-      actRow.appendChild(this.btn('📺 广告暂不可用', () => {}, 'default', true))
+      const free = draft.rerollsUsed === 0
+      const enabled = free || adFreeOwned || adAvailable
+      const label = free ? '免费刷新' : adFreeOwned ? '✓ 免广刷新' : adAvailable ? '📺 看视频刷新' : '刷新视频暂不可用'
+      actRow.appendChild(this.btn(`${label}（${draft.rerollsUsed + 1}/${ROGUE_REROLL_LIMIT}）`, () => this.cb.onWatchRogueReroll?.(), 'warm', !enabled))
     }
     foot.appendChild(actRow)
     wrap.appendChild(foot)
@@ -4481,6 +4505,24 @@ function esc(s: string): string {
 }
 
 /** 充能等级被动加成的说明文字。 */
+// Keep the important badge legible even on a 568 × 320 landscape screen.
+function rogueDraftBadge(opt: RogueDraftOption): string {
+  const boss = opt.badge.includes('Boss 保底')
+  if (opt.badge.includes('第3刷保底')) return boss ? 'Boss / 第3刷保底' : '第3刷保底'
+  if (boss) return opt.badge.includes('超武钥匙') ? 'Boss 保底 · 超武钥匙' : 'Boss 保底'
+  switch (opt.kind) {
+    case 'weapon_pick': return opt.badge.startsWith('初始武器') ? '初始武器 Lv1' : '新武器 Lv1'
+    case 'weapon_up': {
+      const slot = opt.badge.includes('备用') ? '备用升级' : opt.badge.includes('手持') ? '手持升级' : '武器升级'
+      return `${slot} Lv${opt.toLv}`
+    }
+    case 'weapon_evo': return '超武进化'
+    case 'skill': return `${opt.badge.includes('超武钥匙') ? '超武钥匙' : '流派技能'} Lv${opt.toLv}`
+    case 'base': return `基础属性 Lv${opt.toLv}`
+    case 'infinite': return `无限突破 +${opt.toLv}`
+  }
+}
+
 function chargeBonusText(lv: number): string {
   const n = Math.max(0, lv - 1)
   const power = Math.round(n * ROGUE_CHARGE_POWER_PER_LV * 100)
