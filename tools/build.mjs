@@ -61,10 +61,27 @@ for (const platform of targets) {
     engineModulesConfigKey: 'defaultConfig',
     packages: { [platform]: platforms[platform] },
   }, null, 2))
-  const result = spawnSync(executable, ['--project', resolve(root), '--build', 'configPath=' + path], { stdio: 'inherit' })
-  if (result.error) throw result.error
-  // Cocos Creator CLI documents 36 as its successful build exit code.
-  if (result.status !== 36) throw new Error(`Cocos 构建 ${platform} 退出状态 ${result.status ?? result.signal}`)
+  const realRoot = process.env.COCOS_REAL_ROOT
+  if (realRoot) {
+    // 通过系统启动器（open / LaunchServices）在桌面会话里跑 Cocos 命令行构建。
+    // Agent 后台直接起 Cocos 时资源导入器注册不全，会把 .meta 改成 importer "*" 并写坏 library 缓存，打出空脚本包；
+    // 走 open 启动则与手动打开一样正常。open 拿不到 Cocos 的退出码，改为检查产物。
+    const app = executable.replace(/\/Contents\/MacOS\/[^/]+$/, '')
+    const outDir = join(root, 'build', platform)
+    await rm(outDir, { recursive: true, force: true })
+    const realConfig = join(realRoot, 'local/build-config', platform + '.json')
+    const result = spawnSync('open', ['-W', '-n', '-a', app, '--args', '--project', realRoot, '--build', 'configPath=' + realConfig], { stdio: 'inherit' })
+    if (result.error) throw result.error
+    if (result.status !== 0) throw new Error(`open 启动 Cocos 失败，状态 ${result.status}`)
+    const mainJs = join(outDir, 'assets/main/index.js')
+    const size = await stat(mainJs).then(s => s.size, () => 0)
+    if (size < 500 * 1024) throw new Error(`Cocos 构建 ${platform} 的脚本包只有 ${size} 字节，资源导入失败（检查 git status 里的 .meta 并还原）`)
+  } else {
+    const result = spawnSync(executable, ['--project', resolve(root), '--build', 'configPath=' + path], { stdio: 'inherit' })
+    if (result.error) throw result.error
+    // Cocos Creator CLI documents 36 as its successful build exit code.
+    if (result.status !== 36) throw new Error(`Cocos 构建 ${platform} 退出状态 ${result.status ?? result.signal}`)
+  }
   if (platform === 'web-mobile') {
     const webDir = join(root, 'build/web-mobile')
     const entry = join(webDir, 'index.html')
