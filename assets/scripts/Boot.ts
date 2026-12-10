@@ -218,6 +218,13 @@ export class Boot extends Component {
       onResume: () => this.resumeGame(),
       onReturnEntrance: () => {
         if (!this.run) return
+        // 抖音版分钟救灾：只有卡住时才回到外圈安全点（LUA game/session.lua:600-603）。
+        const p = this.run.player
+        if (TAPTAP_RULES && this.run.disaster && !p.blocked(p.x, p.y, p.z)) {
+          this.showToast('没有卡住：救灾挑战只在卡住时返回安全点')
+          this.changePage('playing', '')
+          return
+        }
         this.run.player.returnToEntrance()
         this.run.wantSave = true
         this.saveCurrent()
@@ -2080,6 +2087,12 @@ export class Boot extends Component {
     const av = this.run.disaster.aidView()
     if (av.status !== 'ready') {
       this.funnel.rewardRejected(av.status === 'cooldown' ? 'cooldown' : 'limit', disasterAid)
+      return
+    }
+    // 抖音版（TapTap 规则）：每项最多 2 次、没有灾草不能选清运，看视频前先挡住（LUA game/disasteraid.lua:20-26）。
+    const offer = av.offers.find(o => o.id === offerId) as { ready?: boolean } | undefined
+    if (TAPTAP_RULES && !offer?.ready) {
+      this.funnel.rewardRejected('limit', disasterAid)
       return
     }
     const stepNum = Math.min(3, this.run.disaster.aidCount + 1)

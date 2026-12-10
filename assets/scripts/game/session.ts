@@ -12,6 +12,7 @@ import {
   DisasterController, EndlessRun, EscapeController, Guide,
   MonsterController, SiegeController, Tutorial,
 } from './modes'
+import { createDisasterController, TapTapDisasterController } from './disaster_taptap'
 import { deriveSeed, rollSeed } from './rng'
 import {
   Economy, Loot, Needle, Player, Tools,
@@ -87,7 +88,7 @@ export class GameSession {
   escape: EscapeController | null = null
   siege: SiegeController | null = null
   monster: MonsterController | null = null
-  disaster: DisasterController | null = null
+  disaster: DisasterController | TapTapDisasterController | null = null
   treasure: TreasureHunt | null = null
   daily: DailyState | null = null
   rogue: RogueFloorRuntime | null = null
@@ -297,7 +298,7 @@ export class GameSession {
     }
 
     if (this.level.monster) this.monster = new MonsterController(this)
-    if (this.level.disaster) this.disaster = new DisasterController(this, Boolean(opts.restore))
+    if (this.level.disaster) this.disaster = createDisasterController(this, Boolean(opts.restore))
     if (this.level.siege) this.siege = new SiegeController(this, Boolean(opts.restore))
     if (this.level.tutorial) this.guide = new Guide(this, opts.tutorialDone)
     else this.tutorial = new Tutorial(this, opts.tutorialDone)
@@ -976,6 +977,8 @@ export class GameSession {
   }
 
   clear(cx: number, cy: number, cz: number, r: number, ticks: number, fallbackIdx: number | undefined, src: string, dx = 0, dy = -1, dz = 0, sourceHardHayMul?: number): { removed: number; reach: number } {
+    // 抖音版分钟救灾：七种灾草的清理倍率（LUA game/session.lua:614）。
+    if (this.disaster instanceof TapTapDisasterController) { ticks = this.disaster.attack(cx, cy, cz, r, ticks, src, fallbackIdx); r = this.disaster.hay.attackR }
     if (ticks <= 0) return { removed: 0, reach: 0 }
     if (this.rogue && this.rogue.spec.hardMul > 1.0) {
       const hardHayMul = sourceHardHayMul ?? this.rogue.build.computeStats().hardHayMul
@@ -1519,7 +1522,9 @@ export class GameSession {
     }
     this.loot.coinMul = this.totalCoinMul()
 
-    const hit = this.raycast(ox, oy, oz, dx, dy, dz, tool.rangeM)
+    let hit = this.raycast(ox, oy, oz, dx, dy, dz, tool.rangeM)
+    // 抖音版分钟救灾：设备缠草堆的瞄准辅助（LUA game/session.lua:861）。
+    if (this.disaster instanceof TapTapDisasterController) hit = this.disaster.taskAim(ox, oy, oz, dx, dy, dz, tool.rangeM, hit)
     this.aim = hit
 
     // Bubble pickup check
@@ -1890,6 +1895,7 @@ export class GameSession {
     const boom = this.boom ? { ...this.boom } : null
     const escape = this.escape ? { ...this.escape } : null
     const disaster = this.disaster ? { ...this.disaster } : null
+    const disasterHay = this.disaster instanceof TapTapDisasterController ? this.disaster.captureRollback() : null
     const player = { ...this.player }, tools = { ...this.tools }
     const cannon = { ...this.cannon }, countdown = this.countdown ? { ...this.countdown } : null
     const state = this.state, wantSave = this.wantSave, eventCount = this.events.length
@@ -1921,6 +1927,7 @@ export class GameSession {
       if (this.boom && boom) Object.assign(this.boom, boom)
       if (this.escape && escape) Object.assign(this.escape, escape)
       if (this.disaster && disaster) Object.assign(this.disaster, disaster)
+      disasterHay?.()
       Object.assign(this.player, player)
       Object.assign(this.tools, tools)
       Object.assign(this.cannon, cannon)

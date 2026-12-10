@@ -7,6 +7,8 @@ import {
 } from './game/config'
 import { SIEGE_BODY_TEMPLATE, siegeCellPoint, siegeCellSize } from './game/modes'
 import type { GameSession } from './game/session'
+import { TapTapDisasterController } from './game/disaster_taptap'
+import { TAPTAP_RULES } from './platform'
 
 export interface SharedSceneTextures {
   woodFloor: Texture2D
@@ -943,11 +945,46 @@ export function createDisasterStage(parent: Node): VenueStage {
     clumpMap.set(c.id, n)
   }
 
+  // 抖音版（TAPTAP_RULES）：每片灾草在外圈走道上的「按 E 处理」点（LUA app/DisasterGrassView.lua:79-82 的立柱 + 灯）。
+  const hazardMats: Material[] = []
+  const hazards: { root: Node; lamp: MeshRenderer; mat: Material | null }[] = []
+  if (TAPTAP_RULES) {
+    for (const k of DISASTER_DATA.kinds) {
+      const c = k.color
+      hazardMats.push(makeUnlitMat((Math.round(c[0] * 255) << 16) | (Math.round(c[1] * 255) << 8) | Math.round(c[2] * 255), undefined, false))
+    }
+    for (let i = 0; i < 16; i++) {
+      const n = new Node('Hazard_' + i)
+      n.parent = root
+      const post = attachMesh(n, 'Post', boxMesh, matBody)
+      post.node.setScale(0.25, 1.6, 0.25)
+      post.node.setPosition(0, 0.55, 0)
+      const lamp = attachMesh(n, 'Lamp', beaconMesh, matActive)
+      lamp.node.setPosition(0, 1.25, 0)
+      n.active = false
+      hazards.push({ root: n, lamp, mat: matActive })
+    }
+  }
+
   return {
     node: root,
     update(run, time) {
       const ds = run.disaster
       if (!ds) return
+      if (ds instanceof TapTapDisasterController) {
+        const groups = ds.hay.groups
+        for (let i = 0; i < hazards.length; i++) {
+          const g = groups[i], h = hazards[i]
+          const show = Boolean(g) && !ds.done && (g.live > 0 || g.reserve > 0) && g.state < (g.kind === 7 ? 2 : 1)
+          if (h.root.active !== show) h.root.active = show
+          if (!show) continue
+          h.root.setPosition(g.x, 0, -g.z)
+          const mat = g.burning > 0 ? matActive : hazardMats[g.kind - 1]
+          if (h.mat !== mat) { h.mat = mat; h.lamp.setSharedMaterial(mat, 0) }
+          const pulse = 1.6 + 0.35 * Math.sin(time * 5 + i)
+          h.lamp.node.setScale(pulse, pulse, pulse)
+        }
+      }
       for (const [id, view] of devMap) {
         const d = DISASTER_DATA.devices[id]
         const task = ds.tasks[d.round - 1]
@@ -967,7 +1004,7 @@ export function createDisasterStage(parent: Node): VenueStage {
     },
     dispose() {
       root.destroy()
-      for (const m of [boxMesh, beaconMesh, frameMesh, matLocked, matActive, matDone, matBody, matClump]) {
+      for (const m of [boxMesh, beaconMesh, frameMesh, matLocked, matActive, matDone, matBody, matClump, ...hazardMats]) {
         m.destroy()
       }
     },
