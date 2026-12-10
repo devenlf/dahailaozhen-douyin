@@ -22,7 +22,7 @@ const {
   ROGUE_WEAPONS, ROGUE_SKILLS, ROGUE_BASES, ROGUE_INF_CARDS, ROGUE_MAX_LV,
   RogueBuild, RogueTowerRun, rogueFloorSpec, GameSession, ProfileStore,
   ROGUE_REVIVE_LIMIT, ROGUE_REVIVE_SEC, ROGUE_FIRE_TIERS, ROGUE_FIRE_WEAPON, ROGUE_INF_FLOOR,
-  rogueUpgradeBasePrice, rogueGodDropChance, legacyChargeSpent, ROGUE_GOD_OFFER_MS,
+  rogueUpgradeBasePrice, rogueGodDropChance, legacyChargeSpent, ROGUE_GOD_OFFER_MS, ROGUE_GOD_MIN_FLOOR,
 } = mod
 
 const mkInput = (patch = {}) => ({
@@ -144,16 +144,21 @@ for (const b of ROGUE_BASES) assert.equal(b.levelDesc.length, 6, `${b.id} must h
   const b = new RogueBuild()
   assert.equal(b.godDropPool().includes(ROGUE_FIRE_WEAPON), false)
   assert.equal(b.godDropPool().length, 5)
-  assert.equal(b.rollGodDrop(1, 0.99, 0), null)
+  // 前三层宝箱不开神装，也不累计保底；第 4 层起才可能开出
+  assert.equal(ROGUE_GOD_MIN_FLOOR, 4)
+  for (const f of [1, 2, 3]) assert.equal(b.rollGodDrop(f, 0, 0), null, `floor ${f}: no god weapon from crates`)
+  assert.equal(b.godDry, 0, 'floors 1-3 do not raise the pity counter')
+  assert.deepEqual(b.pendingWeapons, [])
+  assert.equal(b.rollGodDrop(4, 0.99, 0), null)
   assert.equal(b.godDry, 1, 'a dry crate raises the pity counter')
-  const id = b.rollGodDrop(1, 0.0, 0.5)
+  const id = b.rollGodDrop(4, 0.0, 0.5)
   assert.ok(id && id !== ROGUE_FIRE_WEAPON)
   assert.deepEqual(b.pendingWeapons, [id])
   assert.equal(b.ownsWeapon(id), false, 'dropped weapons are locked until the video')
   assert.equal(b.godDry, 0)
-  assert.equal(b.rollGodDrop(1, 0.0, 0.5), null, 'one drop per floor')
+  assert.equal(b.rollGodDrop(4, 0.0, 0.5), null, 'one drop per floor')
   assert.equal(b.godDropPool().includes(id), false, 'pending weapons never drop twice')
-  const id2 = b.rollGodDrop(2, 0.0, 0.0)
+  const id2 = b.rollGodDrop(5, 0.0, 0.0)
   assert.ok(id2 && id2 !== id)
   assert.equal(b.unlockPendingWeapon('RW_NOPE'), false)
   assert.equal(b.unlockPendingWeapon(id), true)
@@ -182,7 +187,7 @@ for (const b of ROGUE_BASES) assert.equal(b.levelDesc.length, 6, `${b.id} must h
   // Pity: with an unlucky roll every time, a drop still comes by the 7th crate
   const p = new RogueBuild()
   let crates = 0
-  while (!p.rollGodDrop(3, 0.97, 0.1)) crates++
+  while (!p.rollGodDrop(7, 0.97, 0.1)) crates++
   assert.equal(crates, 6)
   // Pool empties once everything is owned or pending
   const full = new RogueBuild()
@@ -191,6 +196,16 @@ for (const b of ROGUE_BASES) assert.equal(b.levelDesc.length, 6, `${b.id} must h
 
   // In a live floor: opening crates rolls the drop and emits an event (timer crates never do)
   const rr = new RogueTowerRun(5150)
+  {
+    // 第 1 层：保底拉满也开不出神装
+    const spec1 = rr.currentFloorSpec()
+    const s1 = new GameSession({ levelId: spec1.level.id, seed: 5150, ranked: true, rogueSpec: spec1, rogueBuild: rr.build })
+    rr.build.godDry = 6
+    for (const c of s1.crates.list.filter(c => !c.timer)) s1.openCrate(c)
+    assert.ok(!s1.popEvents().some(e => e.type === 'RogueGodDrop'), 'floor 1 crates never open a god weapon')
+    assert.deepEqual(rr.build.pendingWeapons, [])
+  }
+  rr.floor = 4
   const spec = rr.currentFloorSpec()
   const s = new GameSession({ levelId: spec.level.id, seed: 5150, ranked: true, rogueSpec: spec, rogueBuild: rr.build })
   rr.build.godDry = 6
@@ -206,7 +221,7 @@ for (const b of ROGUE_BASES) assert.equal(b.levelDesc.length, 6, `${b.id} must h
   assert.ok(ev && rr.build.pendingWeapons.includes(ev.weaponId))
   const restored = GameSession.fromSnapshot(JSON.parse(JSON.stringify(s.snapshot())))
   assert.deepEqual(restored.rogue.build.pendingWeapons, rr.build.pendingWeapons, 'pending weapons survive save/restore')
-  assert.equal(restored.rogue.build.godFloor, 1)
+  assert.equal(restored.rogue.build.godFloor, 4)
 }
 
 // 6. Upgrade panel: price rises after each coin upgrade, free upgrades first, locks and max levels

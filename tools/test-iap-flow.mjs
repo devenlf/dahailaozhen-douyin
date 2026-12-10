@@ -1620,7 +1620,7 @@ for (const purchase of ['buyMechaSkin', 'buyStormVacuum', 'buyAdFreePass']) {
   assert.equal(boot.page, 'playing')
 
   // Chest drop popup: pauses the floor, closing leaves the offer for 5 minutes, then it expires
-  r2.build.rollGodDrop(1, 0, 0)
+  r2.build.rollGodDrop(4, 0, 0)
   const dropped = r2.build.pendingWeapons[0]
   boot.openRogueGodOffer(dropped)
   assert.equal(boot.page, 'rogue_drop')

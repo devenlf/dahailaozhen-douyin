@@ -12,7 +12,7 @@ import type { RelicStore } from '../game/relics'
 import { PLASMA_CANNON_CD, type GameSession } from '../game/session'
 import { DAILY_MUTATOR_BY_ID, dailyDateKey, dailySpec } from '../game/storm_season'
 import {
-  ROGUE_BASE_BY_ID, ROGUE_FIRE_TIERS, ROGUE_FIRE_WEAPON, ROGUE_INF_FLOOR, ROGUE_MAX_LV, ROGUE_REVIVE_LIMIT,
+  ROGUE_BASE_BY_ID, ROGUE_FIRE_TIERS, ROGUE_FIRE_WEAPON, ROGUE_GOD_MIN_FLOOR, ROGUE_INF_FLOOR, ROGUE_MAX_LV, ROGUE_REVIVE_LIMIT,
   ROGUE_SKILL_BY_ID, ROGUE_WEAPONS, ROGUE_WEAPON_BY_ID, type RogueBuild,
   type RogueRarity, type RogueUpgradeItem, type RogueWeaponId,
 } from '../game/rogue_cards'
@@ -4241,7 +4241,7 @@ export class DomUi {
     foot.style.cssText = 'display:flex;align-items:center;gap:8px;flex-shrink:0;min-height:20px;'
     const hint = document.createElement('div')
     hint.style.cssText = `font-size:${compact ? 12 : 13}px;color:#cec0a2;min-width:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;`
-    hint.textContent = notice || (this.rogueTab === 'god' ? '宝箱有机会开出神装，看视频即可永久解锁' : '每次用金币升级后，下一次价格会上涨')
+    hint.textContent = notice || (this.rogueTab === 'god' ? `第 ${ROGUE_GOD_MIN_FLOOR} 层起宝箱有机会开出神装，看视频即可永久解锁` : '每次用金币升级后，下一次价格会上涨')
     foot.appendChild(hint)
     if (adWaiting) foot.appendChild(this.btn('取消视频', () => this.cb.onCancelAdWait()))
     wrap.appendChild(foot)

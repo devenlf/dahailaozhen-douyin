@@ -681,6 +681,9 @@ export const ROGUE_GOD_DROP_BASE = 0.12
 /** Each crate opened without a drop raises the next chance (pity). */
 export const ROGUE_GOD_DROP_STEP = 0.15
 
+/** 前三层宝箱不开神装（也不累计保底），第 4 层起才可能开出。 */
+export const ROGUE_GOD_MIN_FLOOR = 4
+
 /** 宝箱开出的神装只保留 5 分钟：期间可随时看视频解锁，过期后重新回到掉落池。 */
 export const ROGUE_GOD_OFFER_MS = 5 * 60 * 1000
 
@@ -986,9 +989,11 @@ export class RogueBuild {
   /**
    * Called for every opened crate in a tower floor. `chanceRoll` / `pickRoll` are uniform [0, 1).
    * At most one drop per floor; the chance grows with every dry crate. The offer lasts 5 minutes.
+   * Floors below ROGUE_GOD_MIN_FLOOR never drop and do not raise the pity counter.
    */
   rollGodDrop(floor: number, chanceRoll: number, pickRoll: number, now = Date.now()): RogueWeaponId | null {
     this.expirePending(now)
+    if (floor < ROGUE_GOD_MIN_FLOOR) return null
     const pool = this.godDropPool()
     if (!pool.length || this.godFloor === floor) return null
     if (chanceRoll >= rogueGodDropChance(this.godDry)) {
