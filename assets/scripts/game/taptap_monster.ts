@@ -115,7 +115,8 @@ function layoutFor(g: GrassGrid): Layout {
   }
   allocate(body, CFG.bodyTicks)
   allocate(ground, CFG.groundTicks)
-  const all = [...ids.values()].sort((a, b) => a.idx - b.idx)
+  // 不能写 [...ids.values()]：Cocos 宽松编译把展开当数组拼接，Map 迭代器会变成单个元素。
+  const all = Array.from(ids.values()).sort((a, b) => a.idx - b.idx)
   const n = all.length
   const L: Layout = {
     key, n,

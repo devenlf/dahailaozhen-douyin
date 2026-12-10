@@ -8,7 +8,7 @@
   },
   "scripts": {
     "sync": "node tools/sync.mjs",
-    "test": "node tools/test.mjs && node tools/test-storm-season.mjs && node tools/test-rogue-tower.mjs && node tools/test-profile.mjs && node tools/test-hay.mjs && node tools/test-ads.mjs && node tools/test-analytics.mjs && node tools/test-taptap.mjs && npm run test:iap",
+    "test": "node tools/check-loose-spread.cjs && node tools/test.mjs && node tools/test-storm-season.mjs && node tools/test-rogue-tower.mjs && node tools/test-profile.mjs && node tools/test-hay.mjs && node tools/test-ads.mjs && node tools/test-analytics.mjs && node tools/test-taptap.mjs && npm run test:iap",
     "test:iap": "node tools/test-iap.mjs && node tools/test-iap-flow.mjs",
     "build": "node tools/build.mjs",
     "check": "tsc --noEmit"

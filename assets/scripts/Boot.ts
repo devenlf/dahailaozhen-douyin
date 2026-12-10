@@ -3057,7 +3057,7 @@ export class Boot extends Component {
             // Guide.update stops once the needle is placed; record these observed
             // final objectives before returning to the result page.
             if (run.guide && run.needle.state === 'placed') {
-              this.funnel.guide([...run.guide.done, 'g_find', 'g_pick', 'g_return'])
+              this.funnel.guide(Array.from(run.guide.done).concat(['g_find', 'g_pick', 'g_return']))
             }
             this.funnel.outcome('complete')
             this.sfx.setFlame(false)

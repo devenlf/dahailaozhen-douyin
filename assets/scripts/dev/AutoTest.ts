@@ -61,6 +61,7 @@ function find(re: RegExp): any {
 }
 
 export async function runAutoTest(boot: any) {
+  g.__autotestBoot = boot // 只在测试包里：方便用调试端口查看运行状态
   const page = () => boot.page
   const tap = async (re: RegExp, wait = 1800) => {
     const el = find(re)
@@ -204,6 +205,40 @@ export async function runAutoTest(boot: any) {
       log('scrolled titles, scrollTop=', sc.scrollTop)
     }
     await tap(/^返回$/, 1800)
+
+    // 抖音版（TAPTAP_RULES）新增 / 重做的模式逐个进一遍，看渲染与每步更新有没有报错、帧率是否正常。
+    const tt = g.tt
+    tt?.onError?.((e: any) => log('ONERROR', e?.message || e))
+    for (const id of ['barn_main', 'barn_boom', 'siege_classic', 'straw_monster', 'disaster_v1', 'escape_field', 'treasure_main']) {
+      log('STEP mode', id)
+      try {
+        boot.enterLevel(id, true)
+      } catch (err) {
+        log('ENTER ERROR', id, (err as any)?.message || err)
+        continue
+      }
+      await sleep(6000)
+      const run = boot.run
+      log('mode', id, 'page=', page(), 'ctrl=', run?.monster?.constructor?.name || run?.disaster?.constructor?.name || (run?.siege ? 'siege' : '') || '-',
+        'remain=', Math.round(run?.displayRemaining?.() ?? -1))
+      const m = run?.monster
+      if (m) {
+        let sum = 0
+        for (let i = 0; i < (m.amount?.length || 0); i++) sum += m.amount[i]
+        log('monster ground=', m.groundTicks, 'body=', m.bodyTicks, 'cells=', m.amount?.length, 'amountSum=', sum,
+          'gridRemain=', run.grid.remaining, 'init=', run.grid.initialTicks, 'mass=', Boolean(run.grid.mass), 'phase=', m.phase)
+      }
+      if (id === 'barn_main' && run) {
+        // A-01：本局游玩满 60 秒解锁广告武器礼包（测试包不自动弹，这里走右上角入口的手动打开）
+        run.playTime = 61
+        await sleep(1000)
+        log('ad weapon open=', boot.openAdWeapon('', false), 'page=', page(), 'offers=', JSON.stringify(run.adWeaponView?.().offers?.map((o: any) => o.state)))
+        await sleep(2000)
+        await tap(/关闭|稍后|返回游戏|继续/, 1500)
+      }
+      boot.backToHome()
+      await sleep(2500)
+    }
     log('DONE page=', page())
   } catch (err) {
     log('ERROR', err && (err as any).stack || err)
