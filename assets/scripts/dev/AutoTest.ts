@@ -228,6 +228,30 @@ export async function runAutoTest(boot: any) {
         log('monster ground=', m.groundTicks, 'body=', m.bodyTicks, 'cells=', m.amount?.length, 'amountSum=', sum,
           'gridRemain=', run.grid.remaining, 'init=', run.grid.initialTicks, 'mass=', Boolean(run.grid.mass), 'phase=', m.phase)
       }
+      if (run && (id === 'straw_monster' || id === 'disaster_v1' || id === 'siege_classic')) {
+        // 快进约 75 秒游戏时间：稻草怪离开预备期开始回填 / 移针，救灾第 1 轮超时倒灾草，围攻第一波撞入回填。
+        const idle = {
+          moveX: 0, moveZ: 0, sprint: false, jump: false, jumpHeld: false, fireHeld: false, firePressed: false,
+          interactPressed: false, interactHeld: false, cannonPressed: false, plasmaPressed: false, pickRadius: 0.2,
+        }
+        const t0 = Date.now()
+        try {
+          for (let i = 0; i < 1500; i++) {
+            run.frame(0.05, idle)
+            if (i % 300 === 299) await sleep(30)
+          }
+          if (run.siege) for (const a of run.siege.runners || []) { a.x = a.tx; a.z = a.tz + 0.005 }
+          for (let i = 0; i < 200; i++) run.frame(0.05, idle)
+        } catch (err) {
+          log('FFWD ERROR', id, (err as any)?.stack || err)
+        }
+        await sleep(3000)
+        const m = run.monster, d = run.disaster, s = run.siege
+        log('ffwd', id, 'ms=', Date.now() - t0, 'state=', run.state, 'remain=', Math.round(run.displayRemaining()),
+          m ? `monster phase=${m.phase} ground=${m.groundTicks} body=${m.bodyTicks} moves=${m.moveCount}` : '',
+          d ? `disaster round=${d.round ?? d.roundIndex} live=${d.hay?.live} pours=${d.hay?.events?.length ?? '-'}` : '',
+          s ? `siege runners=${s.runners?.length} impacts=${s.impacts} delivered=${s.hay?.delivered}` : '')
+      }
       if (id === 'barn_main' && run) {
         // A-01：本局游玩满 60 秒解锁广告武器礼包（测试包不自动弹，这里走右上角入口的手动打开）
         run.playTime = 61
