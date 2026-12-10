@@ -59,6 +59,8 @@
 
 2026-12-10 本轮 `1.0.17`（233 与 TapTap 同步改）：无尽海草塔第 1～3 层宝箱不再开出神装，也不累计保底，第 4 层起才可能开出（`ROGUE_GOD_MIN_FLOOR = 4`，`RogueBuild.rollGodDrop`）；整备面板神器页提示改为「第 4 层起宝箱有机会开出神装，看视频即可永久解锁」。候选包 `build/233/game-20261210-191248.zip`，3,331,131 字节，MD5 `634c406ecde6b2423c9b156aaf0bc8e2`；`npm run check`、`npm test`（9 组）、`bundle-check`、解包后 esbuild Chrome 80 / Safari 15 语法复核（10 个 JS 全部达标）通过，下载核对平台绑定包（`82f95b8d…sbp.zip`）MD5 一致。1.0.16 已上线，`game/submit` 返回 `20011` 后 `game/create/version` 创建 `1.0.17`，2026-12-10 19:20 在作品页提审，平台显示审核中。
 
+2026-12-10 本轮 `1.0.18`（233 与 TapTap 同步改）：无尽海草塔升级面板去掉全局涨价计数，改为每一项按自己的等级单独计价，所有升级统一每级 ×1.5（`ROGUE_PRICE_GROWTH`）：神器 150 / 225 / 340 / 505 / 760，超武进化 1140；属性 / 技能 `round5(30 × 稀有度倍率 × 1.5^等级)`（史诗 ×1.3、传说 ×1.6、点石成金 ×3.2）；无限突破 `round5(400 × 1.5^卡等级)`；点石成金 Lv3 / Lv6 仍打 9 / 8 折。免费升级券（每层视频、Boss 通关）仍可用在神器上（`ROGUE_TICKETS_ON_WEAPONS = true`）。面板按钮显示每一项自己的价格，HUD「升级」入口显示最便宜一项（按构筑签名缓存，不每帧遍历面板）；Boss 层提示改为「过关送 1 次免费升级」。候选包 `build/233/game-20261210-213043.zip`，3,332,224 字节，MD5 `a6d4aa71f7b43d8b9ca238e481c4ca7d`；`npm run check`、`npm test`（9 组）、`bundle-check`、解包后 esbuild Chrome 80 / Safari 15 语法复核（10 个 JS 全部达标）、脚本注入与 1.0.17 一致，下载核对平台绑定包（`88647023…dqm.zip`）MD5 一致。1.0.17 已上线，`game/submit` 返回 `20011` 后 `game/create/version` 创建 `1.0.18`，2026-12-10 21:39 在作品页提审，平台显示审核中。
+
 ```bash
 npm run check
 npm test
