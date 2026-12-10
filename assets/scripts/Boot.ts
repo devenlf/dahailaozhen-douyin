@@ -31,7 +31,7 @@ import { Sfx, type SfxName } from './Sfx'
 import { DomUi, type GameSettings, type UiPage, type WorldProjectedTag } from './ui/DomUi'
 import { getMiniDom, useMiniDom } from './ui/dom-env'
 import { MiniDomLayer } from './ui/MiniDomLayer'
-import { IAP_ENABLED, IS_DOUYIN, MIN_SPLASH_MS } from './platform'
+import { IAP_ENABLED, IS_DOUYIN, MIN_SPLASH_MS, TAPTAP_RULES } from './platform'
 import { SidebarGift } from './Sidebar'
 import { runAutoTest } from './dev/AutoTest'
 import { World } from './World'
@@ -125,6 +125,12 @@ export class Boot extends Component {
   private rogueGodFocus: RogueWeaponId | null = null
   private rogueDropReturn: UiPage = 'playing'
   private nextRogueOfferCheck = 0
+  /** A-08：海草塔视频当场失败后，到这个时间（this.time）前按「视频不可用」处理（LUA/app/RogueFlow.lua:80-81）。 */
+  private rogueAdDownUntil = 0
+  private rogueAdEndedAt = -1e9
+  /** A-18：海草塔放针后先展示 1.6 秒再结转（LUA/app/RogueFlow.lua:377-383）。 */
+  private rogueCelebrateFor: GameSession | null = null
+  private rogueCelebrateLeft = 0
 
   private page: UiPage = 'loading'
   private overlayReturn: UiPage = 'playing'
@@ -264,6 +270,11 @@ export class Boot extends Component {
       onWatchDisasterAid: offerId => { void this.watchDisasterAid(offerId) },
       onWatchMechaTrial: () => { void this.watchMechaTrial() },
       onWatchStormTrial: () => { void this.watchStormTrial() },
+      onOpenAdWeapon: () => { this.openAdWeapon('', false) },
+      onCloseAdWeapon: () => this.closeAdWeapon(),
+      onWatchAdWeapon: offerId => { void this.watchAdWeapon(offerId) },
+      onGuideToMode: mode => this.guideToMode(mode),
+      onEndlessRestart: () => this.restartEndlessRun(),
       onCancelAdWait: () => this.cancelActiveAd(),
       onBuyAdFree: () => { void this.buyAdFreePass() },
       onBuyMechaSkin: () => { void this.buyMechaSkin() },
@@ -506,6 +517,12 @@ export class Boot extends Component {
       this.rogueSave = null
     }
 
+    // A-09：「教程已通关」是设置里的持久标记（LUA/app/Game.lua:1788）；老玩家按教程存档补记一次，之后重玩教程不会退回。
+    if (TAPTAP_RULES && !this.settings.tutorialCleared) {
+      const tut = this.saves.barn_test
+      if (tut && (tut.needle?.state === 'placed' || tut.state === 'result')) this.markTutorialCleared()
+    }
+
     this.initProfile()
   }
 
@@ -618,8 +635,16 @@ export class Boot extends Component {
     }
   }
 
+  /** 抖音版：记下「教程已通关」（LUA/app/Game.lua:1788 settings_.tutorialCleared）。 */
+  private markTutorialCleared() {
+    if (this.settings.tutorialCleared) return
+    this.settings = { ...this.settings, tutorialCleared: true }
+    this.persistSettings()
+  }
+
   private hasAdFreePass(): boolean {
-    return !this.iapAuthRefreshQueued && this.iap.hasAdFreePass
+    // B-02：没开内购的平台（抖音）显式兜底，「免广告直接领」分支永远走不到
+    return IAP_ENABLED && !this.iapAuthRefreshQueued && this.iap.hasAdFreePass
   }
 
   private hasMechaSkin(): boolean {
@@ -1009,12 +1034,28 @@ export class Boot extends Component {
       this.changePage('intro', '')
       return
     }
+    // A-11：进入已通关的存档直接继续清理（围攻、脱离草场除外，仍看结算）——LUA/app/Game.lua:576
+    if (TAPTAP_RULES && restored && session.state === 'result' && !session.siege && !session.escape) {
+      session.continueAfterClear()
+      session.wantSave = true
+      this.saveCurrent()
+    }
     if (session.state === 'result') {
       this.changePage('result', '')
       return
     }
-    if (!restored && session.boom && !session.boom.complete()) {
+    // A-06 / A-07：三步补给没领完就自动弹（爆爽每次进入、含读档；脱离草场只弹一次）——LUA/app/Game.lua:1681-1688
+    const autoBoost = TAPTAP_RULES
+      ? session.state === 'playing' && Boolean(
+        (session.boom && !session.boom.complete()) ||
+        (session.escape && !session.escape.supplyView().complete && !session.escape.supplyShown))
+      : !restored && session.boom && !session.boom.complete()
+    if (autoBoost) {
       this.overlayReturn = 'playing'
+      if (TAPTAP_RULES && session.escape) {
+        session.escape.supplyShown = true
+        this.saveCurrent()
+      }
       this.changePage('boost', '')
       return
     }
@@ -1414,7 +1455,7 @@ export class Boot extends Component {
     let request: AdRewardRequest | null = null
     try {
       if (!adFree) {
-        if (!this.ads.available(placement)) {
+        if (!this.ads.available(placement) || this.rogueAdDown()) {
           this.funnel.rewardRejected('unavailable', placement)
           this.notice = '视频暂不可用，请稍后再试。'
           return false
@@ -1441,11 +1482,13 @@ export class Boot extends Component {
         this.domUi.invalidate()
         trackAd('request', placement, quantity)
         this.funnel.reward('sdk_called', placement)
+        const showAt = Date.now()
         const outcome = await this.ads.show(placement)
         if (!this.isValid || this.activeReward !== request || this.rogueRun !== rr) {
           this.funnel.rewardRejected('stale', placement)
           return false
         }
+        this.noteRogueAdOutcome(outcome, showAt)
         if (outcome !== 'completed') {
           trackAd(outcome === 'dismissed' ? 'dismiss' : 'fail', placement, quantity)
           this.funnel.reward(outcome === 'dismissed' ? 'dismissed' : 'sdk_failed', placement, Date.now() - startedAt)
@@ -1490,9 +1533,31 @@ export class Boot extends Component {
     }
   }
 
+  /** A-08：海草塔视频刚当场失败过（60 秒内），面板按「视频不可用」处理：露出金币买火种、隐藏续时。 */
+  private rogueAdDown(): boolean {
+    return TAPTAP_RULES && Boolean(this.rogueRun) && this.time < this.rogueAdDownUntil
+  }
+
+  /**
+   * A-08：当场失败（平台不支持 / 没有填充，1 秒内就回来）记 60 秒不可用；上一条视频结束 4 秒内又点的不算
+   * （SDK 防抖）。LUA/app/RogueFlow.lua:582-592。
+   */
+  private noteRogueAdOutcome(outcome: string, showAtMs: number) {
+    if (!TAPTAP_RULES) return
+    const sinceLast = this.time - this.rogueAdEndedAt
+    this.rogueAdEndedAt = this.time
+    const quick = outcome === 'unavailable' || (outcome === 'failed' && Date.now() - showAtMs <= 1000)
+    if (quick && sinceLast >= 4) this.rogueAdDownUntil = this.time + 60
+  }
+
   private async watchRogueRevive() {
     // Up to 5 time extensions per run, +1 minute each (ad-free pass: free).
     if (!this.rogueRun || !this.run || !this.run.rogue || this.rogueRun.revivesLeft() <= 0) return
+    if (this.rogueAdDown() && !this.hasAdFreePass()) {
+      this.notice = '视频暂不可用，请稍后再试。'
+      this.domUi.invalidate()
+      return
+    }
     await this.runRewardedAdFlow(
       rogueRevive,
       ROGUE_REVIVE_SEC,
@@ -1659,10 +1724,15 @@ export class Boot extends Component {
       this.openRoguePanel()
       return
     }
+    // A-13：无尽介绍卡 / 关间卡也能开商店，关掉回到那张卡（LUA/app/Game.lua:1090-1095、:1252-1253）
+    const fromEndlessCard = TAPTAP_RULES && this.page === 'endless' && Boolean(this.endlessRun) &&
+      (this.endlessRun!.status === 'intro' || this.endlessRun!.status === 'break')
     if (this.page === 'playing' || this.page === 'pause') {
       this.overlayReturn = this.page
+    } else if (fromEndlessCard) {
+      this.overlayReturn = 'endless'
     }
-    this.run.state = 'shop'
+    if (!fromEndlessCard) this.run.state = 'shop'
     if (this.run.guide) {
       const gc = this.run.guide.update(0)
       if (gc?.shopTarget) this.domUi.skillTree.selectedId = gc.shopTarget
@@ -1711,6 +1781,11 @@ export class Boot extends Component {
     }
     if (!this.ads.available(coinSupport)) this.refreshAds()
     if (this.run.escape || this.run.boom) {
+      // A-06：打开过补给页就不再自动弹（LUA/app/Game.lua:845）
+      if (TAPTAP_RULES && this.run.escape && !this.run.escape.supplyShown) {
+        this.run.escape.supplyShown = true
+        this.run.wantSave = true
+      }
       this.changePage('boost', '')
     } else {
       this.changePage('reward', '')
@@ -1818,12 +1893,14 @@ export class Boot extends Component {
 
     // This means the SDK was called, not that a native impression was verified.
     this.funnel.reward('sdk_called', placement)
+    const showAt = Date.now()
     const outcome = await this.ads.show(request.rewardCode)
     if (this.activeReward !== request || this.run !== run) {
       this.funnel.rewardRejected('stale', placement)
       return
     }
     this.activeReward = null
+    if (placement === rogueRevive) this.noteRogueAdOutcome(outcome, showAt)
 
     if (outcome === 'completed') {
       this.funnel.reward('video_complete', placement, Date.now() - rewardStartedAt)
@@ -2016,7 +2093,8 @@ export class Boot extends Component {
   }
 
   private async watchMechaTrial() {
-    if (!this.run || !this.run.supportsMecha()) {
+    // 抖音版没有 60 秒试玩，改为到点弹出的广告武器礼包（watchAdWeapon）
+    if (!this.run || !this.run.supportsMecha() || TAPTAP_RULES) {
       this.funnel.rewardRejected('not_ready', mechaTrial)
       return
     }
@@ -2034,7 +2112,7 @@ export class Boot extends Component {
   }
 
   private async watchStormTrial() {
-    if (!this.run || !this.run.supportsStorm()) {
+    if (!this.run || !this.run.supportsStorm() || TAPTAP_RULES) {
       this.funnel.rewardRejected('not_ready', stormTrial)
       return
     }
@@ -2054,6 +2132,85 @@ export class Boot extends Component {
       '「飓风吸草器 · 烈焰龙卷」60 秒试玩已激活！',
       'playing',
     )
+  }
+
+  // ==================== 抖音版广告武器礼包（A-01，LUA/app/Game.lua:909-984） ====================
+  /**
+   * 打开礼包弹框（本局暂停）。auto：到点自动弹出，只在正常游玩中弹（暂停、商店、结算、自动化测试都不打断）；
+   * 手动（右上角入口 / V 键）可从游玩或暂停菜单打开。
+   */
+  private openAdWeapon(msg: string, auto: boolean): boolean {
+    const run = this.run
+    if (!TAPTAP_RULES || !run || !run.adWeaponView().enabled) return false
+    if (auto) {
+      if ((globalThis as any).__DY_AUTOTEST__) return false
+      if (this.page === 'ad_weapon') {
+        this.notice = msg
+        this.domUi.invalidate()
+        return true
+      }
+      if (this.page !== 'playing' || run.state !== 'playing') return false
+    } else if (this.page !== 'playing' && this.page !== 'pause') {
+      return false
+    }
+    this.overlayReturn = this.page === 'pause' ? 'pause' : 'playing'
+    this.saveCurrent()
+    if (!this.ads.available(coinSupport)) this.refreshAds()
+    this.changePage('ad_weapon', msg)
+    return true
+  }
+
+  private closeAdWeapon() {
+    if (this.page !== 'ad_weapon') return
+    if (this.activeReward) {
+      this.cancelActiveAd()
+      return
+    }
+    this.saveCurrent()
+    this.changePage(this.overlayReturn, '')
+  }
+
+  private async watchAdWeapon(offerId: string) {
+    const run = this.run
+    if (!TAPTAP_RULES || !run || this.page !== 'ad_weapon') return
+    const offer = run.adWeaponView().offers.find(o => o.id === offerId)
+    const placement = offer?.toolId === 'T07' ? mechaTrial : stormTrial
+    if (!offer || offer.state !== 'ready') {
+      this.funnel.rewardRejected(offer?.state === 'owned' ? 'limit' : 'not_ready', placement)
+      return
+    }
+    await this.runRewardedAdFlow(
+      placement,
+      1,
+      target => Boolean(target.claimAdWeapon(offerId)),
+      `已永久解锁并装备「${offer.name}」！` + (offer.toolId === 'T07'
+        ? '按 R（或手机「蓝焰炮」键）可发射超载等离子炮。'
+        : '已附带烈焰龙卷 Lv1，吸草即可掀起移动火龙卷！'),
+    )
+  }
+
+  /** A-12：教程 / 爆爽结算页「爆爽玩法」「经典玩法」「去经典模式」——存档回主页再打开对应模式的选场景（LUA/app/Game.lua:1186-1199、:565-570）。 */
+  private guideToMode(mode: 'classic' | 'boom') {
+    if (!this.run) return
+    this.backToHome()
+    this.domUi.setSceneMode(mode)
+    this.changePage('scenes', '')
+  }
+
+  /** A-13：无尽失败卡 / 全通卡「重新开始」「再来一局」：结束这一局（记成绩）后直接新开一局（LUA/app/Game.lua:1117-1123）。 */
+  private restartEndlessRun() {
+    const er = this.endlessRun
+    this.funnel.leaveRun('restart')
+    if (er && er.status !== 'complete' && er.status !== 'ended') {
+      const r = er.result()
+      trackEndlessFinish(r.cleared, r.ms)
+      if (er.cleared > 0) this.recordProfileEndless()
+      er.finish()
+    }
+    this.clearEndlessStorage()
+    this.endlessRun = null
+    this.run = null
+    this.startEndless(true)
   }
 
   // ==================== App Visibility & DOM Input ====================
@@ -2140,6 +2297,8 @@ export class Boot extends Component {
           this.closeRogueGodOffer()
         } else if (this.page === 'boost' || this.page === 'reward') {
           this.changePage(this.overlayReturn, '')
+        } else if (this.page === 'ad_weapon') {
+          this.closeAdWeapon()
         } else if (this.page === 'confirm') {
           const back = this.restartTarget?.backTo || 'home'
           this.restartTarget = null
@@ -2191,6 +2350,15 @@ export class Boot extends Component {
         if (this.pcAutoFire) this.pressedFire = true
       } else if (code === 'KeyB') {
         this.openBonusModal()
+      } else if (code === 'KeyV' && TAPTAP_RULES) {
+        if (!this.activeReward) this.openAdWeapon('', false)
+      } else if (code === 'Digit8' && TAPTAP_RULES && !this.run.rogue) {
+        // 1-8 切换工具，8 = T07 超载蓝焰（LUA/app/Hud.lua:509）
+        const tool = TOOLS[7]
+        if (tool && this.run.equip(tool.id)) {
+          this.saveCurrent()
+          this.domUi.invalidate()
+        }
       } else if (code >= 'Digit1' && code <= 'Digit7' && this.run.rogue) {
         const wid = this.run.rogue.build.weaponIds()[Number(code.slice(5)) - 1]
         if (wid) this.switchRogueWeapon(wid)
@@ -2377,6 +2545,24 @@ export class Boot extends Component {
   }
 
   // ==================== Per-Frame Update ====================
+  /**
+   * A-18：海草塔放针后先存成功状态，留 1.6 秒展示（针在展示台上闪光）再结转进整备面板（LUA/app/RogueFlow.lua:377-383）。
+   * 展示期间返回 true，本帧不切页。
+   */
+  private rogueCelebrating(run: GameSession, dt: number): boolean {
+    if (!TAPTAP_RULES || !run.rogue || !this.rogueRun || this.resultHandledFor === run) return false
+    if (this.rogueCelebrateFor !== run) {
+      this.rogueCelebrateFor = run
+      this.rogueCelebrateLeft = 1.6
+      this.sfx.setFlame(false)
+      this.saveRogue()
+    }
+    this.rogueCelebrateLeft -= dt
+    if (this.rogueCelebrateLeft > 0) return true
+    this.rogueCelebrateFor = null
+    return false
+  }
+
   private currentGuideCard(dt: number): GuideCardView | null {
     if (!this.run?.guide) return null
     const card = this.run.guide.update(dt)
@@ -2544,7 +2730,7 @@ export class Boot extends Component {
       mobile,
       settings: this.settings,
       notice: effectiveNotice,
-      adAvailable: this.hasAdFreePass() || this.ads.available(coinSupport),
+      adAvailable: this.hasAdFreePass() || (this.ads.available(coinSupport) && !this.rogueAdDown()),
       adWaiting: Boolean(this.activeReward),
       adFreeOwned: this.hasAdFreePass(),
       mechaOwned: this.hasMechaSkin(),
@@ -2562,7 +2748,7 @@ export class Boot extends Component {
       rogueRun: this.rogueRun,
       rogueWallet,
       rogueGodFocus: this.rogueGodFocus,
-      rogueAdAvailable: this.hasAdFreePass() || this.ads.available(rogueGodUnlock),
+      rogueAdAvailable: this.hasAdFreePass() || (this.ads.available(rogueGodUnlock) && !this.rogueAdDown()),
       run: this.run,
       profile: this.profile,
       relics: this.relics,
@@ -2691,6 +2877,7 @@ export class Boot extends Component {
           this.logFrameError('profile tracker', err)
         }
         let godDrop: RogueWeaponId | null = null
+        let adWeaponMsg = '', adWeaponName = ''
         for (const ev of events) {
           if (ev.type === 'Shout') {
             this.shouts.push({
@@ -2728,16 +2915,21 @@ export class Boot extends Component {
             }
           } else if (ev.type === 'PlasmaCooldown') {
             this.showToast(`超载等离子炮充能中（还需 ${ev.wait} 秒）`, 1.4)
+          } else if (ev.type === 'AdWeaponUnlocked') {
+            // A-01：到点自动暂停并弹出礼包（LUA/app/Game.lua:1527-1533）
+            adWeaponMsg = `已解锁「${ev.name || '广告超级武器'}」，看广告即可本局永久免费领取！`
+            adWeaponName = ev.name || ''
           } else if (ev.type === 'MechaTrialEnded') {
             this.syncRunMecha(false)
-            if (!this.hasMechaSkin()) {
+            // B-04：抖音版没有试玩与内购，不再提示
+            if (!TAPTAP_RULES && !this.hasMechaSkin()) {
               this.showToast(IAP_ENABLED
                 ? `超载蓝焰 60 秒试玩已结束，商店仅 ${MECHA_SKIN_PRODUCT.priceText} 即可永久解锁！`
                 : '超载蓝焰 60 秒试玩已结束，商店里可再次看视频试玩。', 4.2)
             }
           } else if (ev.type === 'StormTrialEnded') {
             this.syncRunStorm(false)
-            if (!this.hasStormVacuum()) {
+            if (!TAPTAP_RULES && !this.hasStormVacuum()) {
               this.showToast(`飓风吸草器 60 秒试玩已结束，商店仅 ${STORM_VACUUM_PRODUCT.priceText} 即可永久解锁！`, 4.2)
             }
           } else if (ev.type === 'RelicFound') {
@@ -2761,6 +2953,12 @@ export class Boot extends Component {
         if (godDrop && run.rogue && run.state === 'playing') {
           // 宝箱开出神装：暂停本层，弹框看视频解锁（关闭后 HUD 顶部保留 5 分钟）。
           this.openRogueGodOffer(godDrop)
+        }
+        if (adWeaponMsg) {
+          this.sfx.play('confirm')
+          if (!this.openAdWeapon(adWeaponMsg, true)) {
+            this.showToast(`广告武器解锁：${adWeaponName}（点右上角按钮${mobile ? '' : '或按 V'}领取）`, 3.5)
+          }
         }
 
         const sfxList = this.world.handleEvents(run, events)
@@ -2815,7 +3013,7 @@ export class Boot extends Component {
       // playing page: besides the normal edge (prevState !== 'result'), self-heal when the
       // state is already 'result' here (resumed from pause, restored save, or an earlier
       // frame that threw before switching). Clear bookkeeping runs once per session.
-      if (run.state === 'result') {
+      if (run.state === 'result' && !this.rogueCelebrating(run, dt)) {
         if (run.rogue && this.rogueRun) {
           if (this.resultHandledFor !== run) {
             this.resultHandledFor = run
@@ -2860,6 +3058,7 @@ export class Boot extends Component {
               this.recordProfileClear(run)
               trackLevelClear(run.levelId, run.stats.success?.playTime ?? 0)
               this.saveCurrent()
+              if (TAPTAP_RULES && run.level.tutorial) this.markTutorialCleared()
             }
           } catch (err) {
             this.logFrameError('level clear', err)

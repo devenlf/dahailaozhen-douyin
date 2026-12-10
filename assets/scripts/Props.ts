@@ -1131,7 +1131,8 @@ export class Props {
     }
 
     const toolDef = run.toolDef()
-    const isMecha = Boolean(toolDef.mechaSkin && (run.eco.equipped === 'T05' || toolDef.rogueHoldId === 'T05_MECHA'))
+    // 抖音版的独立工具 T07 超载蓝焰复用 T05_MECHA 蓝焰焚烧器模型（233 没有 T07）
+    const isMecha = Boolean(toolDef.mechaSkin && (run.eco.equipped === 'T05' || run.eco.equipped === 'T07' || toolDef.rogueHoldId === 'T05_MECHA'))
     const id = toolDef.rogueHoldId ? toolDef.rogueHoldId : (isMecha ? 'T05_MECHA' : run.eco.equipped)
     const slot = this.toolNodes.get(id)
     const hold = HOLDS[id]

@@ -62,6 +62,7 @@ export type UiPage =
   | 'confirm'
   | 'leaderboard'
   | 'saves'
+  | 'ad_weapon'
 
 export type HomeSubModal = null | 'settings' | 'help' | 'rewards' | 'adfree' | 'mecha' | 'storm' | 'sidebar'
 
@@ -76,6 +77,8 @@ export interface GameSettings {
   renderMode: 'standard' | 'low' | 'compat'
   mechaSkin?: boolean
   stormVacuum?: boolean
+  /** 抖音版：教程通关后永久记住（主页布局不再随重玩教程退回）。 */
+  tutorialCleared?: boolean
 }
 
 export interface UiCallbacks {
@@ -118,6 +121,14 @@ export interface UiCallbacks {
   onWatchDisasterAid: (offerId: string) => void
   onWatchMechaTrial?: () => void
   onWatchStormTrial?: () => void
+  /** 抖音版广告武器礼包：打开 / 关闭弹框、看视频领取某一档。 */
+  onOpenAdWeapon?: () => void
+  onCloseAdWeapon?: () => void
+  onWatchAdWeapon?: (offerId: string) => void
+  /** 抖音版结算页：回主页并打开某个模式的选场景。 */
+  onGuideToMode?: (mode: 'classic' | 'boom') => void
+  /** 抖音版无尽失败 / 全通卡：结束这一局并新开一局。 */
+  onEndlessRestart?: () => void
   onCancelAdWait: () => void
   onBuyAdFree: () => void
   onBuyMechaSkin?: () => void
@@ -1025,6 +1036,9 @@ export class DomUi {
     lastRogueUpKey?: string
     rogueOfferBtn?: HTMLButtonElement
     lastRogueOfferKey?: string
+    adWeaponBtn?: HTMLButtonElement
+    lastAdWeaponPre?: string
+    lastAdWeaponKey?: string
     buffBox?: HTMLElement
     modeBox?: HTMLElement
     statusTop?: HTMLElement
@@ -1347,6 +1361,7 @@ export class DomUi {
       boomStep: run?.boom?.stepCount ?? 0,
       boomCd: Math.ceil(run?.boom?.fireCooldown ?? 0),
       disAid: run?.disaster ? [run.disaster.aidCount, Math.ceil(run.disaster.aidCooldown / 20)] : null,
+      adw: page === 'ad_weapon' && run ? run.adWeaponView().offers.map(o => o.state) : null,
       endlessStatus: endlessRun?.status ?? '',
       endlessIdx: endlessRun?.index ?? 0,
       rogueSig: rogueRun
@@ -1403,6 +1418,9 @@ export class DomUi {
         case 'reward':
           if (run) this.buildReward(run, adAvailable, adWaiting, adFreeOwned, iapPending, notice)
           break
+        case 'ad_weapon':
+          if (run) this.buildAdWeapon(mobile, run, adAvailable, adWaiting, notice)
+          break
         case 'endless':
           if (endlessRun) this.buildEndlessCard(endlessRun, run, adAvailable, adWaiting, adFreeOwned, iapPending, notice)
           break
@@ -1458,7 +1476,9 @@ export class DomUi {
     iapNotice: string,
   ) {
     const tutSnap = saves.barn_test
-    const tutorialCleared = Boolean(tutSnap && (tutSnap.needle?.state === 'placed' || tutSnap.state === 'result'))
+    // 抖音版：以设置里的持久标记为准（LUA/app/Game.lua:1788），重玩教程不会让主页退回「未通关」布局
+    const tutorialCleared = (TAPTAP_RULES && settings.tutorialCleared === true) ||
+      Boolean(tutSnap && (tutSnap.needle?.state === 'placed' || tutSnap.state === 'result'))
     const boomSnap = saves.barn_boom
     const mainSnap = saves.barn_main
 
@@ -1565,6 +1585,13 @@ export class DomUi {
     const makeBoomRow = (isPrimary: boolean) => {
       const row = document.createElement('div')
       row.className = 'hay-mode-row'
+      if (TAPTAP_RULES) {
+        // A-10：主按钮直接打开爆爽的场景选择（LUA/app/HomeView.lua:349，Game.lua:553）
+        const boomB = this.btn('爆爽模式 · 选择场景', () => this.cb.onStartBoomScenes(), isPrimary ? 'primary' : 'warm')
+        boomB.classList.add('hay-btn-grow')
+        row.appendChild(boomB)
+        return row
+      }
       const mainB = this.btn(boomText, () => this.cb.onStartBoom(), isPrimary ? 'primary' : 'warm')
       mainB.classList.add('hay-btn-grow')
       row.appendChild(mainB)
@@ -1582,8 +1609,12 @@ export class DomUi {
     const makeRogueRow = () => {
       const row = document.createElement('div')
       row.className = 'hay-mode-row'
+      // A-15：没有存档但打过时显示最高层（LUA/app/HomeView.lua:379-381）
+      const bestFloor = TAPTAP_RULES ? Math.floor(this.profile?.data.counters.rogueBestFloor || 0) : 0
       const label = rogueSave
         ? `🏰 继续无尽海草塔 · 第 ${rogueSave.floor || 1} 层`
+        : bestFloor > 0
+        ? `🏰 无尽海草塔 · 最高第 ${bestFloor} 层`
         : '🏰 无尽海草塔 · 肉鸽无限闯关'
       const mainB = this.btn(label, () => this.cb.onStartRogueTower?.(false), 'warm')
       mainB.classList.add('hay-btn-grow', 'hay-btn-rogue')
@@ -1616,7 +1647,15 @@ export class DomUi {
       modeList.appendChild(makeTutRow(true))
       modeList.appendChild(makeRogueRow())
       modeList.appendChild(makeBoomRow(false))
-      modeList.appendChild(makeClassicRow())
+      const classicRow = makeClassicRow()
+      if (TAPTAP_RULES) {
+        // A-09：教程没通关也显示无尽挑战（LUA/app/HomeView.lua:106、:315-337 经典之后）。
+        // 手机横屏放不下第五行，和经典模式并排。
+        const eBtn = this.btn(endlessSave && endlessSave.status !== 'ended' && endlessSave.status !== 'complete'
+          ? `继续无尽 · 第${endlessSave.index || 1}关` : '无尽挑战', () => this.cb.onStartEndless(false))
+        classicRow.appendChild(eBtn)
+      }
+      modeList.appendChild(classicRow)
     } else {
       modeList.appendChild(makeRogueRow())
       modeList.appendChild(makeBoomRow(true))
@@ -2297,6 +2336,20 @@ export class DomUi {
       actionText = cleared ? '继续清理' : '继续找针'
       statusText = `已清理 ${pct.toFixed(1)}% · 用时 ${formatClock(snap.playTime || 0)}`
     }
+    if (TAPTAP_RULES && hasSave) {
+      // A-17：状态行照搬 LUA/game/scenes.lua:63-100（进度 · 存档用时，不写「用时」）
+      const pct = snap.grid?.initialTicks ? Math.min(100, ((snap.stats?.removedTicks || 0) / snap.grid.initialTicks) * 100) : 0
+      const time = formatClock(snap.playTime || 0)
+      if (sc.id === 'escape') statusText = `零件 ${snap.escape?.count || 0}/64 · ${time}`
+      else if (sc.id === 'disaster') statusText = `第${snap.disaster?.round || 1}轮 · ${snap.needle?.state === 'placed' ? '针已回收' : '寻找针'} · ${time}`
+      else if (sc.id === 'siege') statusText = `第${snap.siege?.wave || 0}/5轮 · 找针用时${formatClock((snap.countdown?.elapsed || 0) / 20)} · ${time}`
+      else if (sc.id === 'treasure') statusText = `奇物 ${snap.treasure?.foundCount || 0}/${snap.treasure?.curios?.length || 0} · ${pct.toFixed(1)}% · ${time}`
+      else if (sc.id === 'daily') statusText = `${dailySpec(today).mutator.name} · ${pct.toFixed(1)}% · ${time}`
+      else statusText = `已清理 ${pct.toFixed(1)}% · ${time}`
+    } else if (TAPTAP_RULES && sc.id === 'daily') {
+      const sp = dailySpec(today)
+      statusText = `今日词缀：【${sp.mutator.name}】${sp.mutator.desc}`
+    }
 
     const coverBanner = sc.id === 'treasure'
       ? '50 亿根 · 8 件传家奇物'
@@ -2914,6 +2967,16 @@ export class DomUi {
         })
         topRight.appendChild(rogueOfferBtn)
       }
+      // 抖音版广告武器礼包入口：到点才出现，全领完自动收起（LUA/app/Hud.lua:197-213、:1453-1472）
+      let adWeaponBtn: HTMLButtonElement | undefined
+      if (TAPTAP_RULES && run.adWeaponView().enabled) {
+        adWeaponBtn = document.createElement('button')
+        adWeaponBtn.type = 'button'
+        adWeaponBtn.className = 'hay-hud-tile hay-breath'
+        adWeaponBtn.style.display = 'none'
+        adWeaponBtn.addEventListener('click', () => { this.cb.onUiClickSfx(); this.cb.onOpenAdWeapon?.() })
+        topRight.appendChild(adWeaponBtn)
+      }
       if (!run.level.escape && !run.rogue) topRight.appendChild(shopTile)
       topRight.appendChild(bonusBtn)
       topRight.appendChild(menuTile)
@@ -2986,7 +3049,7 @@ export class DomUi {
 
       this.safeBox.appendChild(wrap)
       this.hudRefs = {
-        walletText, rogueUpBtn, rogueOfferBtn, buffBox, modeBox, statusTop, statusStraw, progFill, progPct,
+        walletText, rogueUpBtn, rogueOfferBtn, adWeaponBtn, buffBox, modeBox, statusTop, statusStraw, progFill, progPct,
         goalPill, detPill, noticePill, guideBox, shopDot, bonusBtn, bonusTop, bonusSub,
         ring, promptBox, staminaWrap, staminaFill, fuelWrap, fuelFill, slotsWrap,
         plasmaPill, plasmaLabel, plasmaBar, pcKeysBox, tagsLayer,
@@ -3005,6 +3068,28 @@ export class DomUi {
     }
     if (run.rogue && R.rogueUpBtn) this.updateRogueUpButton(R, run)
     if (run.rogue && R.rogueOfferBtn) this.updateRogueOfferButton(R, run)
+    // 礼包状态只取决于 60 / 180 秒两个时刻和 T06 / T07 是否已拥有：先比这个廉价签名，变了才重算视图
+    const awPre = R.adWeaponBtn
+      ? `${run.playTime >= 60 ? 1 : 0}${run.playTime >= 180 ? 1 : 0}${run.eco.owned('T06') ? 1 : 0}${run.eco.owned('T07') ? 1 : 0}${mobile ? 1 : 0}`
+      : ''
+    if (R.adWeaponBtn && awPre !== R.lastAdWeaponPre) {
+      R.lastAdWeaponPre = awPre
+      const aw = run.adWeaponView()
+      const ro = aw.readyCount > 0 ? aw.readyOffer : null
+      const awKey = ro ? `${ro.id}:${aw.readyCount}:${mobile ? 1 : 0}` : ''
+      if (awKey !== R.lastAdWeaponKey) {
+        R.lastAdWeaponKey = awKey
+        R.adWeaponBtn.style.display = ro ? 'flex' : 'none'
+        if (ro) {
+          const isSuper = ro.toolId === 'T07'
+          R.adWeaponBtn.style.width = 'auto'
+          R.adWeaponBtn.style.padding = '0 8px'
+          R.adWeaponBtn.style.borderColor = isSuper ? '#7edaff' : '#8eece0'
+          R.adWeaponBtn.style.background = isSuper ? 'rgba(28,108,168,0.95)' : 'rgba(34,128,134,0.95)'
+          R.adWeaponBtn.innerHTML = `<img src="./ui/${isSuper ? 'icon_incinerator_blue.png' : 'icon_vacuum.png'}" alt=""><span>${isSuper ? '超级武器' : '免费领'} · ${esc(ro.shortName)}${mobile ? '' : ' V'}</span>`
+        }
+      }
+    }
     const mulOn = mul > 1
     if (mulOn !== R.lastWalletMul) {
       R.lastWalletMul = mulOn
@@ -3402,7 +3487,7 @@ export class DomUi {
           }
         }
       } else {
-      const nextLocked = !run.level.escape ? TOOLS.find(t => !run.eco.owned(t.id)) : undefined
+      const nextLocked = !run.level.escape ? TOOLS.find(t => !run.eco.owned(t.id) && !t.adOnly) : undefined
       const visibleTools = TOOLS.filter(t => run.eco.owned(t.id) || t === nextLocked)
       const slotSig = `${mobile}:${run.eco.equipped}:${mechaOn}:${stormOn}:${visibleTools.map(t => `${t.id}:${run.eco.owned(t.id)}`).join(',')}`
       if (slotSig !== this.lastHudSig) {
@@ -3411,7 +3496,7 @@ export class DomUi {
         visibleTools.forEach((tool, idx) => {
           const owned = run.eco.owned(tool.id)
           const selected = run.eco.equipped === tool.id
-          const isMechaSlot = tool.id === 'T05' && mechaOn
+          const isMechaSlot = (tool.id === 'T05' && mechaOn) || tool.id === 'T07'
           const isStormSlot = tool.id === 'T06' && owned
           const btn = document.createElement('button')
           btn.type = 'button'
@@ -3540,7 +3625,7 @@ export class DomUi {
     }
     if (this.legacyFlexGaps) {
       const visibility = `${R.lastGoalStr ? 1 : 0},${R.lastDetShow ? 1 : 0},${R.lastNoticeStr ? 1 : 0},${R.lastGuideShow ? 1 : 0},${R.lastBonusShow || 'none'},${R.lastStamShow ? 1 : 0},${R.lastFuelShow ? 1 : 0},${R.lastPlasmaShow ? 1 : 0},${R.promptBox!.style.display}`
-      this.syncLegacyFlexGaps(`hud:${mobile}:${this.lastHudSig}:${buffHtml}:${modeHtml}:${visibility}:${state.settings.compactHud}`)
+      this.syncLegacyFlexGaps(`hud:${mobile}:${this.lastHudSig}:${buffHtml}:${modeHtml}:${visibility}:${state.settings.compactHud}${R.lastAdWeaponKey ? `:${R.lastAdWeaponKey}` : ''}`)
     }
   }
 
@@ -3617,7 +3702,8 @@ export class DomUi {
           ),
         )
       } else {
-        if (!run.stormTrialUsed && run.stormTrialSec <= 0 && !(run.eco.owned('T06') && run.eco.owned('W01')) && adAvailable && !iapPending) {
+        // 抖音版没有 60 秒试玩（改为到点弹出的广告武器礼包，A-01）
+        if (!TAPTAP_RULES && !run.stormTrialUsed && run.stormTrialSec <= 0 && !(run.eco.owned('T06') && run.eco.owned('W01')) && adAvailable && !iapPending) {
           headRight.appendChild(
             shopMini(this.btn(compactShop ? '🌪试玩60s' : '🌪 试玩飓风 60s', () => this.cb.onWatchStormTrial?.(), 'warm')),
           )
@@ -3641,7 +3727,7 @@ export class DomUi {
           ),
         )
       } else {
-        if (!run.mechaTrialUsed && run.mechaTrialSec <= 0 && adAvailable && !iapPending) {
+        if (!TAPTAP_RULES && !run.mechaTrialUsed && run.mechaTrialSec <= 0 && adAvailable && !iapPending) {
           headRight.appendChild(
             shopMini(this.btn(compactShop ? '⚡试玩60s' : '⚡ 试玩蓝焰 60s', () => this.cb.onWatchMechaTrial?.(), 'warm')),
           )
@@ -4014,6 +4100,77 @@ export class DomUi {
     this.safeBox.appendChild(card)
   }
 
+  /** 抖音版广告武器礼包弹框（移植 LUA/app/AdWeaponView.lua）：两档礼包，到点看视频领取，本局永久生效。 */
+  private buildAdWeapon(mobile: boolean, run: GameSession, adAvailable: boolean, adWaiting: boolean, notice: string) {
+    const v = run.adWeaponView()
+    const card = document.createElement('div')
+    card.className = 'hay-panel'
+    card.style.cssText = 'width:min(560px,100%);max-height:100%;margin:auto;padding:14px 16px;display:flex;flex-direction:column;gap:9px;border-color:rgba(120,198,240,0.86);'
+
+    const head = document.createElement('div')
+    head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-shrink:0;'
+    head.innerHTML = '<div style="font-size:19px;font-weight:800;color:#e8c474;">广告超级武器礼包</div>'
+    head.appendChild(this.btn(adWaiting ? '取消等待' : mobile ? '回到游戏' : '回到游戏  Esc', () => this.cb.onCloseAdWeapon?.()))
+    card.appendChild(head)
+
+    const scroll = document.createElement('div')
+    scroll.className = 'hay-scroll'
+    scroll.style.cssText = 'display:flex;flex-direction:column;gap:8px;flex:1;min-height:0;'
+    const lead = document.createElement('div')
+    lead.style.cssText = 'font-size:12.5px;color:#cec0a2;'
+    lead.textContent = '本局看广告即可永久解锁以下武器（存档保留，随时切换）：'
+    scroll.appendChild(lead)
+
+    const fmtWait = (sec: number) => {
+      const s = Math.max(0, Math.floor(sec + 0.5))
+      const m = Math.floor(s / 60)
+      const pad = (n: number) => (n < 10 ? '0' + n : String(n))
+      return m > 0 ? `${pad(m)}:${pad(s % 60)} 后解锁` : `${s % 60} 秒后解锁`
+    }
+    const icons: Record<string, string> = { T06: 'icon_vacuum.png', T07: 'icon_incinerator_blue.png' }
+    for (const o of v.offers) {
+      const blue = o.toolId === 'T07'
+      const ready = o.state === 'ready'
+      const row = document.createElement('div')
+      row.className = 'hay-glass'
+      const border = ready ? (blue ? '#70d6ff' : '#e8c474') : o.state === 'owned' ? '#96be68' : 'rgba(167,138,91,0.35)'
+      row.style.cssText = `display:flex;align-items:center;gap:10px;padding:8px 12px;border-color:${border};${ready && blue ? 'background:rgba(24,54,82,0.84);' : ''}`
+      row.innerHTML = `
+        <img src="./ui/${icons[o.toolId] || 'icon_vacuum.png'}" style="width:44px;height:44px;object-fit:contain;flex-shrink:0;" alt="">
+        <div style="flex:1;min-width:0;">
+          <div style="font-size:11px;font-weight:700;color:${blue ? '#7edcff' : '#e8c474'};">${esc(o.badge)}</div>
+          <div style="font-size:15px;font-weight:800;color:${o.state === 'locked' ? '#a89678' : '#ffe9b3'};">${esc(o.name)}</div>
+          <div style="font-size:11.5px;color:#cec0a2;line-height:1.35;">${esc(o.desc)}</div>
+        </div>
+      `
+      const label = adWaiting ? '广告播放中…'
+        : o.state === 'owned' ? '已永久解锁'
+        : ready ? (adAvailable ? '看广告领取' : '视频暂不可用')
+        : fmtWait(o.waitSec)
+      const b = this.btn(label, () => this.cb.onWatchAdWeapon?.(o.id), ready ? (blue ? 'primary' : 'warm') : 'default',
+        adWaiting || !ready || !adAvailable)
+      b.style.flexShrink = '0'
+      row.appendChild(b)
+      scroll.appendChild(row)
+    }
+
+    // 提示文字照搬 AdWeaponView.lua:148-158
+    const tip = document.createElement('div')
+    tip.style.cssText = 'font-size:12px;color:#e8c474;text-align:center;'
+    tip.textContent = notice || (adWaiting
+      ? '广告播放中，看完自动装备并永久生效。若回到游戏未响应可点「取消等待」。'
+      : !adAvailable && v.readyCount > 0
+      ? AD_UNAVAILABLE_TIP
+      : v.status === 'complete'
+      ? `两款广告超级武器均已解锁！可在底部工具栏随时切换，装备超载蓝焰后按 R（或手机「蓝焰炮」键）释放超载等离子炮。`
+      : v.readyCount > 0
+      ? '点击「看广告领取」立即解锁并装备，本局永久有效（暂停不计时，不消耗金币）。'
+      : '继续清草游玩即可按时长自动解锁对应武器礼包。')
+    scroll.appendChild(tip)
+    card.appendChild(scroll)
+    this.safeBox.appendChild(card)
+  }
+
   private buildEndlessCard(
     endlessRun: EndlessRun,
     run: GameSession | null,
@@ -4040,6 +4197,8 @@ export class DomUi {
         ${v.recommendDetector ? `<div style="font-size:12px;color:#e8c474;margin-top:4px;">💡 推荐先在商店解锁「金属探测器」，找针效率大幅提升！</div>` : ''}
       `
       btns.push(this.btn('开始本关计时', () => this.cb.onEndlessBeginStage(), 'primary'))
+      // A-13：介绍卡、关间卡都有「商店」（LUA/app/EndlessCard.lua:22-25、:49-53）
+      if (TAPTAP_RULES) btns.push(this.btn('商店', () => this.cb.onOpenShop()))
       btns.push(this.btn('保存并回主页', () => this.cb.onBackToHome()))
     } else if (v.status === 'break') {
       title = `第 ${v.index} 关通关！`
@@ -4050,6 +4209,7 @@ export class DomUi {
         </div>
       `
       btns.push(this.btn('进入下一关', () => this.cb.onEndlessNextStage(), 'primary'))
+      if (TAPTAP_RULES) btns.push(this.btn('商店', () => this.cb.onOpenShop()))
       btns.push(this.btn('保存并回主页', () => this.cb.onBackToHome()))
     } else if (v.status === 'failed') {
       title = `时间到！止步第 ${v.index} 关`
@@ -4076,6 +4236,8 @@ export class DomUi {
           btns.push(this.adFreeActionButton(iapPending))
         }
         btns.push(this.btn('从本关练习重试', () => this.cb.onEndlessRetryPractice(), !v.canRevive || !adAvailable ? 'primary' : 'default'))
+        // A-13：失败卡有「重新开始」（LUA/app/EndlessCard.lua:63）
+        if (TAPTAP_RULES) btns.push(this.btn('重新开始', () => this.cb.onEndlessRestart?.()))
         btns.push(this.btn('结算并返回主页', () => this.cb.onEndlessFinish()))
       }
     } else {
@@ -4087,7 +4249,12 @@ export class DomUi {
           <div>累计清理干草：<b style="color:#96be68;">${formatNumber(v.straws)} 根</b></div>
         </div>
       `
-      btns.push(this.btn('返回主页', () => this.cb.onBackToHome(), 'primary'))
+      if (TAPTAP_RULES) {
+        // A-13：全通卡「继续清理」「再来一局」（LUA/app/EndlessCard.lua:45-48）
+        btns.push(this.btn('继续清理', () => this.cb.onContinuePostClear(), 'primary'))
+        btns.push(this.btn('再来一局', () => this.cb.onEndlessRestart?.()))
+      }
+      btns.push(this.btn('返回主页', () => this.cb.onBackToHome(), TAPTAP_RULES ? 'default' : 'primary'))
     }
 
     this.buildCenterCard(title, body, btns)
@@ -4155,7 +4322,11 @@ export class DomUi {
     if (b.canClaimAdFreeUpgrade(floor)) {
       head.appendChild(this.btn(video(this.viewW < 660 ? '免费升级' : '免费升一级'), () => this.cb.onWatchRogueFreeUpgrade?.(), 'default', videoOff))
     }
-    const go = this.btn(inFloor ? '▶ 继续挑战' : `▶ 进入第 ${floor} 层`, () => this.cb.onCloseRoguePanel?.(), 'primary', adWaiting)
+    // A-16：抖音版去掉「▶」，用文字箭头（真机上 ▶ 会画成蓝底播放图标，像「看视频」）——LUA/app/RogueTowerView.lua:312-313
+    const goText = TAPTAP_RULES
+      ? (inFloor ? '继续挑战 →' : `进入第 ${floor} 层 →`)
+      : (inFloor ? '▶ 继续挑战' : `▶ 进入第 ${floor} 层`)
+    const go = this.btn(goText, () => this.cb.onCloseRoguePanel?.(), 'primary', adWaiting)
     go.classList.add('hay-btn-go')
     head.appendChild(go)
     if (!inFloor) head.appendChild(this.btn('返回', () => this.cb.onBackToHome(), 'default', adWaiting))
@@ -4468,6 +4639,24 @@ export class DomUi {
           <div>拦截稻草人：<b style="color:#96be68;">${run.siege.intercepted} 只</b> &nbsp;｜&nbsp; 撞入移针：<b>${run.siege.moves} 次</b></div>
         </div>
       `
+    } else if (TAPTAP_RULES) {
+      // A-12：统计照搬 LUA/app/Hud.lua:1662-1677（用时、清理比例、金币总收入含购买次数、最高工具、发射动物、开箱）
+      const suc = run.stats.success
+      const tSec = suc?.playTime ?? run.playTime
+      const owned = TOOLS.filter(t => run.eco.owned(t.id))
+      const bestTool = (owned[owned.length - 1] || TOOLS[0]).name
+      const tut = Boolean(run.level.tutorial)
+      title = tut ? '新手教程完成！' : run.level.boom ? '爆爽通关！' : '找到针了！'
+      const row = (k: string, v: string) => `<div><span style="color:#cec0a2;">${k}</span>　<b style="color:#ffe9b3;">${v}</b></div>`
+      body = `
+        <div style="text-align:center;font-size:13.5px;line-height:1.65;color:#f4ebd4;">
+          ${row('用时', formatMs(tSec * 1000))}
+          ${row('清理比例', `${(suc?.clearedPercent ?? run.clearedPercent()).toFixed(1)}%`)}
+          ${row('金币总收入', `${formatNumber(suc?.earned ?? run.eco.earned)}（购买 ${suc?.purchases ?? run.eco.purchases} 次）`)}
+          ${tut ? '' : row('最高工具', `${esc(bestTool)}　发射动物 ${run.stats.animalsFired || 0}　开箱 ${run.stats.cratesOpened || 0}${run.treasure ? `　寻获奇物 ${esc(run.treasure.progressText())}` : ''}`)}
+          ${tut ? '<div style="font-size:12px;color:#e8c474;margin-top:4px;">清草、买工具、开箱子、放大炮、送针，你都会了。接下来去十亿根干草里找针：爆爽玩法火柴开局，看广告直接上火焰喷射器；经典玩法从徒手开始一步步升级，计入「我的成绩」。</div>' : ''}
+        </div>
+      `
     } else {
       const suc = run.stats.success
       const tSec = suc?.playTime ?? run.playTime
@@ -4498,6 +4687,22 @@ export class DomUi {
       if (extra) body += `<div style="text-align:center;font-size:13px;line-height:1.6;margin-top:6px;">${extra}</div>`
     }
 
+    if (TAPTAP_RULES && !run.disaster && !run.escape && !run.siege) {
+      // A-12：按钮与顺序照搬 LUA/app/Hud.lua:784-800、:1664-1677（排行榜按 B-05 不做）
+      if (run.level.tutorial) {
+        btns.push(this.btn('爆爽玩法 · 火焰喷射器开局', () => this.cb.onGuideToMode?.('boom'), 'primary'))
+        btns.push(this.btn('经典玩法 · 十亿根干草', () => this.cb.onGuideToMode?.('classic'), 'warm'))
+        btns.push(this.btn('继续清理', () => this.cb.onContinuePostClear()))
+        btns.push(this.btn('重玩教程', () => this.cb.onStartTutorial()))
+      } else {
+        btns.push(this.btn('继续清理', () => this.cb.onContinuePostClear(), 'primary'))
+        btns.push(this.btn('再来一局', () => this.cb.onAskRestart(run.levelId, 'home')))
+        if (run.level.boom) btns.push(this.btn('去经典模式', () => this.cb.onGuideToMode?.('classic')))
+      }
+      btns.push(this.btn('返回菜单', () => this.cb.onBackToHome()))
+      this.buildCenterCard(title, body, btns)
+      return
+    }
     if (!run.level.escape && !run.level.tutorial) {
       btns.push(this.btn('继续清理草堆', () => this.cb.onContinuePostClear(), 'primary'))
     }

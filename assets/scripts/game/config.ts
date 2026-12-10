@@ -82,6 +82,8 @@ export interface ToolBaseDef {
   wind?: boolean
   magnetR?: number
   icon: string
+  /** 只能看视频领取的广告武器（T07），不进金币商店（LUA/game/economy.lua:29-34）。 */
+  adOnly?: boolean
 }
 
 export const TOOLS: ToolBaseDef[] = [
@@ -92,6 +94,10 @@ export const TOOLS: ToolBaseDef[] = [
   { id: 'T04', name: '火焰喷射器', rateUPerSec: 100, radiusM: 1.00, rangeM: 5.5, cadence: null, fire: true, icon: 'icon_flamethrower.png' },
   { id: 'T05', name: '焚烧器', rateUPerSec: 180, radiusM: 1.35, rangeM: 6.5, cadence: null, fire: true, icon: 'icon_incinerator.png' },
   { id: 'T06', name: '飓风吸草器', rateUPerSec: 145, radiusM: 1.55, rangeM: 7.0, cadence: null, fire: false, wind: true, magnetR: 9.0, icon: 'icon_vacuum.png' },
+  // 抖音版（TAPTAP_RULES）：独立工具 T07 超载蓝焰（LUA/game/config.lua:339），吃 F02 加成，画面复用蓝焰焚烧器皮肤。
+  ...(TAPTAP_RULES
+    ? [{ id: 'T07', name: '超载蓝焰', rateUPerSec: 216, radiusM: 1.55, rangeM: 7.15, cadence: null, fire: true, adOnly: true, icon: 'icon_incinerator_blue.png' }]
+    : []),
 ]
 export const TOOL_SWITCH_SEC = 0.2
 

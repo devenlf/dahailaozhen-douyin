@@ -23,6 +23,7 @@ import {
 } from './storm_season'
 import { RogueBuild, type RogueComputedStats, type RogueWeaponId } from './rogue_cards'
 import { RogueFloorRuntime, type RogueFloorSpec } from './rogue_tower'
+import { AdWeapons, type AdWeaponOffer, type AdWeaponView } from './adweapons'
 import type { DurableAdState } from '../Ads'
 import { TAPTAP_RULES } from '../platform'
 
@@ -161,6 +162,9 @@ export class GameSession {
   stormTempGrantW01 = false
   stormPrevTool = 'T00'
 
+  /** 抖音版（TAPTAP_RULES）广告武器礼包：1 / 3 分钟解锁、看视频本局永久拥有（game/adweapons.ts）。233 为 null。 */
+  readonly adWeapons: AdWeapons | null = TAPTAP_RULES ? new AdWeapons(false) : null
+
   plasmaCooldown = 0
   private plasmaSeq = 1
   readonly plasmaOrbs: {
@@ -297,6 +301,7 @@ export class GameSession {
     if (this.level.siege) this.siege = new SiegeController(this, Boolean(opts.restore))
     if (this.level.tutorial) this.guide = new Guide(this, opts.tutorialDone)
     else this.tutorial = new Tutorial(this, opts.tutorialDone)
+    if (this.adWeapons) this.adWeapons.enabled = AdWeapons.enabledFor(this.level) && !this.rogue
 
     this.applyPerks()
   }
@@ -403,6 +408,8 @@ export class GameSession {
     }
     const frenzy = this.crates.hasBuff('B03')
     const d = this.tools.def(frenzy)
+    // T07 超载蓝焰是独立工具（数值在 TOOLS 里，吃 F02），这里只借用 233 的蓝焰皮肤表现。
+    if (TAPTAP_RULES && d.id === 'T07') return { ...d, mechaSkin: true }
     if (d.id === 'T05' && this.isMechaActive()) {
       return {
         ...d,
@@ -417,6 +424,8 @@ export class GameSession {
   }
 
   supportsMecha(): boolean {
+    // 抖音版另外排除分钟救灾与无尽连闯（LUA/game/adweapons.lua:15）
+    if (TAPTAP_RULES && (this.disaster || this.level.endless || this.adSource)) return false
     return !this.level.tutorial && !this.level.escape && !this.rogue
   }
 
@@ -457,6 +466,7 @@ export class GameSession {
   }
 
   supportsStorm(): boolean {
+    if (TAPTAP_RULES && (this.disaster || this.level.endless || this.adSource)) return false
     return !this.level.tutorial && !this.level.escape && !this.rogue
   }
 
@@ -501,7 +511,29 @@ export class GameSession {
   }
 
   plasmaAvailable(): boolean {
+    // 抖音版：手持 T07 超载蓝焰才有等离子炮（LUA/game/adweapons.lua:173-175）
+    if (TAPTAP_RULES && this.eco.equipped === 'T07' && this.eco.owned('T07')) return true
     return this.isMechaActive() && this.eco.equipped === 'T05'
+  }
+
+  /** 抖音版广告武器礼包视图（LUA/game/session.lua:341-343）；233 恒为关闭。 */
+  adWeaponView(): AdWeaponView {
+    if (!this.adWeapons) {
+      return { enabled: false, status: 'closed', offers: [], readyCount: 0, ownedCount: 0, total: 0, readyOffer: null, nextOffer: null, nextWaitSec: 0 }
+    }
+    return this.adWeapons.view(this.playTime, this.eco)
+  }
+
+  /** 视频看完后发奖：本局永久拥有并装备（LUA/game/session.lua:347-356）。到点前、已拥有、不开放时返回 null。 */
+  claimAdWeapon(offerId: string): AdWeaponOffer | null {
+    if (!this.adWeapons) return null
+    const offer = this.adWeapons.claim(offerId, this.playTime, this.eco)
+    if (!offer) return null
+    this.tools.current = this.eco.equipped // 同 Lua：直接换到手上，不走 0.2 秒切换
+    this.applyPerks()
+    this.wantSave = true
+    this.events.push({ type: 'AdWeaponClaimed', id: offer.id, toolId: offer.toolId, name: offer.name, shortName: offer.shortName })
+    return offer
   }
 
   firePlasmaCannon(): { ok: boolean; wait?: number } {
@@ -1641,6 +1673,9 @@ export class GameSession {
     this.storm.update(dt, (tx, ty, tz, tr, tt, src) => this.clear(tx, ty, tz, tr, tt, undefined, src, 0, -1, 0).removed)
     for (const e of this.storm.popEvents()) this.events.push(e)
 
+    // 抖音版广告武器礼包：本局有效游玩满 1 / 3 分钟各发一次解锁事件（LUA/game/session.lua:1015-1017）
+    if (this.adWeapons) this.adWeapons.updateNotifications(this.playTime, this.eco, e => this.events.push(e))
+
     // Overload Blue-Flame Plasma Cannon (10s CD)
     if (this.plasmaCooldown > 0) {
       this.plasmaCooldown = Math.max(0, this.plasmaCooldown - dt)
@@ -1874,6 +1909,7 @@ export class GameSession {
       stormPrevTool: this.stormPrevTool,
     }
     const adRewards = JSON.parse(JSON.stringify(this.adRewards)) as DurableAdState
+    const adWeaponsSnap = this.adWeapons ? this.adWeapons.snapshot() : null
     const rollbackBuffs = this.crates.captureBuffRollback()
     const endless = this.adSource
     const endlessState = endless ? JSON.parse(JSON.stringify(endless.snapshot())) : null
@@ -1903,6 +1939,7 @@ export class GameSession {
       this.stormTempGrantW01 = stormTrialSnap.stormTempGrantW01
       this.stormPrevTool = stormTrialSnap.stormPrevTool
       this.adRewards = adRewards
+      if (this.adWeapons && adWeaponsSnap) this.adWeapons.restore(adWeaponsSnap)
       this.events.length = eventCount
       rollbackBuffs()
       if (endless && endlessState) Object.assign(endless, endlessState)
@@ -1971,6 +2008,8 @@ export class GameSession {
         tempGrantW01: this.stormTempGrantW01,
         prevTool: this.stormPrevTool,
       },
+      // 抖音版：本局已领取 / 已弹过的广告武器礼包（233 不写这个字段）
+      ...(this.adWeapons ? { adWeapons: this.adWeapons.snapshot() } : {}),
     }
   }
 
@@ -2039,6 +2078,8 @@ export class GameSession {
       s.stormTempGrantW01 = Boolean(snap.stormTrial.tempGrantW01)
       if (typeof snap.stormTrial.prevTool === 'string') s.stormPrevTool = snap.stormTrial.prevTool
     }
+    // 旧快照没有 adWeapons：按空记录处理（到点照常弹一次）
+    if (s.adWeapons) s.adWeapons.restore(snap.adWeapons)
     s.playTime = snap.playTime || 0
     if (snap.stats) Object.assign(s.stats, snap.stats)
     s.postClear = Boolean(snap.postClear)
