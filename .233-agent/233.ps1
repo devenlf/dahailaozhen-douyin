@@ -11,7 +11,7 @@ $RefreshPath = Join-Path $AuthDir "refresh-token"
 $TokenMetaPath = Join-Path $AuthDir "token-meta.json"
 $Manifest = if ($env:ARK_MANIFEST) { $env:ARK_MANIFEST } else { "publish.json" }
 $ProjectFile = if ($env:ARK_PROJECT_FILE) { $env:ARK_PROJECT_FILE } else { Join-Path $ProjectStateDir "game.json" }
-$Version = "0.2.22"
+$Version = "0.2.23"
 $RuntimeVersionFile = Join-Path $SelfDir "VERSION"
 $DefaultBase = "https://developer-api.mgsapi.online"
 $Base = $DefaultBase
@@ -54,9 +54,9 @@ function Show-Usage {
   Write-Host "233 sync-project                Re-write project-level agent registrations."
   Write-Host "233 install-project             Install/update project-local CLI and skill."
   Write-Host "233 skill list                 List optional H5 integration skills."
-  Write-Host "233 skill sync <iap|iaa|sensitive-word|localization> Fetch the latest optional skill."
-  Write-Host "233 skill install <iap|iaa|sensitive-word|localization> Alias of skill sync."
-  Write-Host "233 skill update <iap|iaa|sensitive-word|localization|--all> Refresh installed skills."
+  Write-Host "233 skill sync <iap|iaa|sensitive-word|localization|233-ds> Fetch the latest optional skill."
+  Write-Host "233 skill install <iap|iaa|sensitive-word|localization|233-ds> Alias of skill sync."
+  Write-Host "233 skill update <iap|iaa|sensitive-word|localization|233-ds|--all> Refresh installed skills."
   Write-Host "233 game/sdk-config           Show SDK initialization parameters for the bound H5 game (cpId = developerId)."
   Write-Host "233 game/iap-config           Show IAP identifiers after the H5 game is created and bound."
   Write-Host "233 skill status               Show installed optional skills."
@@ -215,13 +215,14 @@ function Get-OptionalSkillCatalog {
     @{ key = 'iaa'; name = '233 H5 激励视频广告'; skillName = '233-h5-iaa-integration'; url = $IaaSkillUrl }
     @{ key = 'sensitive-word'; name = 'H5 敏感词检测'; skillName = 'h5-sensitive-word-integration'; url = $SensitiveWordSkillUrl }
     @{ key = 'localization'; name = 'H5 / APK 游戏本地化'; skillName = 'localization'; url = $LocalizationSkillUrl }
+    @{ key = '233-ds'; name = '233 H5 SDK'; skillName = '233-h5-sdk'; url = 'https://wstatic-01-ali.233leyuan.com/common/skills/233-ds/skill.md' }
   )
 }
 
 function Get-OptionalSkill {
   param([Parameter(Mandatory = $true)][string]$Key)
   $Skill = @(Get-OptionalSkillCatalog | Where-Object { $_.key -eq $Key.ToLowerInvariant() })
-  if ($Skill.Count -ne 1) { throw "Unknown optional skill: $Key. Expected iap, iaa, sensitive-word, or localization." }
+  if ($Skill.Count -ne 1) { throw "Unknown optional skill: $Key. Expected iap, iaa, sensitive-word, localization, or 233-ds." }
   return $Skill[0]
 }
 
@@ -303,11 +304,11 @@ function Invoke-OptionalSkillCommand {
     'list' { Show-OptionalSkills }
     'status' { Show-OptionalSkills -StatusOnly }
     { $_ -in @('sync', 'install') } {
-      if ($Arguments.Count -ne 2) { throw 'Usage: 233 skill sync <iap|iaa|sensitive-word|localization>' }
+      if ($Arguments.Count -ne 2) { throw 'Usage: 233 skill sync <iap|iaa|sensitive-word|localization|233-ds>' }
       Install-OptionalSkill $Arguments[1]
     }
     'update' {
-      if ($Arguments.Count -ne 2) { throw 'Usage: 233 skill update <iap|iaa|sensitive-word|localization|--all>' }
+      if ($Arguments.Count -ne 2) { throw 'Usage: 233 skill update <iap|iaa|sensitive-word|localization|233-ds|--all>' }
       if ($Arguments[1] -eq '--all') {
         $Installed = @(Get-OptionalSkillCatalog | Where-Object { Test-Path -LiteralPath (Get-OptionalSkillPath $_.key) -PathType Leaf })
         if ($Installed.Count -eq 0) { Write-Host 'skill-update=no-installed-skills'; return }

@@ -55,7 +55,7 @@ for (const s of ROGUE_SKILLS) assert.equal(s.levelDesc.length, 6, `${s.id} must 
 for (const b of ROGUE_BASES) assert.equal(b.levelDesc.length, 6, `${b.id} must have 6 levels`)
 
 
-// 2. Fresh run: 火柴起步, no coins, no weapons; the fire supply goes 打火机 → 喷灯 → 喷火神器
+// 2. Fresh run: 火柴起步, no coins, no weapons; coins buy 打火机 → 喷灯, one video gives 喷火神器
 {
   const rr = new RogueTowerRun(20261208)
   const b = rr.build
@@ -87,6 +87,25 @@ for (const b of ROGUE_BASES) assert.equal(b.levelDesc.length, 6, `${b.id} must h
   c.advanceFireTier()
   assert.equal(c.weaponId, ROGUE_FIRE_WEAPON, 'the supply hands the fire weapon over')
   assert.deepEqual(c.weaponIds(), ['RW_LASER', 'RW_INCIN'])
+  // 1.0.16: the supply video jumps from any starter tool straight to the fire god weapon
+  for (const tier of [1, 2, 3]) {
+    const d = new RogueBuild()
+    d.fireTier = tier
+    assert.equal(d.unlockFireWeapon(), true, `tier ${tier}`)
+    assert.equal(d.fireTier, 4)
+    assert.equal(d.weaponId, ROGUE_FIRE_WEAPON)
+    assert.equal(d.weaponLvOf(ROGUE_FIRE_WEAPON), 1)
+    assert.equal(d.usesStarterTool(), false)
+    assert.equal(d.nextFireTier(), null)
+    assert.equal(d.unlockFireWeapon(), false, 'never granted twice')
+  }
+  const e = new RogueBuild()
+  e.pendingWeapons.push('RW_LASER')
+  e.unlockPendingWeapon('RW_LASER')
+  e.weapons.RW_LASER.lv = 3
+  e.unlockFireWeapon()
+  assert.deepEqual(e.weaponIds(), ['RW_LASER', 'RW_INCIN'])
+  assert.equal(e.weaponLvOf('RW_LASER'), 3, 'other god weapons untouched')
 }
 
 // 2b. In a floor the starter tool fires like the classic tool; supply steps swap it at once
@@ -406,9 +425,9 @@ for (const b of ROGUE_BASES) assert.equal(b.levelDesc.length, 6, `${b.id} must h
     const tip = s.tutorial.update(true) || ''
     assert.ok(!/商店|充能/.test(tip), 'no shop / charge-bar hint in the tower')
     assert.match(tip, /升级/)
-    assert.match(tip, /火种/)
+    assert.match(tip, /看 1 次视频.*喷火神器/)
     s.needle.state = 'exposed'
-    assert.ok(!/火种/.test(s.tutorial.update(true) || ''), 'exposed needle tip wins')
+    assert.ok(!/喷火神器/.test(s.tutorial.update(true) || ''), 'exposed needle tip wins')
     s.needle.state = 'buried'
     s.playTime = 10
     s.tutorial.update(true)
@@ -587,4 +606,4 @@ for (const w of ROGUE_WEAPONS) {
   assert.deepEqual(standard, [140, 160, 110], 'classic mecha retains its original bonus shot')
 }
 
-console.log('PASS 无尽海草塔 (Rogue Tower): 火柴起步 + 三步火种补给, 宝箱神装 (pity, video unlock), 升级面板 (price, free upgrades, evolution), legacy migration, 6 weapons, floors & persistence')
+console.log('PASS 无尽海草塔 (Rogue Tower): 火柴起步 + 一次视频直领喷火神器, 宝箱神装 (pity, video unlock), 升级面板 (price, free upgrades, evolution), legacy migration, 6 weapons, floors & persistence')

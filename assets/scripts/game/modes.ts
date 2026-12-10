@@ -338,7 +338,7 @@ export class Tutorial {
         if (this.s.stats.removedTicks > 0 && this.s.playTime >= 6) {
           this.done.add('t_rogue_supply')
         } else {
-          return '火柴太弱？点左上角「升级」领开局火种补给：打火机 → 喷灯 → 喷火神器'
+          return '火柴太弱？点左上角「升级」看 1 次视频，直接领喷火神器！'
         }
       }
       if (!this.done.has('t_rogue_upgrade') && !needleBusy && this.s.rogue.spec.floor <= 1 && this.s.stats.removedTicks > 0) {

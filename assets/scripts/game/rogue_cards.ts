@@ -1,5 +1,5 @@
 // ==================== 无尽海草塔（Roguelite 无限闯关）卡牌与 6 级平衡系统 ====================
-// 1.0.15：火柴起步，开局三步视频补给（打火机 → 喷灯 → 喷火神器）；宝箱掉落其余 5 把神装，
+// 1.0.15：火柴起步，开局看 1 次视频直接领喷火神器（1.0.16 起不再分三步）；宝箱掉落其余 5 把神装，
 // 看视频永久解锁；金币在升级面板里买「神器升级」与「属性升级」，不再三选一、不再有充能条。
 // 6 把神装（Lv1->Lv6 + 超武进化 EVO），每把配 1 张超武钥匙技能
 // 6 张通用技能 + 10 项基础属性（Lv1->Lv6），3 张无限突破（第 16 层起）
@@ -648,7 +648,7 @@ export const ROGUE_INF_SLOW_MAX = 5
 /** 无限突破从这一层起出现在属性升级里。 */
 export const ROGUE_INF_FLOOR = 16
 
-// ---- 开局火种：火柴起步，三步视频依次给打火机 → 喷灯 → 喷火神器 ----
+// ---- 开局火种：火柴起步，看 1 次视频直接给喷火神器；视频不可用时可用金币先买打火机 / 喷灯过渡 ----
 export interface RogueFireTierDef {
   tier: number
   tool: string // classic tool id held while no god weapon is owned ('' = the god weapon itself)
@@ -953,7 +953,16 @@ export class RogueBuild {
     return ROGUE_FIRE_TIERS[this.fireTier] || null
   }
 
-  /** Advance one fire tier (video step or coin purchase). Tier 4 unlocks the fire god weapon. */
+  /** 火种补给视频：不论现在拿的是火柴 / 打火机 / 喷灯，看 1 次直接拿到喷火神器（终极焚烧器）。 */
+  unlockFireWeapon(): boolean {
+    if (!this.nextFireTier()) return false
+    this.fireTier = ROGUE_FIRE_MAX_TIER
+    this.ensureWeapon(ROGUE_FIRE_WEAPON, 1)
+    this.activeWeapon = ROGUE_FIRE_WEAPON
+    return true
+  }
+
+  /** Advance one fire tier (coin purchase of 打火机 / 喷灯). Tier 4 unlocks the fire god weapon. */
   advanceFireTier(): RogueFireTierDef | null {
     const next = this.nextFireTier()
     if (!next) return null

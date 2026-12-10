@@ -3322,13 +3322,13 @@ export class DomUi {
           const build = run.rogue.build
           const owned = build.weaponIds()
           if (build.usesStarterTool()) {
-            // 火种阶段：手持火柴 / 打火机 / 喷灯，点开升级面板领补给。
+            // 火种阶段：手持火柴 / 打火机 / 喷灯，点开升级面板看 1 次视频直接领喷火神器。
             const tier = ROGUE_FIRE_TIERS[Math.min(3, build.fireTier) - 1]
             const pill = document.createElement('button')
             pill.type = 'button'
             pill.className = 'hay-interactive'
             pill.style.cssText = `height:${mobile ? 40 : 46}px;padding:0 12px;border-radius:8px;background:rgba(36,22,12,0.88);border:1.5px solid #ffb040;color:#ffe9b3;display:flex;align-items:center;gap:8px;cursor:pointer;`
-            pill.innerHTML = `<img src="./ui/${tier.icon}" style="width:24px;height:24px;object-fit:contain;" alt=""><div style="text-align:left;line-height:1.15;"><div style="font-size:12px;font-weight:800;color:#ffe9b3;">${esc(tier.name)}</div><div style="font-size:10px;color:#ffb040;">点我领火种补给</div></div>`
+            pill.innerHTML = `<img src="./ui/${tier.icon}" style="width:24px;height:24px;object-fit:contain;" alt=""><div style="text-align:left;line-height:1.15;"><div style="font-size:12px;font-weight:800;color:#ffe9b3;">${esc(tier.name)}</div><div style="font-size:10px;color:#ffb040;">点我领喷火神器</div></div>`
             pill.addEventListener('click', () => { this.cb.onUiClickSfx(); this.rogueTab = 'god'; this.cb.onOpenRoguePanel?.() })
             R.slotsWrap!.appendChild(pill)
           } else if (owned.length <= 1) {
@@ -4187,7 +4187,7 @@ export class DomUi {
         }))
       }
     } else {
-      // 能操作的排在前面：手持 > 已解锁 > 火种补给 / 宝箱已开出 > 未获得
+      // 能操作的排在前面：手持 > 已解锁 > 喷火神器补给 / 宝箱已开出 > 未获得
       const rank = (g: { def: { id: RogueWeaponId }; status: string }) =>
         g.status === 'owned' ? (b.activeWeapon === g.def.id ? 0 : 1)
           : g.def.id === ROGUE_FIRE_WEAPON && b.nextFireTier() ? 2 : g.status === 'pending' ? 2 : 3
@@ -4204,18 +4204,19 @@ export class DomUi {
             desc: g.item.maxed ? w.evoDesc : g.item.desc, col: '#ffb040', off: false, button: upgradeButton(g.item),
           }))
         } else if (w.id === ROGUE_FIRE_WEAPON && b.nextFireTier()) {
-          // 喷火神器：开局三步视频补给（火柴 → 打火机 → 喷灯 → 喷火神器）
+          // 喷火神器：看 1 次视频直接领；视频不可用时可先用金币买打火机 / 喷灯过渡
           const next = b.nextFireTier()!
-          const steps = ROGUE_FIRE_TIERS.map(t => t.tier <= b.fireTier ? `✓${t.tier === 4 ? '喷火神器' : t.name}` : t.tier === 4 ? '喷火神器' : t.name).join(' → ')
-          const nextName = next.tier === 4 ? '喷火神器' : next.name
+          const holding = ROGUE_FIRE_TIERS[Math.min(3, b.fireTier) - 1].name
           const coinOnly = videoOff && !adWaiting && next.coinCost !== undefined
           const btn = coinOnly
-            ? this.btn(`💰${next.coinCost} 买${nextName}`, () => this.cb.onBuyRogueFireTier?.(), 'primary', wallet < (next.coinCost || 0))
-            : this.btn(video(`领${nextName}`), () => this.cb.onWatchRogueFireSupply?.(), 'warm', videoOff)
+            ? this.btn(`💰${next.coinCost} 买${next.name}`, () => this.cb.onBuyRogueFireTier?.(), 'primary', wallet < (next.coinCost || 0))
+            : this.btn(video('领喷火神器'), () => this.cb.onWatchRogueFireSupply?.(), 'warm', videoOff)
           if (!videoOff) btn.classList.add('hay-breath')
           list.appendChild(row({
-            icon: iconHtml(w.imgIcon, w.icon, false), name: `${w.name} · 火种补给 ${b.fireTier - 1}/3`,
-            lvHtml: '', desc: steps, col: '#ffb040', off: false, button: btn,
+            icon: iconHtml(w.imgIcon, w.icon, false), name: w.name,
+            lvHtml: `<b class="hay-rp-lv" style="color:#ffb040;">${adFreeOwned ? '免广告直接领' : '看 1 次视频直接领'}</b>`,
+            desc: coinOnly ? `视频暂不可用，可先用金币买${next.name}过渡 · 现在手持${holding}` : `${holding}直接换成喷火神器 · ${w.summary}`,
+            col: '#ffb040', off: false, button: btn,
           }))
         } else if (g.status === 'pending') {
           const btn = this.btn(video('解锁'), () => this.cb.onWatchRogueGodUnlock?.(w.id), 'warm', videoOff)

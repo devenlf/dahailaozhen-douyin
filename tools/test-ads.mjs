@@ -88,7 +88,7 @@ const draftRewards = [rogueGodUnlock, rogueFreeUpgrade].map(p => {
   assert.throws(() => newAdRewardRequest(p, 2))
   return newAdRewardRequest(p, 1)
 })
-// 海草塔火种补给：quantity = 领到的阶段（2 打火机 / 3 喷灯 / 4 喷火神器）
+// 海草塔火种补给：1.0.16 起固定 quantity 4（直接领喷火神器），旧版 2 / 3 仍合法
 assert.throws(() => newAdRewardRequest(rogueFireSupply, 1))
 assert.throws(() => newAdRewardRequest(rogueFireSupply, 5))
 draftRewards.push(newAdRewardRequest(rogueFireSupply, 2))

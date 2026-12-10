@@ -1434,7 +1434,7 @@ function towerPanel(boot) {
   return rr
 }
 
-// 开局火种补给：每一步一个视频，失败 / 没看完 / 存档失败都不发放，也不留下回执。
+// 开局火种补给：看 1 次视频直接领喷火神器；失败 / 没看完 / 存档失败都不发放，也不留下回执。
 {
   const env = newEnvironment(), boot = newBoot()
   let ads = 0
@@ -1465,19 +1465,32 @@ function towerPanel(boot) {
   assert.equal(boot.rogueRun.adRewards.grantedAdIds.length, 0)
   assert.equal(boot.activeReward, null)
   env.beforeWrite = undefined
+  const before = ads
   await boot.watchRogueFireSupply()
-  let snap = JSON.parse(env.values.get(towerKey))
-  assert.equal(snap.build.fireTier, 2)
-  assert.equal(snap.adRewards.grantedAdIds.length, 1)
-  await boot.watchRogueFireSupply()
-  await boot.watchRogueFireSupply()
-  snap = JSON.parse(env.values.get(towerKey))
-  assert.equal(snap.build.fireTier, 4)
+  const snap = JSON.parse(env.values.get(towerKey))
+  assert.equal(ads, before + 1)
+  assert.equal(snap.build.fireTier, 4, 'one video goes from matches straight to the fire god weapon')
   assert.equal(snap.build.weaponId, 'RW_INCIN')
-  assert.equal(snap.adRewards.grantedAdIds.length, 3, 'three videos from matches to the fire god weapon')
+  assert.equal(boot.rogueRun.build.usesStarterTool(), false)
+  assert.equal(snap.adRewards.grantedAdIds.length, 1, 'only one video for the fire god weapon')
   const calls = ads
   await boot.watchRogueFireSupply()
   assert.equal(ads, calls, 'supply finished')
+}
+
+// 已经用金币买到打火机 / 喷灯：同样只看 1 次视频直接换成喷火神器。
+{
+  newEnvironment()
+  const boot = newBoot()
+  let ads = 0
+  boot.ads = { available: () => true, show: async () => { ads++; return 'completed' } }
+  const rr = towerPanel(boot)
+  rr.build.fireTier = 3
+  await boot.watchRogueFireSupply()
+  assert.equal(ads, 1)
+  assert.equal(rr.build.fireTier, 4)
+  assert.equal(rr.build.ownsWeapon('RW_INCIN'), true)
+  assert.equal(rr.build.weaponId, 'RW_INCIN')
 }
 
 // 宝箱神装解锁：一次只放一个视频；取消、换局后的迟到回调都不能发放。
@@ -1549,7 +1562,8 @@ for (const purchase of ['buyMechaSkin', 'buyStormVacuum', 'buyAdFreePass']) {
   assert.equal(ads, adFree ? 0 : 4)
   assert.equal(boot.rogueRun.build.ownsWeapon('RW_PLASMA'), adFree)
   assert.equal(boot.rogueRun.build.ownsWeapon('RW_VACUUM'), adFree, `${purchase} does not unlock tower weapons`)
-  assert.equal(boot.rogueRun.build.fireTier, adFree ? 2 : 1)
+  assert.equal(boot.rogueRun.build.fireTier, adFree ? 4 : 1)
+  assert.equal(boot.rogueRun.build.ownsWeapon('RW_INCIN'), adFree, 'ad-free pass: the fire god weapon in one tap')
   assert.equal(boot.rogueRun.build.freeTickets, adFree ? 1 : 0)
   if (adFree) {
     env.uid = 'another_player'

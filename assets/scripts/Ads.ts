@@ -24,7 +24,7 @@ export const endlessRevive: AdPlacement = 'endless-revive'
 export const disasterAid: AdPlacement = 'disaster-aid'
 export const mechaTrial: AdPlacement = 'mecha-trial'
 export const stormTrial: AdPlacement = 'storm-trial'
-/** 海草塔开局火种补给：quantity = 领到的火种阶段（2 打火机 / 3 喷灯 / 4 喷火神器）。 */
+/** 海草塔开局火种补给：1.0.16 起看 1 次直接领喷火神器，quantity 固定为 4（旧版的 2 / 3 仍视为合法）。 */
 export const rogueFireSupply: AdPlacement = 'rogue-fire-supply'
 /** 海草塔宝箱开出的神装：看视频永久解锁。 */
 export const rogueGodUnlock: AdPlacement = 'rogue-god-unlock'

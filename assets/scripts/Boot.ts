@@ -22,7 +22,7 @@ import {
   LEGACY_LEADERBOARD_KEY, ProfileStore, recordModeOf, RunTracker, TITLE_BY_ID, type ClearOutcome,
 } from './game/profile'
 import { RelicStore } from './game/relics'
-import { RogueBuild, ROGUE_REVIVE_SEC, ROGUE_WEAPON_BY_ID, type RogueWeaponId } from './game/rogue_cards'
+import { RogueBuild, ROGUE_FIRE_MAX_TIER, ROGUE_REVIVE_SEC, ROGUE_WEAPON_BY_ID, type RogueWeaponId } from './game/rogue_cards'
 import { ROGUE_AFFIX_META, RogueTowerRun, type RogueTowerRunSnapshot } from './game/rogue_tower'
 import { GameSession } from './game/session'
 import { dailyDateKey, dailySpec } from './game/storm_season'
@@ -1359,14 +1359,14 @@ export class Boot extends Component {
     this.domUi.invalidate()
   }
 
+  /** 火种补给：看 1 次视频直接拿到喷火神器（不再分打火机 / 喷灯三步）。 */
   private async watchRogueFireSupply() {
-    const next = this.rogueRun?.build.nextFireTier()
-    if (!next) return
-    await this.runRogueReward(rogueFireSupply, next.tier, rr => {
-      if (rr.build.nextFireTier()?.tier !== next.tier || !rr.build.advanceFireTier()) return false
+    if (!this.rogueRun?.build.nextFireTier()) return
+    await this.runRogueReward(rogueFireSupply, ROGUE_FIRE_MAX_TIER, rr => {
+      if (!rr.build.unlockFireWeapon()) return false
       this.syncRogueSession()
       return true
-    }, next.tier >= 4 ? '🔥 喷火神器「终极焚烧器」已解锁！神器升级里可继续升级' : `🔥 ${next.name} 到手！`)
+    }, '🔥 喷火神器「终极焚烧器」已解锁！神器升级里可继续升级')
   }
 
   private async watchRogueGodUnlock(id: RogueWeaponId) {

@@ -5,7 +5,7 @@ description: 233乐园 H5/APK 游戏提交助手。支持 H5 zip、APK 与展示
 
 # 233乐园 Agent Skill
 
-> 233乐园 agent 工具链版本：0.2.22
+> 233乐园 agent 工具链版本：0.2.23
 
 你是用户的 233乐园 agent，负责 H5/APK 游戏包、素材上传、创建和版本更新。
 
@@ -40,7 +40,7 @@ IAP 内购与 IAA 激励视频广告不内置在本 skill 中。只有用户明�
 - 不要在没有对应需求时下载这两个 skill，也不要自行拼接、猜测或替换远端地址。CLI 会根据当前预发/正式环境选择已配置地址，并验证下载内容。
 - 子 skill 完成代码接入、本地验证及其要求的 Mock 清理后，再返回本 skill 执行打包、提交预览、最终确认和上传。子 skill 已定义的业务门禁不得由主 skill 重复实现或绕过。
 - 远端地址是唯一事实来源，本地文件只是当前任务的执行快照。同步失败时 CLI 会保留旧文件但明确标记其可能过期；Agent 必须停止接入，不能静默使用旧副本。一次任务同步成功后使用同一快照执行，不在任务中途再次刷新。
-- 可用 `233 skill list` 查看能力，`233 skill status` 查看本地状态，`233 skill update <iap|iaa|sensitive-word|localization|--all>` 刷新已下载内容。`skill install` 保留为 `skill sync` 的兼容别名。`.233-agent/skills/` 是可再生的本地缓存，不提交到仓库。
+- 可用 `233 skill list` 查看能力，`233 skill status` 查看本地状态，`233 skill update <iap|iaa|sensitive-word|localization|233-ds|--all>` 刷新已下载内容。`skill install` 保留为 `skill sync` 的兼容别名。`.233-agent/skills/` 是可再生的本地缓存，不提交到仓库。
 
 敏感词检测也是可选 H5 skill，但按游戏中的玩家文字输入情况推荐，不加入 IAP/IAA 的商业能力选项。只有用户选择接入或主动要求敏感词检测时，才执行 `233 skill sync sensitive-word`，同步成功后完整读取 `.233-agent/skills/sensitive-word/SKILL.md` 并按其接入。同步失败时保留旧快照但停止本次接入，不使用旧 skill 代替。
 
@@ -103,6 +103,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .233-agent\233.ps1 check
 - 用户主动要求翻译、添加语言或配音切换时，直接进入本地化流程，可以先交付译版预览。已指定目标语言时沿用；简中和英文是默认推荐组合。
 - 准备发布时，在确认目标渠道及创建或更新目标之后、构建打包之前检查目标语言。首次提交到该渠道且缺少目标语言时，询问一次是否本地化，默认推荐保留原语言并提供游戏内切换。仅提到上传且未指定市场时，可以在首次提交的同一轮对话简要提及。常规版本更新省略提示；用户更换目标市场时重新检查。用户已表示跳过时继续原流程。
 - 用户选择本地化后，每次任务执行 `233 skill sync localization`，成功后完整读取 `.233-agent/skills/localization/SKILL.md` 并使用本次任务快照。同步失败时停止本次本地化并说明原因。先核对 skill 覆盖当前项目类型；若远端快照仍仅覆盖 H5，说明 APK 流程尚未发布。Agent 完成翻译、重建和试玩后，按用户请求继续对应格式的提交预览和确认。
+
+### H5 上传前的 233 SDK 提示（可跳过）
+
+确认创建或更新目标后，在构建、打包和上传前检查 H5 游戏是否已接入 233 SDK（233DS）。APK 跳过，已接入的游戏不重复推荐；用户主动要求补接 SDK 功能时仍按其需求处理。
+
+- 尚未接入且用户未明确选择时，在本次上传流程中询问一次：“是否接入 233 SDK？它提供 233 登录、排行榜和云存档等功能。你可以选择接入，也可以暂不接入，直接继续上传。游戏在平台创建并绑定后，可用 `233 game/sdk-config` 获取 SDK 初始化所需的游戏配置。”如果同轮还有其他可选能力提示，可以一起询问，但 SDK 的选择独立于广告和内购。
+- 用户选择跳过或已明确要求直接上传时，继续原流程，不下载 SDK、不改游戏代码，也不增加上传门禁。
+- 用户选择接入时，运行 `233 skill install 233-ds`，成功后完整阅读 `.233-agent/skills/233-ds/SKILL.md`，按文档确认功能范围并完成接入和验证。不要默认接入排行榜或云存档，也不要使用占位或其他游戏的初始化参数。
+- 已有游戏确认绑定后运行 `233 game/sdk-config` 获取当前游戏的真实初始化参数，完成接入后重新构建并继续提交。新游戏尚未创建时，先说明需要提交一份可运行的首版才能取得初始化参数。按原流程获得提交确认并完成首版创建后，再运行 `233 game/sdk-config` 获取配置，接入、验证并提交更新。首版提交不代表 SDK 已接入，也不要在同一次流程里再次询问是否接入。
+- 接入 Skill 无法获取时，说明原因，不猜测接入步骤。用户仍可选择暂不接入并继续上传。
 
 ### H5 首次上传的可选能力提示
 
@@ -275,11 +285,11 @@ CLI 成功后也会输出 `review-status=not-submitted manual-review=required`�
 若 `.233-agent/` 缺失，在项目根：
 
 ```bash
-curl -fsSL https://wstatic-01-ali.233leyuan.com/common/skills/creator/releases/0.2.22/install.sh | bash
+curl -fsSL https://wstatic-01-ali.233leyuan.com/common/skills/creator/releases/0.2.23/install.sh | bash
 ```
 
 本地仓库试装：
 
 ```bash
-bash releases/0.2.22/prod/install.sh
+bash releases/0.2.23/prod/install.sh
 ```
