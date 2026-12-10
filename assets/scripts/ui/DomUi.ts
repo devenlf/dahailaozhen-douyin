@@ -10,6 +10,7 @@ import {
 } from '../game/profile'
 import type { RelicStore } from '../game/relics'
 import { PLASMA_CANNON_CD, type GameSession } from '../game/session'
+import { TapTapDisasterController } from '../game/disaster_taptap'
 import { DAILY_MUTATOR_BY_ID, dailyDateKey, dailySpec } from '../game/storm_season'
 import {
   ROGUE_BASE_BY_ID, ROGUE_BASES, ROGUE_FIRE_TIERS, ROGUE_FIRE_WEAPON, ROGUE_GOD_MIN_FLOOR, ROGUE_INF_CARDS, ROGUE_INF_FLOOR, ROGUE_MAX_LV,
@@ -1345,7 +1346,7 @@ export class DomUi {
       lvls: page === 'shop' && run ? run.eco.levels : null,
       boomStep: run?.boom?.stepCount ?? 0,
       boomCd: Math.ceil(run?.boom?.fireCooldown ?? 0),
-      disAid: run?.disaster ? [run.disaster.aidCount, Math.ceil(run.disaster.aidCooldown / 20)] : null,
+      disAid: run?.disaster ? [run.disaster.aidCount, Math.ceil(run.disaster.aidCooldown / 20), run.disaster instanceof TapTapDisasterController && run.disaster.hay.live > 0] : null,
       endlessStatus: endlessRun?.status ?? '',
       endlessIdx: endlessRun?.index ?? 0,
       rogueSig: rogueRun
@@ -3047,6 +3048,11 @@ export class DomUi {
     } else if (run.disaster) {
       const ds = run.disaster
       const rCfg = DISASTER_DATA.rounds[ds.round - 1]
+      if (ds instanceof TapTapDisasterController) {
+        // 抖音版：TapTap 任务卡（LUA app/DisasterView.lua:157-172）—— 本轮目标、超时后果、金币、灾草特性提示。
+        const c = ds.cardView(run.aim, mobile)
+        modeHtml = `<div class="hay-glass" style="padding:4px 8px;color:#f4ebd4;max-width:260px;"><b style="color:#e8c474;">第 ${ds.round}/8 轮 · ${Math.ceil(ds.secondsLeftInRound())}s</b> ${esc(c.title)}<div style="font-size:10.5px;color:#cec0a2;line-height:1.3;">${esc(c.detail)}<br>${esc(c.reward)}</div><div style="font-size:10.5px;color:#ffe49c;line-height:1.3;">${esc(c.hint)}</div></div>`
+      } else
       modeHtml = `<div class="hay-glass" style="padding:4px 8px;color:#f4ebd4;"><b style="color:#e8c474;">第 ${ds.round}/8 轮 · ${Math.ceil(ds.secondsLeftInRound())}s</b><br><span>${rCfg.name}</span></div>`
       } else if (run.rogue) {
       const sp = run.rogue.spec
@@ -3273,6 +3279,7 @@ export class DomUi {
       else {
         const pctHold = f.hold > 0 ? Math.min(100, Math.round((run.disaster.hold / (f.hold * 20)) * 100)) : 0
         promptStr = `${mobile ? '按住操作' : '[E] 按住'} ${f.name}${pctHold > 0 ? ` (${pctHold}%)` : ''}`
+        if (run.disaster instanceof TapTapDisasterController && f.late) promptStr = '补修 · ' + promptStr // LUA DisasterView.lua:178
       }
     } else if (ik === 'place_needle') promptStr = mobile ? '点击「放针」放上展示台' : '[E] 将金针放上展示台'
     else if (ik === 'pick_needle') promptStr = mobile ? '点击「拿针」拾取金针' : '[E] 拾取金针'
@@ -3934,12 +3941,17 @@ export class DomUi {
           ? `永久免广告已生效 · 本局还可直接呼叫 ${bv.left}/3 次紧急支援：`
           : `本局还可呼叫 ${bv.left}/3 次激励视频紧急支援：`
       scroll.appendChild(sub)
+      // 抖音版（TapTap 规则）：每项最多 2 次，灾草清运没有灾草时不能选（LUA app/RewardView.lua:56-64）。
+      const ttAid = run.disaster instanceof TapTapDisasterController
+      if (ttAid) sub.textContent = `${sub.textContent} 每局共3次，每项最多2次，间隔30秒；广告未完成不扣次数。`
       for (const off of bv.offers) {
         const row = document.createElement('div')
         row.className = 'hay-glass'
         row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;'
-        row.innerHTML = `<div><div style="font-size:14px;font-weight:800;color:#ffe9b3;">${off.name}</div><div style="font-size:11.5px;color:#cec0a2;">${off.desc}</div></div>`
-        if (adAvailable && bv.status === 'ready' && !adWaiting && !iapPending) {
+        row.innerHTML = `<div><div style="font-size:14px;font-weight:800;color:#ffe9b3;">${off.name}${ttAid ? ` <span style="font-size:11px;color:#a89678;">剩余 ${off.remaining} 次</span>` : ''}</div><div style="font-size:11.5px;color:#cec0a2;">${off.desc}</div></div>`
+        if (ttAid && off.reason) {
+          row.appendChild(this.btn(off.reason, () => {}, 'default', true))
+        } else if (adAvailable && bv.status === 'ready' && !adWaiting && !iapPending) {
           row.appendChild(this.btn(adFreeOwned ? '免广告直接领' : '观看激励视频领取', () => this.cb.onWatchDisasterAid(off.id), 'primary'))
         }
         scroll.appendChild(row)
@@ -4427,6 +4439,9 @@ export class DomUi {
         <div style="text-align:center;font-size:13.5px;line-height:1.6;color:#f4ebd4;">
           <div>用时：<b style="color:#ffe9b3;">${formatClock(dr.ticks / 20)}</b> &nbsp;｜&nbsp; 超时轮次：<b>${dr.failures}</b></div>
           <div>封仓状态：<b style="color:${dr.sealed ? '#96be68' : '#ec785c'};">${dr.sealed ? '已封仓' : '未封仓'}</b> &nbsp;｜&nbsp; 金针状态：<b style="color:${dr.recovered ? '#96be68' : '#ec785c'};">${dr.recovered ? '已归位' : '未归位'}</b></div>
+          ${run.disaster instanceof TapTapDisasterController && 'aidCount' in dr
+            ? `<div style="color:#cec0a2;font-size:12.5px;">${dr.aidCount > 0 ? `支援挑战 · ${dr.aidCount}次支援` : '无支援挑战'} &nbsp;｜&nbsp; 本局金币收入 ${run.eco.earned} · 灾草不产金币</div>`
+            : ''}
         </div>
       `
     } else if (run.escape) {

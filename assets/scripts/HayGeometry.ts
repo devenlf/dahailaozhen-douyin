@@ -1,6 +1,17 @@
 import type { primitives } from 'cc'
 import { HAY_CFG } from './game/config'
 import type { GrassGrid } from './game/grid'
+import { TAPTAP_RULES } from './platform'
+
+/** 抖音版分钟救灾：灾草按种类着色（LUA game/disasterhay.lua:326-335 的 tint），由 grid.provenance 提供。 */
+interface HayTinter {
+  hasTint(): boolean
+  cellTint(id: number): readonly [number, number, number] | null
+}
+function tinterOf(grid: GrassGrid): HayTinter | null {
+  const p = grid.provenance as unknown as Partial<HayTinter> | null
+  return p && typeof p.cellTint === 'function' && typeof p.hasTint === 'function' && p.hasTint() ? (p as HayTinter) : null
+}
 
 const chunk = HAY_CFG.chunkCells
 const cell = HAY_CFG.cellSize
@@ -29,12 +40,15 @@ const colOut = new Float32Array(cubeCount * 12)
 const uvOut = new Float32Array(cubeCount * 6)
 const idxOut = new Uint16Array(chunk * chunk * chunk * 18)
 const c1 = 1, c2 = side, c3 = side + 1, c4 = plane, c5 = plane + 1, c6 = plane + side, c7 = plane + side + 1
+const cubeTint = new Float32Array(cubeCount * 3)
+const cubeTinted = new Uint8Array(cubeCount)
 
 export function grassGeometry(grid: GrassGrid, id: number): primitives.IDynamicGeometry | undefined {
   const i0 = (id % grid.chunksX) * chunk
   const j0 = (Math.floor(id / grid.chunksX) % grid.chunksY) * chunk
   const k0 = Math.floor(id / (grid.chunksX * grid.chunksY)) * chunk
   const { x0, y0, z0 } = grid
+  const tinter = TAPTAP_RULES ? tinterOf(grid) : null
   let hasHay = false, hasAir = false
   for (let z = 0; z < side; z++) for (let y = 0; y < side; y++) {
     const j = Math.max(0, j0 + y - 2)
@@ -93,6 +107,18 @@ export function grassGeometry(grid: GrassGrid, id: number): primitives.IDynamicG
     surface[p + 5] = -gz
     const diffuse = 0.86 + 0.14 * (gx * -0.48 + gy * 0.84 + gz * -0.25)
     surface[p + 6] = (1 - 0.14 * (1 - gy)) * (1 - 0.42 * cavity) * diffuse
+    if (tinter) {
+      // 这个顶点周围 8 个格子里只要有灾草，就按该灾草种类着色。
+      const cube = x + y * cubes + z * cubePlane
+      cubeTinted[cube] = 0
+      for (let n = 0; n < 8; n++) {
+        if (values[n] <= solid) continue
+        const ci = i0 + x - 1 + (n & 1), cj = j0 + y - 1 + ((n >> 1) & 1), ck = k0 + z - 1 + (n >> 2)
+        if (!grid.inBounds(ci, cj, ck)) continue
+        const t = tinter.cellTint(grid.idx(ci, cj, ck))
+        if (t) { cubeTinted[cube] = 1; cubeTint[cube * 3] = t[0]; cubeTint[cube * 3 + 1] = t[1]; cubeTint[cube * 3 + 2] = t[2]; break }
+      }
+    }
   }
 
   projectionIndex.fill(-1)
@@ -114,6 +140,11 @@ export function grassGeometry(grid: GrassGrid, id: number): primitives.IDynamicG
     colOut[cLen + 1] = shade ** 1.25 * 0.99
     colOut[cLen + 2] = shade ** 1.5 * 0.97
     colOut[cLen + 3] = 1
+    if (tinter && cubeTinted[cube]) {
+      colOut[cLen] = shade * cubeTint[cube * 3]
+      colOut[cLen + 1] = shade * cubeTint[cube * 3 + 1]
+      colOut[cLen + 2] = shade * cubeTint[cube * 3 + 2]
+    }
     cLen += 4
     if (axis === 1) { uvOut[uLen] = x / 1.5; uvOut[uLen + 1] = -z / 1.5 }
     else if (axis === 0) { uvOut[uLen] = -z / 1.5 + 0.37; uvOut[uLen + 1] = y / 1.5 + 0.11 }
