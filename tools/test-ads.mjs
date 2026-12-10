@@ -6,7 +6,7 @@ const js = await build({ entryPoints: ['assets/scripts/Ads.ts'], bundle: true, f
 const {
   ACTIVE_PLACEMENTS, boomFirepower, boomSupply, coinSupport, coinSupportAmount,
   disasterAid, endlessRevive, escapeSupply, loadRewardedAds, mechaTrial, newAdRewardRequest, persistAdReward,
-  roguePlasmaUnlock, rogueVacuumUnlock, rogueReroll, rogueRevive, stormTrial,
+  rogueFireSupply, rogueGodUnlock, rogueFreeUpgrade, rogueRevive, stormTrial,
 } = await import('data:text/javascript;base64,' + Buffer.from(js.outputFiles[0].contents).toString('base64'))
 
 assert.deepEqual([0, 0.0099, 0.01, 0.05, 0.1, 0.16, 1].map(coinSupportAmount), [10, 10, 20, 50, 100, 200, 200])
@@ -31,7 +31,7 @@ script.dispatchEvent(new Event('load'))
 const ads = await loading
 
 assert.equal(ACTIVE_PLACEMENTS.length, 12)
-for (const p of [coinSupport, boomSupply, boomFirepower, escapeSupply, endlessRevive, disasterAid, mechaTrial, stormTrial, roguePlasmaUnlock, rogueVacuumUnlock, rogueReroll, rogueRevive]) {
+for (const p of [coinSupport, boomSupply, boomFirepower, escapeSupply, endlessRevive, disasterAid, mechaTrial, stormTrial, rogueFireSupply, rogueGodUnlock, rogueFreeUpgrade, rogueRevive]) {
   assert.equal(ads.available(p), true)
 }
 assert.equal(ads.available('unknown-placement'), false)
@@ -84,10 +84,14 @@ const rRevive = newAdRewardRequest(endlessRevive, 60)
 const rAid = newAdRewardRequest(disasterAid, 3)
 const rMecha = newAdRewardRequest(mechaTrial, 60)
 const rStorm = newAdRewardRequest(stormTrial, 60)
-const draftRewards = [roguePlasmaUnlock, rogueVacuumUnlock, rogueReroll].map(p => {
+const draftRewards = [rogueGodUnlock, rogueFreeUpgrade].map(p => {
   assert.throws(() => newAdRewardRequest(p, 2))
   return newAdRewardRequest(p, 1)
 })
+// 海草塔火种补给：quantity = 领到的阶段（2 打火机 / 3 喷灯 / 4 喷火神器）
+assert.throws(() => newAdRewardRequest(rogueFireSupply, 1))
+assert.throws(() => newAdRewardRequest(rogueFireSupply, 5))
+draftRewards.push(newAdRewardRequest(rogueFireSupply, 2))
 
 assert.throws(() => newAdRewardRequest(coinSupport, 13))
 assert.throws(() => newAdRewardRequest(boomSupply, 4))

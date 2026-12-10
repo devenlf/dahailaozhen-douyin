@@ -1423,141 +1423,207 @@ for (const format of ['split', 'combined']) {
   env.failWrites = false
 }
 
-// Exercise the same Boot actions as the tower's card and refresh buttons, with real reward saves.
+// Exercise the same Boot actions as the tower's upgrade-panel buttons, with real reward saves.
 const towerKey = 'needle-haystack.v2.rogue'
-function towerDraft(boot, id) {
+function towerPanel(boot) {
   const rr = new RogueTowerRun(1000)
-  rr.build.weaponId = 'RW_INCIN'
-  rr.onFloorClear(30, 0)
-  if (id) {
-    const card = rr.build.growthPool(2).find(e => e.opt.id === id).opt
-    rr.pendingDraft.options = [card, ...rr.pendingDraft.options.filter(o => o.id !== id)].slice(0, 3)
-  }
   boot.rogueRun = rr
   boot.run = null
-  boot.page = 'rogue_draft'
+  boot.page = 'rogue_panel'
   boot.enterRogueFloor = () => { boot.page = 'playing' }
   return rr
 }
 
+// 开局火种补给：每一步一个视频，失败 / 没看完 / 存档失败都不发放，也不留下回执。
 {
   const env = newEnvironment(), boot = newBoot()
   let ads = 0
   let available = false, result = 'completed'
   boot.ads = { available: () => available, show: async () => { ads++; return result } }
-  towerDraft(boot)
-  await boot.watchRogueReroll()
-  assert.equal(boot.rogueRun.pendingDraft.rerollsUsed, 1)
-  assert.equal(ads, 0, 'first refresh works with no SDK')
-  const afterFree = env.values.get(towerKey)
-  await boot.watchRogueReroll()
-  assert.equal(env.values.get(towerKey), afterFree)
+  const rr = towerPanel(boot)
+  boot.saveRogue()
+  const fresh = env.values.get(towerKey)
+  await boot.watchRogueFireSupply()
+  assert.equal(ads, 0, 'no SDK → no video')
+  assert.equal(rr.build.fireTier, 1)
   available = true
   env.failWrites = true
-  await boot.watchRogueReroll()
+  await boot.watchRogueFireSupply()
   assert.equal(ads, 0, 'failed preflight cannot open a video')
   env.failWrites = false
   for (result of ['dismissed', 'failed', 'unavailable']) {
-    await boot.watchRogueReroll()
-    assert.equal(env.values.get(towerKey), afterFree)
+    await boot.watchRogueFireSupply()
+    assert.equal(boot.rogueRun.build.fireTier, 1, result)
+    assert.equal(env.values.get(towerKey), fresh)
   }
   result = 'completed'
   env.beforeWrite = (key, value) => {
     if (key === towerKey && JSON.parse(value).adRewards.grantedAdIds.length) throw Error('quota')
   }
-  await boot.watchRogueReroll()
-  assert.equal(env.values.get(towerKey), afterFree)
-  assert.equal(boot.rogueRun.pendingDraft.rerollsUsed, 1)
+  await boot.watchRogueFireSupply()
+  assert.equal(boot.rogueRun.build.fireTier, 1, 'reward rolled back when its save fails')
+  assert.equal(boot.rogueRun.adRewards.grantedAdIds.length, 0)
   assert.equal(boot.activeReward, null)
   env.beforeWrite = undefined
-  await boot.watchRogueReroll()
-  await boot.watchRogueReroll()
-  const capped = JSON.parse(env.values.get(towerKey))
-  assert.equal(capped.pendingDraft.rerollsUsed, 3)
-  assert.equal(capped.adRewards.grantedAdIds.length, 2)
+  await boot.watchRogueFireSupply()
+  let snap = JSON.parse(env.values.get(towerKey))
+  assert.equal(snap.build.fireTier, 2)
+  assert.equal(snap.adRewards.grantedAdIds.length, 1)
+  await boot.watchRogueFireSupply()
+  await boot.watchRogueFireSupply()
+  snap = JSON.parse(env.values.get(towerKey))
+  assert.equal(snap.build.fireTier, 4)
+  assert.equal(snap.build.weaponId, 'RW_INCIN')
+  assert.equal(snap.adRewards.grantedAdIds.length, 3, 'three videos from matches to the fire god weapon')
   const calls = ads
-  await boot.watchRogueReroll()
-  assert.equal(ads, calls)
+  await boot.watchRogueFireSupply()
+  assert.equal(ads, calls, 'supply finished')
 }
 
+// 宝箱神装解锁：一次只放一个视频；取消、换局后的迟到回调都不能发放。
 {
   const env = newEnvironment(), boot = newBoot()
-  const rr = towerDraft(boot, 'RW_PLASMA')
+  const rr = towerPanel(boot)
+  rr.build.pendingWeapons.push('RW_PLASMA')
   let finish, calls = 0
   boot.ads = { available: () => true, show: () => { calls++; return new Promise(r => { finish = r }) } }
-  const pick = () => boot.pickRogueCard(0, rr.pendingDraft.options[0].uid, rr.draftSeq)
-  const pending = pick()
-  await pick()
-  await boot.watchRogueReroll()
+  const pending = boot.watchRogueGodUnlock('RW_PLASMA')
+  await boot.watchRogueGodUnlock('RW_PLASMA')
+  await boot.watchRogueFreeUpgrade()
   assert.equal(calls, 1, 'one request at a time')
   boot.cancelActiveAd()
   finish('completed')
   await pending
   assert.equal(boot.rogueRun.build.ownsWeapon('RW_PLASMA'), false)
-  const stale = pick()
-  const replacement = towerDraft(boot, 'RW_VACUUM')
+  const stale = boot.watchRogueGodUnlock('RW_PLASMA')
+  const replacement = towerPanel(boot)
+  replacement.build.pendingWeapons.push('RW_PLASMA')
   finish('completed')
   await stale
   assert.equal(boot.rogueRun, replacement)
-  assert.equal(boot.rogueRun.adRewards.grantedAdIds.length, 0)
-  assert.equal(boot.rogueRun.build.ownsWeapon('RW_PLASMA'), false)
-  const opt = replacement.pendingDraft.options[0]
-  await boot.pickRogueCard(0, opt.uid, replacement.draftSeq - 1)
-  assert.equal(calls, 2, 'an old animated pick must never activate a card in a different hand')
-  const buy = boot.pickRogueCard(0, opt.uid, replacement.draftSeq)
+  assert.equal(replacement.adRewards.grantedAdIds.length, 0)
+  assert.equal(replacement.build.ownsWeapon('RW_PLASMA'), false)
+  await boot.watchRogueGodUnlock('RW_LASER')
+  assert.equal(calls, 2, 'a weapon that never dropped cannot be unlocked')
+  // From the chest-drop popup: unlocking closes it and goes back where it was opened from
+  boot.page = 'rogue_drop'
+  boot.rogueDropReturn = 'rogue_panel'
+  boot.rogueGodFocus = 'RW_PLASMA'
+  const unlock = boot.watchRogueGodUnlock('RW_PLASMA')
   finish('completed')
-  await buy
+  await unlock
   const snap = JSON.parse(env.values.get(towerKey))
-  assert.equal(snap.build.weapons.RW_VACUUM.lv, 1)
+  assert.equal(snap.build.weapons.RW_PLASMA.lv, 1)
+  assert.equal(snap.build.weaponId, 'RW_PLASMA')
+  assert.deepEqual(snap.build.pendingWeapons, [])
   assert.equal(snap.adRewards.grantedAdIds.length, 1)
-  assert.equal(snap.adRewards.lastAdReward.rewardCode, 'rogue-vacuum-unlock')
-  assert.equal(snap.pendingDraft, null)
+  assert.equal(snap.pendingDraft, undefined)
+  assert.equal(boot.rogueGodFocus, null, 'the popup closes')
+  assert.equal(boot.page, 'rogue_panel')
+  // Free upgrade: once per floor, then spent on any item without coins
+  const free = boot.watchRogueFreeUpgrade()
+  finish('completed')
+  await free
+  assert.equal(boot.rogueRun.build.freeTickets, 1)
+  await boot.watchRogueFreeUpgrade()
+  assert.equal(calls, 4, 'second free upgrade on the same floor never opens a video')
+  boot.buyRogueUpgrade('w:RW_PLASMA')
+  assert.equal(boot.rogueRun.build.weaponLvOf('RW_PLASMA'), 2)
+  assert.equal(boot.rogueRun.build.freeTickets, 0)
+  assert.equal(boot.rogueRun.build.upgradesBought, 0)
 }
 
-for (const [purchase, unlocked, other] of [
-  ['buyMechaSkin', 'RW_PLASMA', 'RW_VACUUM'],
-  ['buyStormVacuum', 'RW_VACUUM', 'RW_PLASMA'],
-  ['buyAdFreePass', 'RW_PLASMA', 'RW_VACUUM'],
-]) {
+// 塔内神装和外面的商品无关：机甲 / 飓风单品不再解锁塔里的神装；免广告卡只是免看视频。
+for (const purchase of ['buyMechaSkin', 'buyStormVacuum', 'buyAdFreePass']) {
   const env = newEnvironment(), boot = newBoot()
   await boot[purchase]()
   let ads = 0
   boot.ads = { available: () => true, show: async () => { ads++; return 'dismissed' } }
-  for (const id of [unlocked, other]) {
-    const rr = towerDraft(boot, id)
-    await boot.pickRogueCard(0, rr.pendingDraft.options[0].uid, rr.draftSeq)
-    assert.equal(boot.rogueRun.build.ownsWeapon(id), id === unlocked || purchase === 'buyAdFreePass')
+  const rr = towerPanel(boot)
+  rr.build.pendingWeapons.push('RW_PLASMA', 'RW_VACUUM')
+  await boot.watchRogueGodUnlock('RW_PLASMA')
+  await boot.watchRogueGodUnlock('RW_VACUUM')
+  await boot.watchRogueFireSupply()
+  await boot.watchRogueFreeUpgrade()
+  const adFree = purchase === 'buyAdFreePass'
+  assert.equal(ads, adFree ? 0 : 4)
+  assert.equal(boot.rogueRun.build.ownsWeapon('RW_PLASMA'), adFree)
+  assert.equal(boot.rogueRun.build.ownsWeapon('RW_VACUUM'), adFree, `${purchase} does not unlock tower weapons`)
+  assert.equal(boot.rogueRun.build.fireTier, adFree ? 2 : 1)
+  assert.equal(boot.rogueRun.build.freeTickets, adFree ? 1 : 0)
+  if (adFree) {
+    env.uid = 'another_player'
+    await boot.iap.ensureReady(true)
+    const other = towerPanel(boot)
+    other.build.pendingWeapons.push('RW_PLASMA')
+    await boot.watchRogueGodUnlock('RW_PLASMA')
+    assert.equal(other.build.ownsWeapon('RW_PLASMA'), false, 'previous account cannot waive the video')
   }
-  assert.equal(ads, purchase === 'buyAdFreePass' ? 0 : 1)
-  const before = ads
-  towerDraft(boot)
-  await boot.watchRogueReroll()
-  await boot.watchRogueReroll()
-  assert.equal(ads - before, purchase === 'buyAdFreePass' ? 0 : 1, 'single-product purchases only unlock their own weapon')
-  assert.equal(boot.rogueRun.pendingDraft.rerollsUsed, purchase === 'buyAdFreePass' ? 2 : 1)
-  env.uid = 'another_player'
-  await boot.iap.ensureReady(true)
-  towerDraft(boot, unlocked)
-  await boot.pickRogueCard(0)
-  assert.equal(boot.rogueRun.build.ownsWeapon(unlocked), false, 'previous account cannot waive an activation')
 }
 
+// 金币升级：层间花塔里带着的金币，局内花本层钱包；面板关闭后进入下一层。
 {
-  newEnvironment()
-  const boot = newBoot()
-  boot.ads = { available: () => false, show: async () => { throw Error('ordinary choice opened SDK') } }
-  for (const id of ['RS_DUAL', 'RB_MIDAS']) {
-    const rr = towerDraft(boot, id)
-    await boot.pickRogueCard(0, rr.pendingDraft.options[0].uid, rr.draftSeq)
-    assert.equal(boot.page, 'playing')
-    assert.equal(boot.rogueRun.build.skillLv(id) || boot.rogueRun.build.baseLv(id), 1)
-  }
-  const rr = towerDraft(boot)
-  rr.build.applyOption({kind: 'weapon_pick', id: 'RW_PLASMA'})
-  rr.pendingDraft.options[0] = rr.build.weaponLevelOption('RW_PLASMA')
-  await boot.pickRogueCard(0)
-  assert.equal(boot.rogueRun.build.weaponLvOf('RW_PLASMA'), 2)
-  assert.equal(boot.rogueRun.adRewards.grantedAdIds.length, 0)
+  const env = newEnvironment(), boot = newBoot()
+  boot.ads = { available: () => false, show: async () => { throw Error('coin upgrade opened SDK') } }
+  const rr = towerPanel(boot)
+  rr.coins = 120
+  boot.buyRogueUpgrade('b:RB_SPRINT')
+  assert.equal(rr.build.baseLv('RB_SPRINT'), 1)
+  assert.equal(rr.coins, 70)
+  boot.buyRogueUpgrade('b:RB_SPRINT')
+  assert.equal(rr.build.baseLv('RB_SPRINT'), 2)
+  assert.equal(rr.coins, 15)
+  boot.buyRogueUpgrade('b:RB_SPRINT')
+  assert.equal(rr.build.baseLv('RB_SPRINT'), 2, 'not enough coins')
+  assert.match(boot.notice, /金币不足/)
+  rr.coins = 100
+  boot.buyRogueFireTier()
+  assert.equal(rr.build.fireTier, 2, '打火机 can be bought with coins')
+  assert.equal(rr.coins, 20)
+  boot.buyRogueFireTier()
+  assert.equal(rr.build.fireTier, 2, '喷灯 costs 240')
+  assert.equal(JSON.parse(env.values.get(towerKey)).build.fireTier, 2, 'purchase saved')
+  boot.closeRoguePanel()
+  assert.equal(boot.page, 'playing', 'closing the between-floor panel enters the floor')
+
+  // In-floor: coins come from the floor wallet, the panel pauses and returns to play
+  const r2 = new RogueTowerRun(77)
+  const spec = r2.currentFloorSpec()
+  const s = new GameSession({ levelId: spec.level.id, seed: 7, ranked: true, rogueSpec: spec, rogueBuild: r2.build })
+  boot.rogueRun = r2
+  boot.run = s
+  boot.page = 'playing'
+  boot.changePage = (page, notice = '') => { boot.page = page; boot.notice = notice } // no 3D world in this harness
+  s.eco.balance = 300
+  boot.openRoguePanel()
+  assert.equal(boot.page, 'rogue_panel')
+  boot.buyRogueFireTier()
+  boot.buyRogueUpgrade('b:RB_TIME')
+  assert.equal(s.eco.balance, 300 - 80 - 50)
+  assert.equal(s.toolDef().id, 'T02', 'the floor holds the new starter tool at once')
+  assert.equal(r2.build.baseLv('RB_TIME'), 1)
+  boot.closeRoguePanel()
+  assert.equal(boot.page, 'playing')
+
+  // Chest drop popup: pauses the floor, closing leaves the offer for 5 minutes, then it expires
+  r2.build.rollGodDrop(1, 0, 0)
+  const dropped = r2.build.pendingWeapons[0]
+  boot.openRogueGodOffer(dropped)
+  assert.equal(boot.page, 'rogue_drop')
+  assert.equal(boot.rogueGodFocus, dropped)
+  boot.closeRogueGodOffer()
+  assert.equal(boot.page, 'playing', 'closing returns to the floor')
+  assert.equal(boot.rogueGodFocus, null)
+  assert.deepEqual(r2.build.pendingWeapons, [dropped], 'the offer stays (HUD top button)')
+  boot.openRogueGodOffer(dropped)
+  assert.equal(boot.page, 'rogue_drop', 'the HUD button reopens it')
+  r2.build.pendingUntil[dropped] = Date.now() - 1
+  boot.nextRogueOfferCheck = 0
+  boot.expireRogueOffers()
+  assert.deepEqual(r2.build.pendingWeapons, [])
+  assert.equal(boot.page, 'playing', 'an expired offer closes its popup')
+  boot.openRogueGodOffer(dropped)
+  assert.equal(boot.page, 'playing', 'expired offers cannot be reopened')
 }
 
 console.log('PASS Boot/IAP recovery, account synchronization, dialog feedback, atomic ad-free rewards, order locks, late callbacks, autosave backoff/recovery and Mecha multi-SKU')

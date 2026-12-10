@@ -9,9 +9,9 @@ export type AdPlacement =
   | 'disaster-aid'
   | 'mecha-trial'
   | 'storm-trial'
-  | 'rogue-plasma-unlock'
-  | 'rogue-vacuum-unlock'
-  | 'rogue-reroll'
+  | 'rogue-fire-supply'
+  | 'rogue-god-unlock'
+  | 'rogue-free-upgrade'
   | 'rogue-revive'
 
 export type RewardedAdResult = 'completed' | 'dismissed' | 'unavailable' | 'failed'
@@ -24,9 +24,12 @@ export const endlessRevive: AdPlacement = 'endless-revive'
 export const disasterAid: AdPlacement = 'disaster-aid'
 export const mechaTrial: AdPlacement = 'mecha-trial'
 export const stormTrial: AdPlacement = 'storm-trial'
-export const roguePlasmaUnlock: AdPlacement = 'rogue-plasma-unlock'
-export const rogueVacuumUnlock: AdPlacement = 'rogue-vacuum-unlock'
-export const rogueReroll: AdPlacement = 'rogue-reroll'
+/** 海草塔开局火种补给：quantity = 领到的火种阶段（2 打火机 / 3 喷灯 / 4 喷火神器）。 */
+export const rogueFireSupply: AdPlacement = 'rogue-fire-supply'
+/** 海草塔宝箱开出的神装：看视频永久解锁。 */
+export const rogueGodUnlock: AdPlacement = 'rogue-god-unlock'
+/** 海草塔每层一次：看视频免费升级一次。 */
+export const rogueFreeUpgrade: AdPlacement = 'rogue-free-upgrade'
 export const rogueRevive: AdPlacement = 'rogue-revive'
 
 export const ACTIVE_PLACEMENTS: readonly AdPlacement[] = [
@@ -38,7 +41,7 @@ export const ACTIVE_PLACEMENTS: readonly AdPlacement[] = [
   disasterAid,
   mechaTrial,
   stormTrial,
-  roguePlasmaUnlock, rogueVacuumUnlock, rogueReroll,
+  rogueFireSupply, rogueGodUnlock, rogueFreeUpgrade,
   rogueRevive,
 ]
 
@@ -259,8 +262,11 @@ function validateAdRewardQuantity(rewardCode: AdPlacement, quantity: number) {
   if (rewardCode === stormTrial && quantity !== 60) {
     throw Error('Invalid storm trial duration')
   }
-  if ((rewardCode === rogueReroll || rewardCode === roguePlasmaUnlock || rewardCode === rogueVacuumUnlock) && quantity !== 1) {
-    throw Error('Invalid rogue draft reward quantity')
+  if (rewardCode === rogueFireSupply && (quantity < 2 || quantity > 4)) {
+    throw Error('Invalid rogue fire supply step')
+  }
+  if ((rewardCode === rogueGodUnlock || rewardCode === rogueFreeUpgrade) && quantity !== 1) {
+    throw Error('Invalid rogue reward quantity')
   }
   if (rewardCode === rogueRevive && quantity !== 60) {
     throw Error('Invalid rogue revive duration')

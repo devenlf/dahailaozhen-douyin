@@ -12,7 +12,7 @@ import {
   DisasterController, EndlessRun, EscapeController, Guide,
   MonsterController, SiegeController, Tutorial,
 } from './modes'
-import { deriveSeed } from './rng'
+import { deriveSeed, rollSeed } from './rng'
 import {
   Economy, Loot, Needle, Player, Tools,
   type EconomySnapshot, type EffectiveToolDef, type PlayerInput,
@@ -245,6 +245,7 @@ export class GameSession {
     if (this.level.treasure) this.treasure = new TreasureHunt(this)
     if (opts.rogueSpec) {
       this.rogue = new RogueFloorRuntime(opts.rogueSpec, opts.rogueBuild || new RogueBuild(), this.seed)
+      if (!opts.restore) this.syncRogueStarterTool()
     }
 
     if (this.level.boom) {
@@ -348,8 +349,27 @@ export class GameSession {
     return this.boom.complete() ? this.boom.fireView() : this.boom.view()
   }
 
+  /** 海草塔：true while the player still holds a starter fire tool (火柴 / 打火机 / 喷灯). */
+  rogueStarter(): boolean {
+    return Boolean(this.rogue && this.rogue.build.usesStarterTool())
+  }
+
+  /** 海草塔：hold the current starter fire tool (after a supply step or a coin purchase). */
+  syncRogueStarterTool() {
+    if (!this.rogue) return
+    const tool = this.rogue.build.starterTool()
+    for (const t of ['T01', 'T02', 'T03']) {
+      if (t <= tool && !this.eco.owned(t)) this.eco.grant(t)
+    }
+    if (this.rogue.build.usesStarterTool()) {
+      this.eco.equip(tool)
+      this.tools.sync()
+    }
+    this.wantSave = true
+  }
+
   toolDef(): EffectiveToolDef {
-    if (this.rogue) {
+    if (this.rogue && !this.rogue.build.usesStarterTool()) {
       const st = this.rogue.build.computeStats()
       const w = st.weaponDef
       const isContinuous = w.kind === 'fire' || w.kind === 'wind' || w.kind === 'laser'
@@ -1002,6 +1022,12 @@ export class GameSession {
       reward.coins *= this.boomCoinMul()
       this.loot.spawn('K' + crate.id, reward.coins, crate.x, crate.y - 0.2, crate.z, this.playTime)
     }
+    // 海草塔：宝箱可能开出神装（每层最多 1 把，连续落空会提高概率），开出后看视频解锁。
+    if (this.rogue && !crate.timer) {
+      const floor = this.rogue.spec.floor
+      const id = this.rogue.build.rollGodDrop(floor, rollSeed(this.seed, 'god', crate.id), rollSeed(this.seed, 'god_pick', crate.id), Date.now())
+      if (id) this.events.push({ type: 'RogueGodDrop', weaponId: id, x: crate.x, y: crate.y, z: crate.z })
+    }
     this.wantSave = true
     return reward
   }
@@ -1471,7 +1497,7 @@ export class GameSession {
 
     this.aim2 = null
     this.sideAims = []
-    if (this.rogue) {
+    if (this.rogue && !this.rogue.build.usesStarterTool()) {
       this.stepRogueWeapon(dt, ox, oy, oz, dx, dy, dz, hit, Boolean(input.fireHeld), Boolean(input.firePressed), tool)
     } else {
       const ticks = this.tools.update(dt, Boolean(input.fireHeld), Boolean(input.firePressed), hit !== null)

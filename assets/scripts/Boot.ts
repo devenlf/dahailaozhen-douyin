@@ -4,7 +4,7 @@ import {
 import {
   boomFirepower, boomSupply, coinSupport, disabledAds, disasterAid, endlessRevive, escapeSupply,
   hasGrantedAdReward, loadRewardedAds, mechaTrial, newAdRewardRequest, persistAdReward,
-  roguePlasmaUnlock, rogueReroll, rogueRevive, rogueVacuumUnlock, stormTrial,
+  rogueFireSupply, rogueFreeUpgrade, rogueGodUnlock, rogueRevive, stormTrial,
   type AdPlacement, type AdRewardRequest, type DurableAdState, type RewardedAds,
 } from './Ads'
 import {
@@ -22,7 +22,7 @@ import {
   LEGACY_LEADERBOARD_KEY, ProfileStore, recordModeOf, RunTracker, TITLE_BY_ID, type ClearOutcome,
 } from './game/profile'
 import { RelicStore } from './game/relics'
-import { isOrangeWeaponPick, ownsRogueWeaponEntitlement, ROGUE_REVIVE_SEC } from './game/rogue_cards'
+import { RogueBuild, ROGUE_REVIVE_SEC, ROGUE_WEAPON_BY_ID, type RogueWeaponId } from './game/rogue_cards'
 import { ROGUE_AFFIX_META, RogueTowerRun, type RogueTowerRunSnapshot } from './game/rogue_tower'
 import { GameSession } from './game/session'
 import { dailyDateKey, dailySpec } from './game/storm_season'
@@ -121,6 +121,10 @@ export class Boot extends Component {
   private run: GameSession | null = null
   private endlessRun: EndlessRun | null = null
   private rogueRun: RogueTowerRun | null = null
+  /** 海草塔：宝箱开出神装弹框当前展示的神装，以及关闭弹框后回到的页面。 */
+  private rogueGodFocus: RogueWeaponId | null = null
+  private rogueDropReturn: UiPage = 'playing'
+  private nextRogueOfferCheck = 0
 
   private page: UiPage = 'loading'
   private overlayReturn: UiPage = 'playing'
@@ -280,9 +284,16 @@ export class Boot extends Component {
       onEndlessRetryPractice: () => this.retryEndlessPractice(),
       onEndlessFinish: () => this.finishEndlessRun(),
       onStartRogueTower: fresh => this.startRogueTower(fresh),
-      onPickRogueCard: (idx, uid, seq) => { void this.pickRogueCard(idx, uid, seq) },
       onSwitchRogueWeapon: id => this.switchRogueWeapon(id),
-      onWatchRogueReroll: () => { void this.watchRogueReroll() },
+      onOpenRoguePanel: () => this.openRoguePanel(),
+      onCloseRoguePanel: () => this.closeRoguePanel(),
+      onBuyRogueUpgrade: key => this.buyRogueUpgrade(key),
+      onBuyRogueFireTier: () => this.buyRogueFireTier(),
+      onWatchRogueFireSupply: () => { void this.watchRogueFireSupply() },
+      onWatchRogueGodUnlock: id => { void this.watchRogueGodUnlock(id as RogueWeaponId) },
+      onWatchRogueFreeUpgrade: () => { void this.watchRogueFreeUpgrade() },
+      onOpenRogueGodOffer: id => this.openRogueGodOffer(id as RogueWeaponId),
+      onCloseRogueGodOffer: () => this.closeRogueGodOffer(),
       onWatchRogueRevive: () => { void this.watchRogueRevive() },
       onFinishRogueRun: () => this.finishRogueRun(),
       onContinuePostClear: () => {
@@ -1147,21 +1158,14 @@ export class Boot extends Component {
   private startRogueTower(fresh: boolean) {
     this.funnel.chooseMode('rogue_tower')
     this.endlessRun = null
+    this.rogueGodFocus = null
     if (!fresh && this.rogueSave) {
       try {
         const rr = RogueTowerRun.fromSnapshot(this.rogueSave)
         this.rogueRun = rr
-        if (rr.pendingDraft) {
-          this.run = null
-          this.absorbRogueCharge() // 旧存档里攒下的金币直接换成充能等级
-          this.world.reset()
-          this.world.setMenuPose()
-          this.changePage('rogue_draft', '')
-          return
-        }
         if (rr.stageSnapshot) {
           const restored = GameSession.fromSnapshot(rr.stageSnapshot)
-          // Share one build object between the tower run and the floor so in-floor coin upgrades stick.
+          // Share one build object between the tower run and the floor so panel upgrades stick.
           if (restored.rogue) rr.build = restored.rogue.build
           this.rogueRun = rr
           this.run = restored
@@ -1174,24 +1178,28 @@ export class Boot extends Component {
           this.changePage(restored.state === 'timeup' ? 'result' : 'playing', '')
           return
         }
-        this.enterRogueFloor()
+        // Between floors (incl. ≤1.0.14 saves that stopped on a 3-choice): the upgrade panel.
+        this.run = null
+        this.world.reset()
+        this.world.setMenuPose()
+        this.saveRogue()
+        this.changePage('rogue_panel', '')
         return
       } catch {
         // Fallback to fresh rogue tower run
       }
     }
 
+    // 新开一局：火柴起步，先在整备面板领开局火种补给，再进第 1 层。
     const rr = new RogueTowerRun(freshSeed())
-    rr.startOpeningDraft()
     this.rogueRun = rr
     this.run = null
-    this.absorbRogueCharge() // 开局 100 金币直接充能升级
     this.shouts.length = 0
     this.toastText = ''
     this.world.reset()
     this.world.setMenuPose()
     this.saveRogue()
-    this.changePage('rogue_draft', '')
+    this.changePage('rogue_panel', '')
   }
 
   private enterRogueFloor() {
@@ -1221,59 +1229,6 @@ export class Boot extends Component {
     this.changePage('playing', '')
   }
 
-  private async pickRogueCard(index: number, uid?: string, seq?: number) {
-    const rr = this.rogueRun
-    const picked = rr?.pendingDraft?.options[index]
-    if (!rr || !picked || (uid !== undefined && uid !== picked.uid) || (seq !== undefined && seq !== rr.draftSeq)) return
-    const unlock = isOrangeWeaponPick(picked)
-    const placement = unlock ? (picked.id === 'RW_PLASMA' ? roguePlasmaUnlock : rogueVacuumUnlock) : null
-    const entitled = ownsRogueWeaponEntitlement(picked.id, this.hasAdFreePass(), this.hasMechaSkin(), this.hasStormVacuum())
-    const next = await this.commitRogueDraftAction(placement, unlock && !entitled, run => Boolean(run.pickDraftOption(index, unlock).picked))
-    if (!next || next !== this.rogueRun || this.page !== 'rogue_draft') return
-    this.sfx.play('confirm')
-    if (picked.kind === 'weapon_pick' && next.build.weaponIds().length > 1) {
-      this.showToast(`🗡️ 新武器「${picked.name}」Lv${picked.toLv} 入手！进关后点底部武器栏切换`, 3.6)
-    } else if (picked.kind === 'weapon_evo') {
-      this.showToast(`✨ 超武进化成功！「${picked.name}」火力全开！`, 3.6)
-    } else if (picked.toLv === 6) {
-      this.showToast(`🌟 「${picked.name}」已升至满级 Lv6！`, 2.6)
-    }
-    // A pick can lower the bar (点石成金): level up right away instead of showing an over-full bar.
-    this.absorbRogueCharge()
-    if (!next.pendingDraft) {
-      this.enterRogueFloor()
-    } else {
-      this.domUi.invalidate()
-    }
-  }
-
-  // ==================== 海草塔 · 金币充能条（满一级自动消耗该级所需金币，等级给被动加成） ====================
-  /**
-   * Feeds the run's coins into the charge bar. In-floor coins live in the session wallet,
-   * between floors in the tower run. Called every frame in-floor and after each floor clear.
-   */
-  private absorbRogueCharge() {
-    const rr = this.rogueRun
-    if (!rr) return
-    const floor = this.run && this.run.rogue ? this.run : null
-    const balance = floor ? floor.eco.balance : rr.coins
-    if (balance < rr.build.chargeReq()) return
-    const res = rr.build.chargeUp(balance)
-    if (res.gained <= 0) return
-    if (floor) {
-      floor.eco.balance = res.left
-      floor.applyPerks()
-      floor.wantSave = true
-    } else {
-      rr.coins = res.left
-      this.saveRogue()
-    }
-    this.sfx.play('confirm')
-    const lv = rr.build.chargeLv
-    this.showToast(`⚡ 充能升至 Lv${lv}！火力 +${Math.round((lv - 1) * 4)}% · 高品质卡更常出现`, 2.4)
-    this.domUi.invalidate()
-  }
-
   /** 海草塔：switch the held weapon (HUD weapon bar / number keys). */
   private switchRogueWeapon(id: string) {
     const run = this.run
@@ -1284,70 +1239,249 @@ export class Boot extends Component {
     this.domUi.invalidate()
   }
 
-  private async watchRogueReroll() {
-    const rr = this.rogueRun
-    if (!rr?.pendingDraft || !rr.rerollsLeft() || !rr.draftRerollUseful()) return
-    const free = rr.pendingDraft.rerollsUsed === 0
-    const next = await this.commitRogueDraftAction(free ? null : rogueReroll, !free && !this.hasAdFreePass(),
-      run => run.rerollDraft(!free))
-    if (next) this.sfx.play('confirm')
+  // ==================== 海草塔 · 升级面板（火种补给 / 神器升级 / 属性升级） ====================
+  /** In-floor: opened from the HUD (the floor clock stops). Between floors: the page before the next floor. */
+  private openRoguePanel() {
+    if (!this.rogueRun || this.activeReward) return
+    if (this.run && this.run.rogue) this.saveRogue()
+    this.rogueGodFocus = null
+    this.changePage('rogue_panel', '')
   }
 
-  /** Cards, remaining refreshes and the video receipt are committed in the same tower save. */
-  private async commitRogueDraftAction(
-    placement: AdPlacement | null, needsVideo: boolean, apply: (next: RogueTowerRun) => boolean,
-  ): Promise<RogueTowerRun | null> {
+  /** 宝箱开出神装：弹框（本层暂停）。关闭后 HUD 顶部留一个呼吸按钮，5 分钟内可再打开。 */
+  private openRogueGodOffer(id: RogueWeaponId) {
     const rr = this.rogueRun
-    const draft = rr?.pendingDraft
-    if (!rr || !draft || this.page !== 'rogue_draft' || this.activeReward || this.iapPending) return null
-    const seq = rr.draftSeq
+    if (!rr || this.activeReward || rr.build.pendingLeftMs(id) <= 0) return
+    if (this.page !== 'rogue_drop') this.rogueDropReturn = this.page === 'rogue_panel' ? 'rogue_panel' : 'playing'
+    if (this.run && this.run.rogue) this.saveRogue()
+    this.rogueGodFocus = id
+    this.changePage('rogue_drop', '')
+  }
+
+  private closeRogueGodOffer() {
+    if (this.activeReward || this.page !== 'rogue_drop') return
+    this.rogueGodFocus = null
+    const back = this.rogueDropReturn === 'rogue_panel' || !(this.run && this.run.rogue) ? 'rogue_panel' : 'playing'
+    if (back === 'playing' && this.run?.state === 'timeup') this.changePage('result', '')
+    else this.changePage(back, '')
+  }
+
+  /** Once a second: offers older than 5 minutes disappear (they can drop again later). */
+  private expireRogueOffers() {
+    const rr = this.rogueRun
+    if (!rr || this.time < this.nextRogueOfferCheck || !rr.build.pendingWeapons.length) return
+    this.nextRogueOfferCheck = this.time + 1
+    const gone = rr.build.expirePending(Date.now())
+    if (!gone.length) return
+    const names = gone.map(id => ROGUE_WEAPON_BY_ID[id]?.name || '神装').join('、')
+    this.showToast(`神装「${names}」已超过 5 分钟，消失了`, 3)
+    if (this.rogueGodFocus && gone.indexOf(this.rogueGodFocus) >= 0 && this.page === 'rogue_drop' && !this.activeReward) {
+      this.closeRogueGodOffer()
+    }
+    if (this.run && this.run.rogue) this.run.wantSave = true
+    else this.saveRogue()
+    this.domUi.invalidate()
+  }
+
+  private closeRoguePanel() {
+    if (!this.rogueRun || this.activeReward || this.page !== 'rogue_panel') return
+    this.rogueGodFocus = null
+    if (this.run && this.run.rogue) {
+      if (this.run.state === 'timeup') this.changePage('result', '')
+      else this.changePage('playing', '')
+    } else {
+      this.enterRogueFloor()
+    }
+  }
+
+  /** Coins usable in the panel: the floor wallet in-floor, the carried coins between floors. */
+  private rogueWallet(): number {
+    if (this.run && this.run.rogue) return Math.floor(this.run.eco.balance)
+    return this.rogueRun ? Math.floor(this.rogueRun.coins) : 0
+  }
+
+  private spendRogueCoins(cost: number) {
+    if (this.run && this.run.rogue) this.run.eco.balance = Math.max(0, this.run.eco.balance - cost)
+    else if (this.rogueRun) this.rogueRun.coins = Math.max(0, this.rogueRun.coins - cost)
+  }
+
+  /** Mirrors a build change into the live floor (perks, starter tool / god weapon in hand). */
+  private syncRogueSession() {
+    const run = this.run
+    if (!run || !run.rogue) return
+    run.applyPerks()
+    run.syncRogueStarterTool()
+    run.wantSave = true
+  }
+
+  private buyRogueUpgrade(key: string) {
+    const rr = this.rogueRun
+    if (!rr || this.activeReward || this.page !== 'rogue_panel') return
+    const balance = this.rogueWallet()
+    const res = rr.build.buyUpgrade(key, rr.floor, balance)
+    if (!res.ok || !res.item) {
+      this.notice = res.cost > balance ? `金币不足，还差 ${res.cost - balance} 金币` : '这一项暂时不能升级'
+      this.domUi.invalidate()
+      return
+    }
+    if (res.cost > 0) this.spendRogueCoins(res.cost)
+    trackSkillBuy(`rogue_${key}${res.free ? '_free' : ''}`, `rogue_f${rr.floor}`)
+    this.syncRogueSession()
+    this.saveRogue()
+    this.sfx.play('confirm')
+    const it = res.item
+    const what = it.kind === 'weapon_evo' ? `✨ 超武进化成功：${ROGUE_WEAPON_BY_ID[it.id as RogueWeaponId].evoName}`
+      : it.kind === 'infinite' ? `🌟 ${it.name} +${it.toLv}`
+      : `⬆️ ${it.name} 升至 Lv${it.toLv}`
+    this.notice = `${what}${res.free ? '（免费升级）' : ` · 花费 ${res.cost} 金币`}`
+    this.domUi.invalidate()
+  }
+
+  /** 火种也可以用金币买（打火机 / 喷灯）；喷火神器只能靠补给视频。 */
+  private buyRogueFireTier() {
+    const rr = this.rogueRun
+    if (!rr || this.activeReward || this.page !== 'rogue_panel') return
+    const next = rr.build.nextFireTier()
+    if (!next || !next.coinCost) return
+    const balance = this.rogueWallet()
+    if (balance < next.coinCost) {
+      this.notice = `金币不足，还差 ${next.coinCost - balance} 金币`
+      this.domUi.invalidate()
+      return
+    }
+    this.spendRogueCoins(next.coinCost)
+    rr.build.advanceFireTier()
+    trackSkillBuy(`rogue_fire_${next.tier}`, `rogue_f${rr.floor}`)
+    this.syncRogueSession()
+    this.saveRogue()
+    this.sfx.play('confirm')
+    this.notice = `🔥 ${next.name} 到手！花费 ${next.coinCost} 金币`
+    this.domUi.invalidate()
+  }
+
+  private async watchRogueFireSupply() {
+    const next = this.rogueRun?.build.nextFireTier()
+    if (!next) return
+    await this.runRogueReward(rogueFireSupply, next.tier, rr => {
+      if (rr.build.nextFireTier()?.tier !== next.tier || !rr.build.advanceFireTier()) return false
+      this.syncRogueSession()
+      return true
+    }, next.tier >= 4 ? '🔥 喷火神器「终极焚烧器」已解锁！神器升级里可继续升级' : `🔥 ${next.name} 到手！`)
+  }
+
+  private async watchRogueGodUnlock(id: RogueWeaponId) {
+    const def = ROGUE_WEAPON_BY_ID[id]
+    if (!def || !this.rogueRun || this.rogueRun.build.pendingWeapons.indexOf(id) < 0) return
+    const ok = await this.runRogueReward(rogueGodUnlock, 1, rr => {
+      if (!rr.build.unlockPendingWeapon(id)) return false
+      this.syncRogueSession()
+      return true
+    }, `🗡️ 神装「${def.name}」已永久解锁！神器里可继续升级`)
+    if (ok && this.page === 'rogue_drop') {
+      this.closeRogueGodOffer()
+      if ((this.page as UiPage) === 'playing') this.showToast(`🗡️ 神装「${def.name}」已永久解锁，已换到手上！`, 3.2)
+    }
+  }
+
+  private async watchRogueFreeUpgrade() {
+    const rr = this.rogueRun
+    if (!rr || !rr.build.canClaimAdFreeUpgrade(rr.floor)) return
+    await this.runRogueReward(rogueFreeUpgrade, 1, r => r.build.claimAdFreeUpgrade(r.floor), '🎁 获得 1 次免费升级，任选一项点「免费升级」！')
+  }
+
+  /**
+   * 海草塔面板里的激励奖励（层间和局内都能领）。奖励和视频回执写进同一次塔存档；
+   * 免广告卡直接领取；保存失败时把构筑回滚到领取前。
+   */
+  private async runRogueReward(
+    placement: AdPlacement, quantity: number, apply: (rr: RogueTowerRun) => boolean, successMsg: string,
+  ): Promise<boolean> {
+    const rr = this.rogueRun
+    if (!rr || this.activeReward || this.iapPending || (this.page !== 'rogue_panel' && this.page !== 'rogue_drop')) {
+      this.funnel.rewardRejected(!rr ? 'no_run' : 'busy', placement)
+      return false
+    }
+    const startedAt = Date.now()
+    this.funnel.reward('attempt', placement)
+    const before = RogueBuild.fromSnapshot(rr.build.snapshot())
+    const rollback = () => {
+      rr.build.assign(before)
+      this.syncRogueSession()
+    }
+    const adFree = this.hasAdFreePass()
     let request: AdRewardRequest | null = null
     try {
-      if (placement && needsVideo) {
+      if (!adFree) {
         if (!this.ads.available(placement)) {
-          this.notice = '视频暂不可用，可以继续选其他卡。'
-          return null
+          this.funnel.rewardRejected('unavailable', placement)
+          this.notice = '视频暂不可用，请稍后再试。'
+          return false
         }
         if (!this.saveRogue()) {
+          this.funnel.rewardRejected('storage', placement)
           this.notice = '当前无法保存进度，请稍后重试。'
-          return null
+          return false
         }
-        request = newAdRewardRequest(placement, 1)
-        if (hasGrantedAdReward(rr.adRewards, request.requestId)) return null
+        try {
+          request = newAdRewardRequest(placement, quantity)
+        } catch {
+          this.funnel.rewardRejected('invalid_request', placement)
+          this.notice = '视频暂时不可用，请稍后再试。'
+          return false
+        }
+        if (hasGrantedAdReward(rr.adRewards, request.requestId)) {
+          this.funnel.rewardRejected('duplicate', placement)
+          return false
+        }
         this.activeReward = request
+        this.sfx.stopAll()
         this.notice = ''
         this.domUi.invalidate()
-        trackAd('request', placement, 1)
+        trackAd('request', placement, quantity)
+        this.funnel.reward('sdk_called', placement)
         const outcome = await this.ads.show(placement)
-        if (!this.isValid || this.activeReward !== request || this.rogueRun !== rr ||
-          rr.pendingDraft !== draft || rr.draftSeq !== seq || this.page !== 'rogue_draft') return null
-        if (outcome !== 'completed') {
-          trackAd(outcome === 'dismissed' ? 'dismiss' : 'fail', placement, 1)
-          this.notice = outcome === 'dismissed' ? '视频未看完，已保留本轮卡片和刷新次数。' : '视频暂不可用，请稍后重试。'
-          return null
+        if (!this.isValid || this.activeReward !== request || this.rogueRun !== rr) {
+          this.funnel.rewardRejected('stale', placement)
+          return false
         }
+        if (outcome !== 'completed') {
+          trackAd(outcome === 'dismissed' ? 'dismiss' : 'fail', placement, quantity)
+          this.funnel.reward(outcome === 'dismissed' ? 'dismissed' : 'sdk_failed', placement, Date.now() - startedAt)
+          this.notice = outcome === 'dismissed' ? '视频未看完，奖励未发放。' : '视频暂不可用，请稍后再试。'
+          return false
+        }
+        this.funnel.reward('video_complete', placement, Date.now() - startedAt)
       }
-      const next = RogueTowerRun.fromSnapshot(rr.snapshot())
-      if (!apply(next)) return null
+      try {
+        if (!apply(rr)) {
+          rollback()
+          this.funnel.rewardRejected('precondition', placement)
+          this.notice = '当前暂不满足领取条件。'
+          return false
+        }
+        const ids = rr.adRewards.grantedAdIds || []
+        if (request) rr.adRewards.grantedAdIds = Array.from(new Set([...ids, request.requestId]))
+        if (!this.saveRogue()) throw Error('Reward save failed')
+      } catch {
+        rollback()
+        if (request) {
+          rr.adRewards.grantedAdIds = (rr.adRewards.grantedAdIds || []).filter(x => x !== request!.requestId)
+          trackAd('fail', placement, quantity)
+        }
+        this.funnel.rewardRejected('storage', placement)
+        this.notice = '奖励保存失败，本次未发放，可稍后重试。'
+        return false
+      }
       if (request) {
-        const id = request.requestId
-        persistAdReward(rr.adRewards, request, () => {}, receipt => {
-          receipt.grantedAdIds = [...(rr.adRewards.grantedAdIds || []), id]
-          next.adRewards = receipt
-          this.writeRogueSnapshot(next.snapshot())
-        })
-        trackAd('complete', request.rewardCode, 1)
+        trackAd('complete', placement, quantity)
+        this.funnel.reward('granted', placement, Date.now() - startedAt)
       } else {
-        this.writeRogueSnapshot(next.snapshot())
-        if (placement && this.hasAdFreePass()) trackAdFreeClaim(placement, 1)
+        trackAdFreeClaim(placement, quantity)
+        this.funnel.reward('ad_free_granted', placement, Date.now() - startedAt)
       }
-      this.rogueRun = next
-      this.notice = ''
-      return next
-    } catch {
-      if (request) trackAd('fail', request.rewardCode, 1)
-      this.notice = '操作未完成，本轮卡片和刷新次数已保留。'
-      return null
+      this.sfx.play('confirm')
+      this.notice = adFree ? `免广告直接领：${successMsg}` : successMsg
+      return true
     } finally {
       if (request && this.activeReward === request) this.activeReward = null
       this.domUi.invalidate()
@@ -1520,7 +1654,7 @@ export class Boot extends Component {
   private openShop() {
     if (!this.run || this.run.level.escape) return
     if (this.run.rogue) {
-      this.pauseGame()
+      this.openRoguePanel()
       return
     }
     if (this.page === 'playing' || this.page === 'pause') {
@@ -1974,10 +2108,11 @@ export class Boot extends Component {
       const firstPress = !this.keys.has(code)
       this.keys.add(code)
 
-      if (code === 'Tab' && this.run && (this.page === 'playing' || this.page === 'shop')) {
+      if (code === 'Tab' && this.run && (this.page === 'playing' || this.page === 'shop' || (this.page === 'rogue_panel' && this.run.rogue))) {
         e.preventDefault()
         if (firstPress && !this.activeReward) {
           if (this.page === 'playing') this.openShop()
+          else if (this.page === 'rogue_panel') this.closeRoguePanel()
           else this.closeShop()
         }
         return
@@ -1997,6 +2132,10 @@ export class Boot extends Component {
           this.resumeGame()
         } else if (this.page === 'shop') {
           this.closeShop()
+        } else if (this.page === 'rogue_panel' && this.run && this.run.rogue) {
+          this.closeRoguePanel()
+        } else if (this.page === 'rogue_drop') {
+          this.closeRogueGodOffer()
         } else if (this.page === 'boost' || this.page === 'reward') {
           this.changePage(this.overlayReturn, '')
         } else if (this.page === 'confirm') {
@@ -2396,6 +2535,7 @@ export class Boot extends Component {
     const mobile = this.isMobileLayout()
     const activeToast = this.page === 'playing' && this.time < this.toastUntil ? this.toastText : ''
     const effectiveNotice = this.page === 'playing' ? activeToast : this.notice
+    const rogueWallet = this.rogueRun ? this.rogueWallet() : 0
 
     return {
       page: this.page,
@@ -2418,6 +2558,9 @@ export class Boot extends Component {
       endlessRun: this.endlessRun,
       rogueSave: this.rogueSave,
       rogueRun: this.rogueRun,
+      rogueWallet,
+      rogueGodFocus: this.rogueGodFocus,
+      rogueAdAvailable: this.hasAdFreePass() || this.ads.available(rogueGodUnlock),
       run: this.run,
       profile: this.profile,
       relics: this.relics,
@@ -2435,6 +2578,7 @@ export class Boot extends Component {
     this.funnel.tick()
     this.time += dt
     this.flushTitleToasts()
+    this.expireRogueOffers()
     if (this.profile.dirty && this.time >= this.profileNextSaveAt) this.saveProfile()
 
     // Decay floating shouts
@@ -2520,7 +2664,6 @@ export class Boot extends Component {
       if (mx || mz) this.funnel.milestone('first_move')
       if (fireHeld || firePressed || jumpPressed || interactPressed || cannonPressed || plasmaPressed) this.funnel.milestone('first_action')
       const steps = run.frame(dt, pInput)
-      if (run.rogue) this.absorbRogueCharge()
       if (steps > 0 || run.state !== 'playing') {
         this.pressedFire = false
         this.pressedJump = false
@@ -2545,6 +2688,7 @@ export class Boot extends Component {
         } catch (err) {
           this.logFrameError('profile tracker', err)
         }
+        let godDrop: RogueWeaponId | null = null
         for (const ev of events) {
           if (ev.type === 'Shout') {
             this.shouts.push({
@@ -2574,6 +2718,12 @@ export class Boot extends Component {
             this.showToast('叮！金针已在草堆中露出金色反光！', 3.5)
           } else if (ev.type === 'NeedleStateChanged' && ev.to === 'picked') {
             this.funnel.milestone('needle_picked')
+          } else if (ev.type === 'RogueGodDrop') {
+            const def = ROGUE_WEAPON_BY_ID[ev.weaponId as RogueWeaponId]
+            if (def) {
+              this.sfx.play('confirm')
+              godDrop = def.id
+            }
           } else if (ev.type === 'PlasmaCooldown') {
             this.showToast(`超载等离子炮充能中（还需 ${ev.wait} 秒）`, 1.4)
           } else if (ev.type === 'MechaTrialEnded') {
@@ -2605,6 +2755,10 @@ export class Boot extends Component {
           } else if (ev.type === 'DualNeedleNext') {
             this.showToast(`🔱 已放回第 ${ev.done}/${ev.total} 根金针！快找下一根！`, 3.2)
           }
+        }
+        if (godDrop && run.rogue && run.state === 'playing') {
+          // 宝箱开出神装：暂停本层，弹框看视频解锁（关闭后 HUD 顶部保留 5 分钟）。
+          this.openRogueGodOffer(godDrop)
         }
 
         const sfxList = this.world.handleEvents(run, events)
@@ -2670,12 +2824,13 @@ export class Boot extends Component {
             this.announceTitles(this.profile.checkTitles())
             this.saveProfile()
             trackEndlessStageClear(this.rogueRun.floor, `rogue_f${this.rogueRun.floor}`)
-            this.rogueRun.onFloorClear(run.playTime, run.eco.balance)
+            const { bossReward } = this.rogueRun.onFloorClear(run.playTime, run.eco.balance)
             this.run = null
+            this.rogueGodFocus = null
             this.saveRogue()
-            this.absorbRogueCharge()
+            this.notice = bossReward ? '👑 Boss 通关奖励：1 次免费升级！' : `第 ${this.rogueRun.floor - 1} 层通关！整备一下再上楼`
           }
-          this.changePage('rogue_draft', '')
+          this.changePage('rogue_panel', this.notice)
           return
         }
         const endless = Boolean(this.endlessRun && run.adSource === this.endlessRun)

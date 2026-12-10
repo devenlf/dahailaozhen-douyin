@@ -156,9 +156,9 @@ const LEVEL_NAMES = [
   'treasure_main', 'treasure_boom', 'daily_challenge', 'rogue_tower',
   'E01', 'E02', 'E03', 'E04', 'E05', 'E06', 'E07',
 ] as const
-const PAGE_NAMES = ['loading', 'error', 'home', 'scenes', 'playing', 'intro', 'pause', 'shop', 'boost', 'reward', 'endless', 'rogue_draft', 'result', 'confirm', 'leaderboard', 'saves']
+const PAGE_NAMES = ['loading', 'error', 'home', 'scenes', 'playing', 'intro', 'pause', 'shop', 'boost', 'reward', 'endless', 'rogue_panel', 'rogue_drop', 'result', 'confirm', 'leaderboard', 'saves']
 const GUIDE_NAMES = ['g_intro', 'g_walk', 'g_clear', 'g_match', 'g_burn', 'g_lighter', 'g_spray', 'g_crate', 'g_pickup', 'g_mouse', 'g_fire', 'g_find', 'g_pick', 'g_return']
-const PLACEMENT_NAMES = ['coin-support', 'boom-supply', 'boom-firepower', 'escape-supply', 'endless-revive', 'disaster-aid', 'mecha-trial', 'storm-trial', 'rogue-plasma-unlock', 'rogue-vacuum-unlock', 'rogue-reroll', 'rogue-revive']
+const PLACEMENT_NAMES = ['coin-support', 'boom-supply', 'boom-firepower', 'escape-supply', 'endless-revive', 'disaster-aid', 'mecha-trial', 'storm-trial', 'rogue-fire-supply', 'rogue-god-unlock', 'rogue-free-upgrade', 'rogue-revive']
 const VISIT_KEY = 'needle-haystack.analytics.visited.v1'
 const seconds = (ms: number) => Math.max(0, Math.round(ms / 1000))
 const levelName = (raw: string) => raw.startsWith('rogue_f') ? 'rogue_tower' : ((LEVEL_NAMES as readonly string[]).indexOf(raw) >= 0 ? raw : 'other')

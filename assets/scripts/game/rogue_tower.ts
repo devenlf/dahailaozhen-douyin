@@ -7,9 +7,8 @@ import { HAY_CFG, type LevelConfig } from './config'
 import type { DurableAdState } from '../Ads'
 import { deriveSeed, RNG } from './rng'
 import {
-  isOrangeWeaponPick, normalizeRogueDraft, RogueBuild, ROGUE_REROLL_LIMIT, ROGUE_REVIVE_LIMIT, ROGUE_START_COINS,
+  RogueBuild, ROGUE_REVIVE_LIMIT,
   type RogueBuildSnapshot, type RogueComputedStats,
-  type RogueDraftOption, type RogueDraftState,
 } from './rogue_cards'
 import type { GameSession } from './session'
 import type { DetectorSignal } from './storm_season'
@@ -988,7 +987,8 @@ export interface RogueTowerRunSnapshot {
   doubleUsed: boolean
   draftSeq: number
   build: RogueBuildSnapshot
-  pendingDraft: RogueDraftState | null
+  /** ≤1.0.14 3-choice draft (dropped on load; replaced by a free upgrade). */
+  pendingDraft?: unknown
   adRewards: DurableAdState
   stage: any | null
 }
@@ -998,55 +998,21 @@ export class RogueTowerRun {
   floor = 1
   clearedFloors = 0
   totalMs = 0
+  /** Coins between floors (inside a floor they live in the floor wallet). */
   coins = 0
-  /** Old-save compatibility only (≤1.0.11); 1.0.12+ counts `revivesUsed`. Boss 三选二 is gone. */
+  /** Old-save compatibility only (≤1.0.11); 1.0.12+ counts `revivesUsed`. */
   reviveUsed = false
   doubleUsed = false
   /** Time-up extensions used this run (ROGUE_REVIVE_LIMIT per run). */
   revivesUsed = 0
   draftSeq = 1
   build: RogueBuild
-  pendingDraft: RogueDraftState | null = null
   adRewards: DurableAdState = { grantedAdIds: [] }
   stageSnapshot: any | null = null
 
   constructor(seed: number) {
     this.seed = seed || 1
     this.build = new RogueBuild()
-    this.coins = ROGUE_START_COINS
-  }
-
-  startOpeningDraft(): RogueDraftState {
-    const s = deriveSeed(this.seed, `draft_${this.draftSeq++}`)
-    this.pendingDraft = {
-      phase: 'opening_weapon',
-      floor: 1,
-      drawsLeft: 2,
-      picksRemaining: 1,
-      isBossReward: false,
-      options: this.build.makeWeaponPickOptions(s),
-      rerollsUsed: 0,
-      doubleUsedThisDraft: false,
-    }
-    return this.pendingDraft
-  }
-
-  /**
-   * False when a reroll could only bring back the same cards: a floor-clear pool of ≤3 cards
-   * (late game; the infinite-breakthrough filler is fixed) or an old-save 新武器 draw with ≤3 weapons left.
-   */
-  draftRerollUseful(): boolean {
-    const d = this.pendingDraft
-    if (!d) return false
-    if (d.phase === 'weapon_unlock') return this.build.unownedWeapons().length > 3
-    if (d.phase === 'floor_clear') return this.build.growthPool(d.floor).length > 3
-    return true
-  }
-
-  /** Rerolls still available on the current 3-choice draw. */
-  rerollsLeft(): number {
-    const d = this.pendingDraft
-    return d ? Math.max(0, ROGUE_REROLL_LIMIT - (d.rerollsUsed || 0)) : 0
   }
 
   /** Time-up extensions left in this run. */
@@ -1054,97 +1020,16 @@ export class RogueTowerRun {
     return Math.max(0, ROGUE_REVIVE_LIMIT - this.revivesUsed)
   }
 
-  /** Only the first refresh of a hand is free. */
-  rerollDraft(rewardGranted = false): boolean {
-    const d = this.pendingDraft
-    if (!d || this.rerollsLeft() <= 0 || !this.draftRerollUseful()) return false
-    if (d.rerollsUsed > 0 && !rewardGranted) return false
-    d.rerollsUsed += 1
-    const s = deriveSeed(this.seed, `draft_rr_${this.draftSeq++}`)
-    if (d.phase === 'opening_weapon') {
-      d.options = this.build.makeWeaponPickOptions(s)
-    } else if (d.phase === 'weapon_unlock') {
-      d.options = this.build.makeNewWeaponOptions(s)
-    } else if (d.phase === 'opening_skill') {
-      d.options = this.build.makeOpeningSkillOptions(s)
-    } else {
-      d.options = this.build.makeGrowthOptions(d.floor, s, d.isBossReward)
-      if (d.rerollsUsed === ROGUE_REROLL_LIMIT) this.build.guaranteeOrangeUpgrade(d.options)
-    }
-    return true
-  }
-
-  /** Picks one option; returns 'draft' if another pick/draw remains, or 'ready' to enter the floor. */
-  pickDraftOption(index: number, unlockGranted = false): { status: 'draft' | 'ready'; picked?: RogueDraftOption } {
-    const d = this.pendingDraft
-    if (!d || index < 0 || index >= d.options.length) return { status: 'draft' }
-    const picked = d.options[index]
-    if (!picked || (isOrangeWeaponPick(picked) && !unlockGranted)) return { status: 'draft' }
-    this.build.applyOption(picked)
-    d.picksRemaining = Math.max(0, d.picksRemaining - 1)
-    d.options.splice(index, 1)
-
-    if (d.picksRemaining > 0 && d.options.length > 0) {
-      return { status: 'draft', picked }
-    }
-
-    if (d.phase === 'opening_weapon') {
-      const s = deriveSeed(this.seed, `draft_${this.draftSeq++}`)
-      this.pendingDraft = {
-        phase: 'opening_skill',
-        floor: 1,
-        drawsLeft: 1,
-        picksRemaining: 1,
-        isBossReward: false,
-        options: this.build.makeOpeningSkillOptions(s),
-        rerollsUsed: 0,
-        doubleUsedThisDraft: false,
-      }
-      return { status: 'draft', picked }
-    }
-
-    if (d.drawsLeft > 1) {
-      const nextDraws = d.drawsLeft - 1
-      // Old saves only (≤1.0.11): a Boss「新武器三选一」draw is followed by the Boss growth draw.
-      const bossGrowth = d.phase === 'weapon_unlock'
-      const s = deriveSeed(this.seed, `draft_${this.draftSeq++}`)
-      this.pendingDraft = {
-        phase: 'floor_clear',
-        floor: d.floor,
-        drawsLeft: nextDraws,
-        picksRemaining: 1,
-        isBossReward: bossGrowth,
-        options: this.build.makeGrowthOptions(d.floor, s, bossGrowth),
-        rerollsUsed: 0,
-        doubleUsedThisDraft: false,
-      }
-      return { status: 'draft', picked }
-    }
-
-    this.pendingDraft = null
-    return { status: 'ready', picked }
-  }
-
-  onFloorClear(playTimeSec: number, carryCoins: number): RogueDraftState {
+  /** Floor cleared: carry the coins, go up one floor. Boss floors give a free upgrade. */
+  onFloorClear(playTimeSec: number, carryCoins: number): { bossReward: boolean } {
     const wasBoss = this.floor % 5 === 0
     this.clearedFloors = Math.max(this.clearedFloors, this.floor)
     this.totalMs += Math.round(Math.max(0, playTimeSec) * 1000)
     this.coins = Math.max(0, Math.floor(carryCoins))
     this.floor += 1
     this.stageSnapshot = null
-
-    const s = deriveSeed(this.seed, `draft_${this.draftSeq++}`)
-    this.pendingDraft = {
-      phase: 'floor_clear',
-      floor: this.floor,
-      drawsLeft: 1, // one 3-choice per floor; Boss floors guarantee a high-quality card instead
-      picksRemaining: 1,
-      isBossReward: wasBoss,
-      options: this.build.makeGrowthOptions(this.floor, s, wasBoss),
-      rerollsUsed: 0,
-      doubleUsedThisDraft: false,
-    }
-    return this.pendingDraft
+    if (wasBoss) this.build.freeTickets += 1
+    return { bossReward: wasBoss }
   }
 
   currentFloorSpec(): RogueFloorSpec {
@@ -1164,7 +1049,6 @@ export class RogueTowerRun {
       doubleUsed: this.doubleUsed,
       draftSeq: this.draftSeq,
       build: this.build.snapshot(),
-      pendingDraft: this.pendingDraft ? JSON.parse(JSON.stringify(this.pendingDraft)) : null,
       adRewards: JSON.parse(JSON.stringify(this.adRewards)),
       stage: stageSnap ?? this.stageSnapshot,
     }
@@ -1181,22 +1065,12 @@ export class RogueTowerRun {
     run.revivesUsed = Math.max(0, Math.min(ROGUE_REVIVE_LIMIT, Math.floor(Number(snap.revivesUsed) || 0)))
     run.doubleUsed = Boolean(snap.doubleUsed)
     run.draftSeq = Math.max(1, Math.floor(Number(snap.draftSeq) || 1))
-    run.build = RogueBuild.fromSnapshot(snap.build)
-    const d = run.pendingDraft = normalizeRogueDraft(snap.pendingDraft)
-    if (d?.phase === 'opening_weapon' && d.options.some(isOrangeWeaponPick)) {
-      const kept = new Set(d.options.filter(opt => !isOrangeWeaponPick(opt)).map(opt => opt.id))
-      const replacements = run.build.makeWeaponPickOptions(deriveSeed(run.seed, 'legacy_opening'))
-        .filter(opt => !kept.has(opt.id))
-      d.options = d.options.flatMap(opt => isOrangeWeaponPick(opt) ? replacements.splice(0, 1) : [opt])
-    }
-    if (d && d.phase === 'floor_clear' && d.rerollsUsed === ROGUE_REROLL_LIMIT && snap.pendingDraft?.rerollsUsed === undefined) {
-      run.build.guaranteeOrangeUpgrade(d.options)
-    }
-    // Old Boss weapon-only draws can contain just the two now-gated weapons.
-    if (d?.phase === 'weapon_unlock' && d.options.every(isOrangeWeaponPick)) {
-      const fallback = run.build.makeGrowthOptions(d.floor, deriveSeed(run.seed, 'legacy_free_choice'))
-        .find(opt => !isOrangeWeaponPick(opt))
-      if (fallback) d.options.push(fallback)
+    // An in-floor save carries the newest build inside its stage snapshot.
+    const stageBuild = snap.stage && typeof snap.stage === 'object' ? snap.stage.rogue?.build : null
+    run.build = RogueBuild.fromSnapshot(stageBuild || snap.build)
+    // ≤1.0.14: an unpicked 3-choice becomes one free upgrade in the panel.
+    if (snap.pendingDraft && typeof snap.pendingDraft === 'object' && snap.build && (snap.build as RogueBuildSnapshot).fireTier === undefined) {
+      run.build.freeTickets += 1
     }
     run.adRewards = snap.adRewards && Array.isArray(snap.adRewards.grantedAdIds)
       ? JSON.parse(JSON.stringify(snap.adRewards))

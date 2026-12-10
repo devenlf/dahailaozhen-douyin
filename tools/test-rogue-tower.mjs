@@ -19,9 +19,10 @@ const bundle = await build({
 })
 const mod = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64'))
 const {
-  ROGUE_WEAPONS, ROGUE_SKILLS, ROGUE_BASES, ROGUE_INF_CARDS, ROGUE_MAX_LV, ROGUE_SKILL_SLOTS,
+  ROGUE_WEAPONS, ROGUE_SKILLS, ROGUE_BASES, ROGUE_INF_CARDS, ROGUE_MAX_LV,
   RogueBuild, RogueTowerRun, rogueFloorSpec, GameSession, ProfileStore,
-  ROGUE_START_COINS, rogueChargeBaseReq, normalizeRogueDraft, isOrangeWeapon, isOrangeWeaponPick, ROGUE_REROLL_LIMIT, ROGUE_REVIVE_LIMIT, ROGUE_REVIVE_SEC,
+  ROGUE_REVIVE_LIMIT, ROGUE_REVIVE_SEC, ROGUE_FIRE_TIERS, ROGUE_FIRE_WEAPON, ROGUE_INF_FLOOR,
+  rogueUpgradeBasePrice, rogueGodDropChance, legacyChargeSpent, ROGUE_GOD_OFFER_MS,
 } = mod
 
 const mkInput = (patch = {}) => ({
@@ -34,9 +35,17 @@ const mkInput = (patch = {}) => ({
   ...patch,
 })
 
+/** Adds an owned god weapon without changing the held one (tests only). */
+const addWeapon = (b, id, lv = 1) => {
+  const held = b.activeWeapon
+  b.pendingWeapons.push(id)
+  b.unlockPendingWeapon(id)
+  b.weapons[id].lv = lv
+  if (held) b.activeWeapon = held
+}
+
 // 1. Roster & 6-level definitions integrity
 assert.equal(ROGUE_MAX_LV, 6)
-assert.equal(ROGUE_SKILL_SLOTS, 5)
 assert.equal(ROGUE_WEAPONS.length, 6)
 assert.equal(ROGUE_SKILLS.length, 12)
 assert.equal(ROGUE_BASES.length, 10)
@@ -45,46 +54,369 @@ for (const w of ROGUE_WEAPONS) assert.equal(w.levelDesc.length, 6, `${w.id} must
 for (const s of ROGUE_SKILLS) assert.equal(s.levelDesc.length, 6, `${s.id} must have 6 levels`)
 for (const b of ROGUE_BASES) assert.equal(b.levelDesc.length, 6, `${b.id} must have 6 levels`)
 
-// 2. Opening double draft (Weapon 3-choose-1 -> Skill 3-choose-1 -> ready) + dual-track slots
+
+// 2. Fresh run: 火柴起步, no coins, no weapons; the fire supply goes 打火机 → 喷灯 → 喷火神器
 {
   const rr = new RogueTowerRun(20261208)
-  const d1 = rr.startOpeningDraft()
-  assert.equal(d1.phase, 'opening_weapon')
-  assert.equal(d1.options.length, 3)
-  assert.equal(new Set(d1.options.map(o => o.id)).size, 3)
+  const b = rr.build
+  assert.equal(rr.coins, 0, 'no opening coins any more')
+  assert.equal(b.fireTier, 1)
+  assert.deepEqual(b.weaponIds(), [])
+  assert.equal(b.usesStarterTool(), true)
+  assert.equal(b.starterTool(), 'T01')
+  assert.deepEqual(ROGUE_FIRE_TIERS.map(t => t.tool), ['T01', 'T02', 'T03', ''])
+  assert.deepEqual(ROGUE_FIRE_TIERS.map(t => t.coinCost), [undefined, 80, 240, undefined], 'only the fire god weapon is video-only')
+  assert.equal(b.nextFireTier().name, '打火机')
+  assert.equal(b.advanceFireTier().tool, 'T02')
+  assert.equal(b.starterTool(), 'T02')
+  assert.equal(b.advanceFireTier().tool, 'T03')
+  assert.equal(b.usesStarterTool(), true)
+  const last = b.advanceFireTier()
+  assert.equal(last.tier, 4)
+  assert.equal(b.usesStarterTool(), false)
+  assert.equal(b.weaponId, ROGUE_FIRE_WEAPON)
+  assert.equal(b.weaponLvOf(ROGUE_FIRE_WEAPON), 1, 'god weapons always start at Lv1')
+  assert.equal(b.nextFireTier(), null)
+  assert.equal(b.advanceFireTier(), null, 'no fifth step')
+  // A chest-found weapon does not skip the supply, and the fire weapon from the supply is never doubled
+  const c = new RogueBuild()
+  c.pendingWeapons.push('RW_LASER')
+  c.unlockPendingWeapon('RW_LASER')
+  assert.equal(c.nextFireTier().tier, 2)
+  c.fireTier = 3
+  c.advanceFireTier()
+  assert.equal(c.weaponId, ROGUE_FIRE_WEAPON, 'the supply hands the fire weapon over')
+  assert.deepEqual(c.weaponIds(), ['RW_LASER', 'RW_INCIN'])
+}
 
-  const pick1 = rr.pickDraftOption(0)
-  assert.equal(pick1.status, 'draft')
-  assert.ok(rr.build.weaponId)
-  assert.equal(rr.pendingDraft.phase, 'opening_skill')
-  assert.equal(rr.pendingDraft.options.length, 3)
+// 2b. In a floor the starter tool fires like the classic tool; supply steps swap it at once
+{
+  const rr = new RogueTowerRun(42)
+  const spec = rr.currentFloorSpec()
+  const s = new GameSession({ levelId: spec.level.id, seed: 42, ranked: true, rogueSpec: spec, rogueBuild: rr.build })
+  assert.equal(s.rogueStarter(), true)
+  assert.equal(s.eco.equipped, 'T01')
+  assert.equal(s.toolDef().id, 'T01')
+  assert.equal(s.toolDef().rogueKind, undefined)
+  s.player.teleport(0, 0, -3.0, 0)
+  s.player.pitch = 25
+  for (let i = 0; i < 40; i++) s.frame(0.05, mkInput({ fireHeld: true, firePressed: true }))
+  assert.ok(s.stats.removedTicks > 0, 'matches burn hay in the tower')
+  rr.build.advanceFireTier()
+  s.syncRogueStarterTool()
+  assert.equal(s.toolDef().id, 'T02')
+  rr.build.advanceFireTier()
+  s.syncRogueStarterTool()
+  assert.equal(s.toolDef().id, 'T03')
+  const back = GameSession.fromSnapshot(JSON.parse(JSON.stringify(s.snapshot())))
+  assert.equal(back.toolDef().id, 'T03', 'starter tool survives save/restore')
+  rr.build.advanceFireTier()
+  s.syncRogueStarterTool()
+  assert.equal(s.rogueStarter(), false)
+  assert.equal(s.toolDef().id, 'RW_INCIN')
+  assert.equal(s.toolDef().rogueKind, 'fire')
+}
 
-  const pick2 = rr.pickDraftOption(0)
-  assert.equal(pick2.status, 'ready')
-  assert.equal(rr.pendingDraft, null)
+// 3b. Chest god weapons: never the fire one, one per floor at most, pity raises the chance, video unlocks
+{
+  assert.equal(rogueGodDropChance(0), 0.12)
+  assert.ok(rogueGodDropChance(3) > rogueGodDropChance(2))
+  assert.equal(rogueGodDropChance(6), 1, 'guaranteed by the 7th crate in a row')
+  const b = new RogueBuild()
+  assert.equal(b.godDropPool().includes(ROGUE_FIRE_WEAPON), false)
+  assert.equal(b.godDropPool().length, 5)
+  assert.equal(b.rollGodDrop(1, 0.99, 0), null)
+  assert.equal(b.godDry, 1, 'a dry crate raises the pity counter')
+  const id = b.rollGodDrop(1, 0.0, 0.5)
+  assert.ok(id && id !== ROGUE_FIRE_WEAPON)
+  assert.deepEqual(b.pendingWeapons, [id])
+  assert.equal(b.ownsWeapon(id), false, 'dropped weapons are locked until the video')
+  assert.equal(b.godDry, 0)
+  assert.equal(b.rollGodDrop(1, 0.0, 0.5), null, 'one drop per floor')
+  assert.equal(b.godDropPool().includes(id), false, 'pending weapons never drop twice')
+  const id2 = b.rollGodDrop(2, 0.0, 0.0)
+  assert.ok(id2 && id2 !== id)
+  assert.equal(b.unlockPendingWeapon('RW_NOPE'), false)
+  assert.equal(b.unlockPendingWeapon(id), true)
+  assert.equal(b.weaponId, id, 'the unlocked weapon goes straight to hand')
+  assert.equal(b.weaponLvOf(id), 1)
+  assert.equal(b.unlockPendingWeapon(id), false, 'cannot unlock twice')
+  assert.deepEqual(b.pendingWeapons, [id2])
+  // The offer lasts 5 minutes, then the weapon goes back to the drop pool
+  const t = new RogueBuild()
+  const tid = t.rollGodDrop(4, 0, 0, 1000)
+  assert.equal(ROGUE_GOD_OFFER_MS, 300000)
+  assert.equal(t.pendingUntil[tid], 1000 + ROGUE_GOD_OFFER_MS)
+  assert.equal(t.pendingLeftMs(tid, 1000 + ROGUE_GOD_OFFER_MS - 1), 1)
+  assert.deepEqual(t.expirePending(1000 + ROGUE_GOD_OFFER_MS - 1), [])
+  assert.deepEqual(t.expirePending(1000 + ROGUE_GOD_OFFER_MS), [tid])
+  assert.deepEqual(t.pendingWeapons, [])
+  assert.equal(t.godDropPool().includes(tid), true, 'expired offers can drop again')
+  const t2 = t.rollGodDrop(5, 0, 0, 5000)
+  assert.equal(t.unlockPendingWeapon(t2, 5000 + ROGUE_GOD_OFFER_MS + 1), false, 'too late to unlock')
+  assert.equal(t.ownsWeapon(t2), false)
+  const t3 = t.rollGodDrop(6, 0, 0, 9000)
+  assert.equal(t.unlockPendingWeapon(t3, 9000 + 60000), true)
+  const saved = RogueBuild.fromSnapshot({ ...t.snapshot(), pendingWeapons: ['RW_LASER'], pendingUntil: { RW_LASER: Date.now() + 10 * ROGUE_GOD_OFFER_MS } })
+  assert.ok(saved.pendingLeftMs('RW_LASER') <= ROGUE_GOD_OFFER_MS, 'a forged far-future deadline is capped at 5 minutes')
 
-  // Taking all 10 base attribute cards does NOT consume the 5 synergy skill slots!
-  for (const b of ROGUE_BASES) {
-    rr.build.applyOption({ uid: b.id, kind: 'base', id: b.id, name: b.name, icon: b.icon, rarity: b.rarity, fromLv: 0, toLv: 1, maxLv: 6, badge: '', desc: '' })
+  // Pity: with an unlucky roll every time, a drop still comes by the 7th crate
+  const p = new RogueBuild()
+  let crates = 0
+  while (!p.rollGodDrop(3, 0.97, 0.1)) crates++
+  assert.equal(crates, 6)
+  // Pool empties once everything is owned or pending
+  const full = new RogueBuild()
+  for (const w of ROGUE_WEAPONS) if (w.id !== ROGUE_FIRE_WEAPON) full.pendingWeapons.push(w.id)
+  assert.equal(full.rollGodDrop(9, 0, 0), null)
+
+  // In a live floor: opening crates rolls the drop and emits an event (timer crates never do)
+  const rr = new RogueTowerRun(5150)
+  const spec = rr.currentFloorSpec()
+  const s = new GameSession({ levelId: spec.level.id, seed: 5150, ranked: true, rogueSpec: spec, rogueBuild: rr.build })
+  rr.build.godDry = 6
+  const timer = s.crates.list.find(c => c.timer)
+  if (timer) {
+    s.openCrate(timer)
+    assert.equal(rr.build.pendingWeapons.length, 0, 'hourglass crates never drop god weapons')
   }
-  assert.equal(rr.build.baseIds().length, 10)
-  assert.ok(rr.build.skillIds().length <= 1, 'base cards must never consume synergy skill slots')
+  const crate = s.crates.list.find(c => !c.timer)
+  assert.ok(crate, 'floor has a normal crate')
+  s.openCrate(crate)
+  const ev = s.popEvents().find(e => e.type === 'RogueGodDrop')
+  assert.ok(ev && rr.build.pendingWeapons.includes(ev.weaponId))
+  const restored = GameSession.fromSnapshot(JSON.parse(JSON.stringify(s.snapshot())))
+  assert.deepEqual(restored.rogue.build.pendingWeapons, rr.build.pendingWeapons, 'pending weapons survive save/restore')
+  assert.equal(restored.rogue.build.godFloor, 1)
+}
 
-  // Evolving weapon requires Lv6 + matching evoSkill >= 1
-  const wDef = ROGUE_WEAPONS.find(x => x.id === rr.build.weaponId)
-  rr.build.weaponLv = 6
-  rr.build.skills[wDef.evoSkill] = 1
-  assert.equal(rr.build.canEvolveWeapon(), true)
-  let evoSeen = 0, evoCard = null
-  for (let seed = 1; seed <= 60; seed++) {
-    const bossOpts = rr.build.makeGrowthOptions(10, seed, true)
-    assert.ok(bossOpts.some(o => o.badge.startsWith('👑 Boss 保底')), 'Boss draw always carries a guaranteed high-quality card')
-    const evo = bossOpts.find(o => o.kind === 'weapon_evo')
-    if (evo) { evoSeen++; evoCard = evo }
+// 6. Upgrade panel: price rises after each coin upgrade, free upgrades first, locks and max levels
+{
+  assert.equal(rogueUpgradeBasePrice(0), 50)
+  for (let n = 1; n < 40; n++) assert.ok(rogueUpgradeBasePrice(n) >= rogueUpgradeBasePrice(n - 1))
+  assert.ok(rogueUpgradeBasePrice(20) > 400)
+  const b = new RogueBuild()
+  const gods = b.godPanel()
+  assert.deepEqual(gods.map(g => g.def.id), ROGUE_WEAPONS.map(w => w.id))
+  assert.ok(gods.every(g => g.status === 'locked' && g.item === null), 'no god weapon unlocked → nothing to upgrade there')
+  const attrs = b.attributePanel(1)
+  assert.equal(attrs.length, 22, '10 attributes + 6 general skills + 6 key skills, one list')
+  assert.deepEqual(attrs.slice(0, 10).map(i => i.kind), Array(10).fill('base'), 'attributes first')
+  assert.ok(attrs.every(i => i.kind === 'skill' || i.kind === 'base'))
+  const keys = attrs.filter(i => ROGUE_WEAPONS.some(w => w.evoSkill === i.id))
+  assert.equal(keys.length, 6)
+  assert.ok(keys.every(i => /^需解锁/.test(i.locked)), 'key skills stay visible but greyed until their weapon is unlocked')
+  assert.ok(attrs.filter(i => !keys.includes(i)).every(i => !i.locked))
+  assert.equal(b.attributePanel(ROGUE_INF_FLOOR).length, 25, 'infinite breakthroughs from floor 16')
+  assert.equal(b.findUpgrade('i:RI_POWER', 3), null)
+
+  // Coins
+  assert.equal(b.upgradePrice(), 50)
+  assert.deepEqual(b.buyUpgrade('b:RB_SPRINT', 1, 49), { ok: false, cost: 50, free: false, item: b.findUpgrade('b:RB_SPRINT', 1) })
+  const r1 = b.buyUpgrade('b:RB_SPRINT', 1, 50)
+  assert.equal(r1.ok, true)
+  assert.equal(r1.cost, 50)
+  assert.equal(b.baseLv('RB_SPRINT'), 1)
+  assert.equal(b.upgradePrice(), rogueUpgradeBasePrice(1), 'next upgrade costs more')
+  // Free tickets are used first and do not raise the price
+  b.freeTickets = 1
+  const price = b.upgradePrice()
+  const r2 = b.buyUpgrade('s:RS_HASTE', 1, 0)
+  assert.deepEqual([r2.ok, r2.free, r2.cost], [true, true, 0])
+  assert.equal(b.freeTickets, 0)
+  assert.equal(b.upgradePrice(), price)
+  // Max level
+  b.bases.RB_TIME = ROGUE_MAX_LV
+  assert.equal(b.findUpgrade('b:RB_TIME', 1).maxed, true)
+  assert.equal(b.buyUpgrade('b:RB_TIME', 1, 99999).ok, false)
+  // Key skill of a locked weapon cannot be bought by key
+  assert.ok(b.findUpgrade('s:RS_FUSION', 1).locked)
+  assert.equal(b.buyUpgrade('s:RS_FUSION', 1, 99999).ok, false)
+  assert.equal(b.buyUpgrade('w:RW_LASER', 1, 99999).ok, false, 'locked weapon has no level upgrade')
+  assert.equal(b.buyUpgrade('x:whatever', 1, 99999).ok, false)
+
+  // Unlocked weapon: level 1 → 6, key skill, then super evolution
+  b.pendingWeapons.push('RW_LASER')
+  b.unlockPendingWeapon('RW_LASER')
+  const laser = b.godPanel().find(g => g.def.id === 'RW_LASER')
+  assert.equal(laser.status, 'owned')
+  assert.equal(laser.item.key, 'w:RW_LASER', 'an unlocked god weapon has a single upgrade button')
+  assert.equal(b.findUpgrade('s:RS_FUSION', 1).locked, undefined, 'its key skill unlocks in the attribute list')
+  for (let lv = 2; lv <= ROGUE_MAX_LV; lv++) {
+    const it = b.findUpgrade('w:RW_LASER', 1)
+    assert.equal(it.kind, 'weapon_up')
+    assert.equal(it.toLv, lv)
+    assert.equal(b.buyUpgrade('w:RW_LASER', 1, 1e9).ok, true)
+    assert.equal(b.weaponLvOf('RW_LASER'), lv, 'one level per upgrade')
   }
-  assert.ok(evoSeen >= 40, `ready super evolution shows up in most Boss draws (${evoSeen}/60)`)
-  rr.build.applyOption(evoCard)
-  assert.equal(rr.build.weaponEvo, true)
+  const evoBefore = b.findUpgrade('w:RW_LASER', 1)
+  assert.equal(evoBefore.kind, 'weapon_evo')
+  assert.ok(evoBefore.locked, 'evolution needs the key skill')
+  assert.equal(b.buyUpgrade('s:RS_FUSION', 1, 1e9).ok, true)
+  assert.equal(b.findUpgrade('w:RW_LASER', 1).locked, undefined)
+  assert.equal(b.buyUpgrade('w:RW_LASER', 1, 1e9).ok, true)
+  assert.equal(b.weaponEvoOf('RW_LASER'), true)
+  assert.equal(b.findUpgrade('w:RW_LASER', 1).maxed, true)
+
+  // 点石成金 lowers the price (Lv3 -10%, Lv6 -20%)
+  const m = new RogueBuild()
+  m.bases.RB_MIDAS = 3
+  assert.equal(m.upgradePrice(), 45)
+  m.bases.RB_MIDAS = 6
+  assert.equal(m.upgradePrice(), 40)
+  // RI_SLOW caps at Lv5
+  m.inf.RI_SLOW = 5
+  assert.equal(m.findUpgrade('i:RI_SLOW', 20).maxed, true)
+  assert.equal(m.buyUpgrade('i:RI_POWER', 20, 1e9).ok, true)
+  assert.equal(m.infLv('RI_POWER'), 1)
+
+  // Affordability hint
+  const h = new RogueBuild()
+  assert.equal(h.hasAffordableUpgrade(1, 49), false)
+  assert.equal(h.hasAffordableUpgrade(1, 50), true)
+  h.freeTickets = 1
+  assert.equal(h.hasAffordableUpgrade(1, 0), true)
+
+  // One rewarded free upgrade per floor
+  const a = new RogueBuild()
+  assert.equal(a.claimAdFreeUpgrade(3), true)
+  assert.equal(a.freeTickets, 1)
+  assert.equal(a.canClaimAdFreeUpgrade(3), false)
+  assert.equal(a.claimAdFreeUpgrade(3), false)
+  assert.equal(a.canClaimAdFreeUpgrade(4), true)
+}
+
+// 7. Floor clear carries coins, Boss floors give a free upgrade, everything round-trips the save
+{
+  const rr = new RogueTowerRun(20261210)
+  rr.build.advanceFireTier()
+  rr.build.pendingWeapons.push('RW_THUNDER')
+  rr.build.pendingUntil.RW_THUNDER = Date.now() + 60000
+  rr.build.godDry = 2
+  rr.build.upgradesBought = 4
+  rr.build.adFreeFloor = 1
+  assert.deepEqual(rr.onFloorClear(60, 123), { bossReward: false })
+  assert.equal(rr.floor, 2)
+  assert.equal(rr.coins, 123)
+  assert.equal(rr.build.freeTickets, 0)
+  rr.floor = 5
+  assert.deepEqual(rr.onFloorClear(88, 10), { bossReward: true })
+  assert.equal(rr.floor, 6)
+  assert.equal(rr.clearedFloors, 5)
+  assert.equal(rr.build.freeTickets, 1, 'Boss floor → one free upgrade')
+  assert.equal(rr.pendingDraft, undefined, 'no 3-choice any more')
+  const back = RogueTowerRun.fromSnapshot(JSON.parse(JSON.stringify(rr.snapshot())))
+  assert.deepEqual(back.build.snapshot(), rr.build.snapshot())
+  assert.equal(back.coins, 10)
+  // A tampered save cannot own the fire weapon as "pending" or duplicate entries
+  const snap = rr.snapshot()
+  snap.build.pendingWeapons = ['RW_INCIN', 'RW_THUNDER', 'RW_THUNDER', 'RW_NOPE']
+  assert.deepEqual(RogueTowerRun.fromSnapshot(snap).build.pendingWeapons, ['RW_THUNDER'])
+
+  const prof = new ProfileStore({ getItem: () => null, setItem() {} })
+  assert.equal(prof.recordRogueFloor(5), true)
+  assert.equal(prof.data.counters.rogueBestFloor, 5)
+  assert.equal(prof.recordRogueFloor(3), false)
+  assert.equal(prof.data.counters.rogueBestFloor, 5)
+}
+
+// 8. ≤1.0.14 saves: drafted weapons stay, charge levels and an open 3-choice become free upgrades
+{
+  assert.equal(ROGUE_REVIVE_LIMIT, 5)
+  assert.equal(ROGUE_REVIVE_SEC, 60)
+  const old = {
+    seed: 9, floor: 4, clearedFloors: 3, totalMs: 1000, coins: 77, reviveUsed: false, revivesUsed: 2, doubleUsed: false, draftSeq: 9,
+    build: { weaponId: 'RW_LASER', weaponLv: 3, weaponEvo: false, weapons: { RW_LASER: { lv: 3, evo: false }, RW_PLASMA: { lv: 1, evo: false } }, weaponOrder: ['RW_LASER', 'RW_PLASMA'], skills: { RS_FUSION: 2 }, bases: { RB_SPRINT: 1 }, inf: {}, chargeLv: 5 },
+    pendingDraft: { phase: 'floor_clear', floor: 4, drawsLeft: 1, picksRemaining: 1, isBossReward: false, options: [], rerollsUsed: 1, doubleUsedThisDraft: false },
+    adRewards: { grantedAdIds: ['x'] }, stage: null,
+  }
+  const rr = RogueTowerRun.fromSnapshot(JSON.parse(JSON.stringify(old)))
+  assert.deepEqual(rr.build.weaponIds(), ['RW_LASER', 'RW_PLASMA'])
+  assert.equal(rr.build.weaponId, 'RW_LASER')
+  assert.equal(rr.build.weaponLvOf('RW_LASER'), 3)
+  assert.equal(rr.build.skillLv('RS_FUSION'), 2)
+  assert.equal(rr.build.freeTickets, 4 + 1, 'charge Lv5 → 4 free upgrades, open 3-choice → 1 more')
+  assert.equal(rr.build.fireTier, 3, 'weapons already drafted: only the fire god weapon step is left')
+  assert.equal(rr.build.usesStarterTool(), false)
+  assert.equal(rr.coins, 77)
+  assert.equal(rr.revivesLeft(), 3)
+  assert.equal(rr.snapshot().pendingDraft, undefined)
+  // Saving once makes the migration permanent (no double grant on the next load)
+  const again = RogueTowerRun.fromSnapshot(JSON.parse(JSON.stringify(rr.snapshot())))
+  assert.equal(again.build.freeTickets, 5)
+  // Fire weapon already drafted → supply complete; brand-new pre-1.0.15 opening → 火柴起步
+  assert.equal(RogueBuild.fromSnapshot({ weaponId: 'RW_INCIN', weaponLv: 2, skills: {}, bases: {}, inf: {} }).fireTier, 4)
+  const empty = RogueTowerRun.fromSnapshot({ seed: 3, floor: 1, build: { weaponId: null, weaponLv: 0, weaponEvo: false, skills: {}, bases: {}, inf: {}, chargeLv: 2 }, pendingDraft: { phase: 'opening_weapon', options: [] } })
+  assert.equal(empty.build.fireTier, 1)
+  assert.equal(empty.build.freeTickets, 2)
+  assert.equal(empty.build.usesStarterTool(), true)
+  assert.ok(legacyChargeSpent(5) > legacyChargeSpent(4))
+  // In-floor old save: the newer build inside the stage snapshot wins
+  const rr2 = new RogueTowerRun(77)
+  rr2.build.advanceFireTier()
+  const spec = rr2.currentFloorSpec()
+  const s = new GameSession({ levelId: spec.level.id, seed: 3, ranked: true, rogueSpec: spec, rogueBuild: rr2.build })
+  rr2.build.bases.RB_TIME = 2
+  const full = rr2.snapshot(s.snapshot())
+  full.build.bases = {}
+  assert.equal(RogueTowerRun.fromSnapshot(JSON.parse(JSON.stringify(full))).build.baseLv('RB_TIME'), 2)
+}
+
+// 10. In-floor: the floor shares the tower build — panel upgrades and switching apply at once
+{
+  const rr = new RogueTowerRun(31)
+  rr.build.fireTier = 3
+  rr.build.advanceFireTier()
+  addWeapon(rr.build, 'RW_LASER')
+  const spec = rr.currentFloorSpec()
+  const s = new GameSession({ levelId: spec.level.id, seed: 3, ranked: true, rogueSpec: spec, rogueBuild: rr.build })
+  assert.equal(s.toolDef().id, 'RW_INCIN')
+  const rate0 = s.toolDef().rateUPerSec
+  assert.equal(rr.build.buyUpgrade('w:RW_INCIN', 1, 1e9).ok, true)
+  assert.ok(s.toolDef().rateUPerSec > rate0, 'panel upgrade raises the held weapon power mid-floor')
+  rr.build.buyUpgrade('b:RB_SPRINT', 1, 1e9)
+  s.applyPerks()
+  assert.ok(s.player.speedMul > 1)
+  s.rogue.weaponCd = 0.8
+  assert.equal(s.switchRogueWeapon('RW_LASER'), true)
+  assert.equal(s.toolDef().id, 'RW_LASER')
+  assert.ok(s.tools.switchTimer > 0)
+  assert.equal(s.rogue.weaponCd, 0.8, 'weapon switch keeps the remaining cooldown')
+  assert.equal(s.switchRogueWeapon('RW_NOT_OWNED'), false)
+  const restored = GameSession.fromSnapshot(JSON.parse(JSON.stringify(s.snapshot())))
+  assert.equal(restored.toolDef().id, 'RW_LASER', 'held weapon survives save/restore')
+  assert.equal(restored.rogue.build.weaponLvOf('RW_INCIN'), 2)
+  assert.equal(restored.rogue.build.upgradesBought, rr.build.upgradesBought)
+  // Rollback helper keeps the shared object
+  const before = RogueBuild.fromSnapshot(rr.build.snapshot())
+  rr.build.claimAdFreeUpgrade(1)
+  rr.build.assign(before)
+  assert.equal(rr.build.freeTickets, 0)
+  assert.equal(s.rogue.build, rr.build)
+}
+
+// 11. Floor-1 tips point at the「升级」panel (never the main-mode shop); needle tips win
+{
+  const rr = new RogueTowerRun(808)
+  const spec = rr.currentFloorSpec()
+  const s = new GameSession({ levelId: spec.level.id, seed: 4, ranked: true, rogueSpec: spec, rogueBuild: rr.build })
+  if (s.tutorial) {
+    s.stats.removedTicks = 1
+    s.eco.balance = 0
+    const tip = s.tutorial.update(true) || ''
+    assert.ok(!/商店|充能/.test(tip), 'no shop / charge-bar hint in the tower')
+    assert.match(tip, /升级/)
+    assert.match(tip, /火种/)
+    s.needle.state = 'exposed'
+    assert.ok(!/火种/.test(s.tutorial.update(true) || ''), 'exposed needle tip wins')
+    s.needle.state = 'buried'
+    s.playTime = 10
+    s.tutorial.update(true)
+    s.eco.balance = 60
+    assert.match(s.tutorial.update(true) || '', /金币够升级/)
+    rr.build.upgradesBought = 1
+    assert.ok(!/金币够升级/.test(s.tutorial.update(true) || ''), 'tip hides after the first upgrade')
+  }
 }
 
 // 3. Laser Mega-Gun 1-3s delayed thermal burn (does NOT delete hay on frame 0; melts after delay!)
@@ -189,286 +521,11 @@ for (const b of ROGUE_BASES) assert.equal(b.levelDesc.length, 6, `${b.id} must h
   assert.equal(f20.level.venue, 'grand', 'Floor 10+ venue must remain capped at grand for FPS')
 }
 
-// 6. One 3-choice per floor (Boss floors guarantee a high-quality card) + snapshot + Profile best floor
-{
-  const rr = new RogueTowerRun(20261208)
-  rr.startOpeningDraft()
-  rr.pickDraftOption(0)
-  rr.pickDraftOption(0)
-  const d4 = rr.onFloorClear(60, 0)
-  assert.equal(d4.phase, 'floor_clear')
-  assert.equal(d4.drawsLeft, 1, 'normal floor: one draw')
-  assert.equal(d4.isBossReward, false)
-  assert.equal(rr.pickDraftOption(0).status, 'ready')
-  rr.floor = 5
-  const bossDraft = rr.onFloorClear(88, 0)
-  assert.equal(rr.floor, 6)
-  assert.equal(rr.clearedFloors, 5)
-  assert.equal(bossDraft.phase, 'floor_clear', 'no separate new-weapon draw any more')
-  assert.equal(bossDraft.drawsLeft, 1, 'Boss floor: still one draw')
-  assert.equal(bossDraft.isBossReward, true)
-  assert.equal(bossDraft.options.length, 3)
-  assert.ok(bossDraft.options.some(o => o.badge.startsWith('👑 Boss 保底') && RogueBuild.isPremium(o)), 'Boss guarantees a high-quality card')
-  assert.equal(typeof rr.activateBossDoublePick, 'undefined', '三选二 removed')
-  assert.equal(rr.pickDraftOption(0).status, 'ready')
-
-  const restored = RogueTowerRun.fromSnapshot(JSON.parse(JSON.stringify(rr.snapshot())))
-  assert.equal(restored.floor, 6)
-  assert.equal(restored.clearedFloors, 5)
-  assert.equal(restored.build.weaponId, rr.build.weaponId)
-
-  const prof = new ProfileStore({ getItem: () => null, setItem() {} })
-  assert.equal(prof.recordRogueFloor(5), true)
-  assert.equal(prof.data.counters.rogueBestFloor, 5)
-  assert.equal(prof.recordRogueFloor(3), false)
-  assert.equal(prof.data.counters.rogueBestFloor, 5)
-}
-
-// 7. Coins → charge bar: every full bar consumes its cost, levels give passive power/speed and better cards
-{
-  assert.equal(ROGUE_START_COINS, 100)
-  const rr = new RogueTowerRun(20261210)
-  assert.equal(rr.coins, 100, 'fresh run starts with 100 coins')
-  assert.equal(rr.build.chargeLv, 1)
-  assert.equal(rogueChargeBaseReq(1), 100)
-  assert.ok(rogueChargeBaseReq(2) > rogueChargeBaseReq(1) && rogueChargeBaseReq(10) > rogueChargeBaseReq(9), 'each level needs more coins')
-  const r0 = rr.build.chargeUp(rr.coins)
-  assert.deepEqual(r0, { gained: 1, left: 0 }, 'opening 100 coins → Lv2 right away')
-  assert.equal(rr.build.chargeLv, 2)
-  // Several levels at once, leftover stays in the bar
-  const before = rr.build.chargeLv
-  const r1 = rr.build.chargeUp(rogueChargeBaseReq(2) + rogueChargeBaseReq(3) + 7)
-  assert.equal(r1.gained, 2)
-  assert.equal(r1.left, 7)
-  assert.equal(rr.build.chargeLv, before + 2)
-  assert.deepEqual(rr.build.chargeUp(3), { gained: 0, left: 3 })
-
-  // Passive bonus: power +4%/Lv, move +1.5%/Lv (capped)
-  rr.startOpeningDraft()
-  rr.pickDraftOption(0)
-  const lowB = new RogueBuild()
-  lowB.applyOption({ kind: 'weapon_pick', id: 'RW_INCIN' })
-  const lo = lowB.computeStats()
-  lowB.chargeLv = 11
-  const hi = lowB.computeStats()
-  assert.ok(Math.abs(hi.rateMul / lo.rateMul - 1.4) < 1e-9, 'Lv11 = +40% power')
-  assert.ok(Math.abs(hi.moveSpeedMul / lo.moveSpeedMul - 1.15) < 1e-9, 'Lv11 = +15% move speed')
-  lowB.chargeLv = 99
-  assert.ok(Math.abs(lowB.computeStats().moveSpeedMul / lo.moveSpeedMul - 1.3) < 1e-9, 'move bonus capped at +30%')
-
-  // 点石成金 lowers the bar (Lv3 -10%, Lv6 -20%)
-  const mb = new RogueBuild()
-  assert.equal(mb.chargeReq(), 100)
-  mb.bases.RB_MIDAS = 3
-  assert.equal(mb.chargeReq(), 90)
-  mb.bases.RB_MIDAS = 6
-  assert.equal(mb.chargeReq(), 80)
-
-  // Higher charge level → high-quality cards more often
-  const q = new RogueBuild()
-  q.applyOption({ kind: 'weapon_pick', id: 'RW_INCIN' })
-  q.applyOption({ kind: 'weapon_pick', id: 'RW_LASER' })
-  const premCount = lv => {
-    q.chargeLv = lv
-    let n = 0
-    for (let seed = 1; seed <= 300; seed++) n += q.makeGrowthOptions(6, seed, false).filter(o => RogueBuild.isPremium(o)).length
-    return n
-  }
-  assert.ok(premCount(15) > premCount(1), 'charge level raises high-quality odds')
-
-  // Persistence + legacy saves
-  const snap = JSON.parse(JSON.stringify(rr.snapshot()))
-  const back = RogueTowerRun.fromSnapshot(snap)
-  assert.equal(back.build.chargeLv, rr.build.chargeLv)
-  const legacyRun = RogueTowerRun.fromSnapshot({ seed: 5, floor: 3, coins: 40, build: { weaponId: 'RW_INCIN', weaponLv: 2, skills: {}, bases: {}, inf: {} } })
-  assert.equal(legacyRun.build.chargeLv, 1, 'older saves start at Lv1')
-  assert.equal(legacyRun.coins, 40, 'restored runs keep their own coins (no extra 100)')
-
-  // Old (1.0.9) drafts: coin-reroll fields are migrated to the ad counter
-  const old = normalizeRogueDraft({ phase: 'floor_clear', floor: 3, drawsLeft: 1, picksRemaining: 1, isBossReward: false, options: [], rerollCount: 2, freeRerollsLeft: 1, adRerollUsed: true, doubleUsedThisDraft: false })
-  assert.equal(old.rerollsUsed, 3)
-  assert.equal('rerollCount' in old, false)
-  assert.equal('adRerollUsed' in old, false)
-}
-
-// 8. Three refreshes per hand: first free, two rewarded. Five +60s extensions per run.
-{
-  assert.equal(ROGUE_REROLL_LIMIT, 3)
-  assert.equal(ROGUE_REVIVE_LIMIT, 5)
-  assert.equal(ROGUE_REVIVE_SEC, 60)
-  const rr = new RogueTowerRun(77)
-  rr.startOpeningDraft()
-  assert.equal(rr.rerollsLeft(), 3)
-  assert.equal(rr.rerollDraft(), true)
-  assert.equal(rr.rerollDraft(), false, 'second refresh requires a grant')
-  assert.equal(rr.rerollDraft(true), true)
-  assert.equal(rr.rerollDraft(), false, 'third refresh requires a grant')
-  assert.equal(rr.rerollDraft(true), true)
-  assert.equal(rr.rerollDraft(true), false, 'fourth refresh refused, even with a grant')
-  assert.equal(rr.pendingDraft.rerollsUsed, 3)
-  assert.equal(rr.coins, 100)
-  rr.pickDraftOption(0)
-  assert.equal(rr.rerollsLeft(), 3, 'new hand renews the free first refresh')
-  // Revives: counted per run, survive save/restore, not reset by floor clears
-  assert.equal(rr.revivesLeft(), 5)
-  rr.revivesUsed = 3
-  rr.pickDraftOption(0)
-  rr.onFloorClear(60, 0)
-  assert.equal(rr.revivesLeft(), 2, 'floor clear does not refill extensions')
-  const rb = RogueTowerRun.fromSnapshot(JSON.parse(JSON.stringify(rr.snapshot())))
-  assert.equal(rb.revivesLeft(), 2)
-  rr.revivesUsed = 5
-  assert.equal(rr.revivesLeft(), 0)
-  rr.pendingDraft = null
-  rr.startOpeningDraft()
-  // A 1.0.11 save still sitting on a Boss「新武器」draw with ≤3 weapons left: reroll only reshuffles → blocked
-  rr.pickDraftOption(0)
-  rr.pickDraftOption(0)
-  for (const w of rr.build.unownedWeapons().slice(0, 2)) rr.build.applyOption({ kind: 'weapon_pick', id: w.id })
-  rr.pendingDraft = normalizeRogueDraft({ phase: 'weapon_unlock', floor: 6, drawsLeft: 2, picksRemaining: 1, isBossReward: false, options: rr.build.makeNewWeaponOptions(1), adRerollsUsed: 0, doubleUsedThisDraft: false })
-  assert.equal(rr.draftRerollUseful(), false)
-  assert.equal(rr.rerollDraft(), false)
-  assert.equal(rr.pickDraftOption(0, true).status, 'draft', 'legacy draw still resolves into the Boss growth draw')
-  assert.equal(rr.pendingDraft.isBossReward, true)
-}
-
-// 9. One shared random pool: weapons, skills and attributes mixed; locked weapons stay locked
-{
-  const b = new RogueBuild()
-  b.applyOption({ kind: 'weapon_pick', id: 'RW_ANIMAL' })
-  const kinds = new Set()
-  let early = 0
-  const lockedKeys = ROGUE_WEAPONS.filter(w => w.id !== 'RW_ANIMAL').map(w => w.evoSkill)
-  for (let seed = 1; seed <= 300; seed++) {
-    const opts = b.makeGrowthOptions(4, seed, seed % 5 === 0)
-    assert.equal(new Set(opts.map(o => o.id)).size, opts.length, 'no duplicate cards in a draw')
-    for (const o of opts) {
-      kinds.add(o.kind)
-      if (o.kind === 'skill') assert.ok(lockedKeys.indexOf(o.id) < 0, `locked key ${o.id} offered`)
-      if (o.kind === 'weapon_up') assert.equal(o.id, 'RW_ANIMAL', 'only unlocked weapons get level cards')
-    }
-    if (b.makeGrowthOptions(1, seed, false).some(o => o.kind === 'weapon_pick')) early++
-  }
-  for (const k of ['weapon_up', 'weapon_pick', 'skill', 'base']) assert.ok(kinds.has(k), `pool mixes ${k}`)
-  assert.equal(early, 0, 'no new weapons on Floor 1')
-
-  // Everything maxed → infinite breakthroughs; capped RI_SLOW never offered
-  const mx = new RogueBuild()
-  mx.applyOption({ kind: 'weapon_pick', id: 'RW_INCIN' })
-  mx.weapons.RW_INCIN.lv = ROGUE_MAX_LV
-  mx.weapons.RW_INCIN.evo = true
-  for (const w of ROGUE_WEAPONS) mx.applyOption({ kind: 'weapon_pick', id: w.id })
-  for (const id of mx.weaponIds()) { mx.weapons[id].lv = ROGUE_MAX_LV; mx.weapons[id].evo = true }
-  for (const x of ROGUE_SKILLS) mx.skills[x.id] = ROGUE_MAX_LV
-  for (const x of ROGUE_BASES) mx.bases[x.id] = ROGUE_MAX_LV
-  mx.inf.RI_SLOW = 5
-  for (let seed = 1; seed < 40; seed++) {
-    const opts = mx.makeGrowthOptions(20, seed, seed % 2 === 0)
-    assert.ok(opts.length >= 2 && opts.every(o => o.kind === 'infinite'))
-    assert.ok(!opts.some(o => o.id === 'RI_SLOW'), 'capped RI_SLOW not offered')
-  }
-}
-
-// 10. Multi-weapon: pick up, switch, evolve a backup weapon, save/restore, in-floor switch keeps cooldown
-{
-  const b = new RogueBuild()
-  b.applyOption({ kind: 'weapon_pick', id: 'RW_INCIN' })
-  b.applyOption({ kind: 'weapon_pick', id: 'RW_LASER' })
-  assert.equal(b.weaponId, 'RW_INCIN', 'held weapon never changes on its own')
-  assert.equal(b.weaponLvOf('RW_INCIN'), 1)
-  assert.equal(b.weaponLvOf('RW_LASER'), 1, 'later weapons start at Lv1')
-  b.applyOption({ kind: 'weapon_up', id: 'RW_LASER', toLv: 3 })
-  assert.equal(b.weaponLvOf('RW_LASER'), 2, 'a stale upgrade card only grants one level')
-  assert.equal(b.weaponLvOf('RW_INCIN'), 1, 'upgrade applies only to the targeted weapon')
-  b.weapons.RW_LASER.lv = 6
-  b.skills[ROGUE_WEAPONS.find(w => w.id === 'RW_LASER').evoSkill] = 1
-  assert.equal(b.canEvolveWeapon('RW_LASER'), true)
-  assert.equal(b.canEvolveWeapon(), false, 'held incinerator is not ready')
-  let evo = null
-  for (let seed = 1; seed < 30 && !evo; seed++) evo = b.makeGrowthOptions(7, seed, false).find(o => o.kind === 'weapon_evo')
-  assert.ok(evo && evo.id === 'RW_LASER', 'evolution card offered for the backup weapon')
-  b.applyOption(evo)
-  assert.equal(b.weaponEvoOf('RW_LASER'), true)
-  assert.equal(b.weaponEvo, false)
-  assert.equal(b.makeOpeningSkillOptions(1)[0].rarity, 'legend')
-  assert.match(b.makeOpeningSkillOptions(1)[0].badge, /超武钥匙/)
-  assert.equal(b.switchWeapon('RW_LASER'), true)
-  assert.equal(b.computeStats().weaponDef.id, 'RW_LASER')
-  assert.equal(b.switchWeapon('RW_LASER'), false, 'already held')
-  assert.equal(b.switchWeapon('RW_NOPE'), false)
-  const back = RogueBuild.fromSnapshot(JSON.parse(JSON.stringify(b.snapshot())))
-  assert.deepEqual(back.weaponIds(), b.weaponIds())
-  assert.equal(back.weaponId, 'RW_LASER')
-  assert.equal(back.weaponEvoOf('RW_LASER'), true)
-
-  const pb = new RogueBuild()
-  for (const w of ROGUE_WEAPONS) {
-    const pick = pb.newWeaponOption(w)
-    assert.equal(pick.toLv, 1, w.id)
-    pb.applyOption({ ...pick, toLv: 3 })
-    assert.equal(pb.weaponLvOf(w.id), 1, w.id)
-    for (let lv = 2; lv <= ROGUE_MAX_LV; lv++) {
-      const up = pb.weaponLevelOption(w.id)
-      assert.equal(up.toLv, lv)
-      pb.applyOption(up)
-      assert.equal(pb.weaponLvOf(w.id), lv)
-    }
-  }
-
-  const oldDraft = new RogueTowerRun(31)
-  oldDraft.startOpeningDraft()
-  const oldSnapshot = oldDraft.snapshot()
-  const plasma = pb.newWeaponOption(ROGUE_WEAPONS.find(w => w.id === 'RW_PLASMA'))
-  oldSnapshot.pendingDraft.options[0] = { ...plasma, toLv: 2, badge: '神器特权 · Lv2起步' }
-  const migrated = RogueTowerRun.fromSnapshot(oldSnapshot)
-  assert.ok(migrated.pendingDraft.options.every(o => !isOrangeWeaponPick(o) && o.toLv === 1))
-  assert.deepEqual(migrated.pendingDraft.options.slice(1), oldSnapshot.pendingDraft.options.slice(1))
-  oldSnapshot.pendingDraft.phase = 'floor_clear'
-  oldSnapshot.pendingDraft.floor = 2
-  oldSnapshot.pendingDraft.drawsLeft = 1
-  oldSnapshot.build.paidMechaBonus = true
-  const oldReward = RogueTowerRun.fromSnapshot(oldSnapshot)
-  const restoredOrange = oldReward.pendingDraft.options[0]
-  assert.equal(restoredOrange.toLv, 1)
-  assert.equal(restoredOrange.rarity, 'legend')
-  assert.match(restoredOrange.badge, /Lv1起步/)
-  assert.equal(oldReward.pickDraftOption(0).picked, undefined, 'saved paid flags cannot grant a weapon')
-  oldReward.pickDraftOption(0, true)
-  assert.equal(oldReward.build.weaponLvOf('RW_PLASMA'), 1)
-  const legacy = RogueBuild.fromSnapshot({ weaponId: 'RW_VACUUM', weaponLv: 4, weaponEvo: false, skills: {}, bases: {}, inf: {} })
-  assert.deepEqual(legacy.weaponIds(), ['RW_VACUUM'])
-  assert.equal(legacy.weaponLv, 4)
-
-  // In-floor: the floor shares the tower build — switching follows, charge level applies at once
-  const rr = new RogueTowerRun(31)
-  rr.startOpeningDraft()
-  rr.pickDraftOption(0)
-  rr.pickDraftOption(0)
-  const held = rr.build.weaponId
-  const extra = rr.build.unownedWeapons()[0].id
-  rr.build.applyOption({ kind: 'weapon_pick', id: extra })
-  const spec = rr.currentFloorSpec()
-  const s = new GameSession({ levelId: spec.level.id, seed: 3, ranked: true, rogueSpec: spec, rogueBuild: rr.build })
-  assert.equal(s.toolDef().id, held)
-  const rate0 = s.toolDef().rateUPerSec
-  rr.build.chargeUp(rogueChargeBaseReq(1))
-  assert.ok(s.toolDef().rateUPerSec > rate0, 'charge level-up raises the held weapon power mid-floor')
-  s.rogue.weaponCd = 0.8
-  assert.equal(s.switchRogueWeapon(extra), true)
-  assert.equal(s.toolDef().id, extra)
-  assert.ok(s.tools.switchTimer > 0)
-  assert.equal(s.rogue.weaponCd, 0.8, 'weapon switch keeps the remaining cooldown')
-  assert.equal(s.switchRogueWeapon('RW_NOT_OWNED'), false)
-  const restored = GameSession.fromSnapshot(JSON.parse(JSON.stringify(s.snapshot())))
-  assert.equal(restored.toolDef().id, extra, 'held weapon survives save/restore')
-  assert.equal(restored.rogue.build.chargeLv, rr.build.chargeLv)
-}
-
 // After a switch, all six weapons resume their firing behavior once the delay expires.
 for (const w of ROGUE_WEAPONS) {
   const b = new RogueBuild()
   b.weaponId = w.id === 'RW_INCIN' ? 'RW_VACUUM' : 'RW_INCIN'
-  b.applyOption(b.newWeaponOption(w))
+  addWeapon(b, w.id)
   const spec = rogueFloorSpec(1, 31)
   const s = new GameSession({ levelId: spec.level.id, seed: 3, ranked: true, rogueSpec: spec, rogueBuild: b })
   assert.equal(s.switchRogueWeapon(w.id), true)
@@ -488,168 +545,12 @@ for (const w of ROGUE_WEAPONS) {
   }
 }
 
-// 11. Floor-1 tip explains the charge bar (never the main-mode shop)
-{
-  const rr = new RogueTowerRun(808)
-  rr.startOpeningDraft()
-  rr.pickDraftOption(0)
-  rr.pickDraftOption(0)
-  const spec = rr.currentFloorSpec()
-  const s = new GameSession({ levelId: spec.level.id, seed: 4, ranked: true, rogueSpec: spec, rogueBuild: rr.build })
-  if (s.tutorial) {
-    s.stats.removedTicks = 1
-    s.eco.balance = 0
-    const tip = s.tutorial.update(true) || ''
-    assert.ok(!/商店/.test(tip), 'no main-mode shop hint in the tower')
-    assert.match(tip, /充能/)
-    s.eco.balance = 40
-    assert.ok(!/充能/.test(s.tutorial.update(true) || ''), 'tip hides once coins start flowing')
-  }
-}
-
-// 12. Review fixes (1.0.12): pointless refresh blocked, Boss guarantee never empty, needle tips win over the charge tip
-{
-  const rr = new RogueTowerRun(4040)
-  rr.startOpeningDraft()
-  rr.pickDraftOption(0)
-  rr.pickDraftOption(0)
-  rr.onFloorClear(60, 0)
-  assert.equal(rr.draftRerollUseful(), true, 'normal pool → refresh useful')
-  const b = rr.build
-  for (const w of ROGUE_WEAPONS) b.applyOption({ kind: 'weapon_pick', id: w.id })
-  for (const id of b.weaponIds()) { b.weapons[id].lv = ROGUE_MAX_LV; b.weapons[id].evo = true }
-  for (const x of ROGUE_SKILLS) b.skills[x.id] = ROGUE_MAX_LV
-  for (const x of ROGUE_BASES) b.bases[x.id] = ROGUE_MAX_LV
-  assert.equal(rr.draftRerollUseful(), false, 'everything maxed → refresh would return the same cards')
-  assert.equal(rr.rerollDraft(), false)
-  // Boss guarantee falls back to an infinite breakthrough
-  const boss = b.makeGrowthOptions(20, 3, true)
-  assert.ok(boss[0].badge.startsWith('👑 Boss 保底') && boss[0].kind === 'infinite')
-
-  // Floor-1 charge tip never hides the needle instructions
-  const r2 = new RogueTowerRun(808)
-  r2.startOpeningDraft()
-  r2.pickDraftOption(0)
-  r2.pickDraftOption(0)
-  const spec = r2.currentFloorSpec()
-  const s = new GameSession({ levelId: spec.level.id, seed: 4, ranked: true, rogueSpec: spec, rogueBuild: r2.build })
-  if (s.tutorial) {
-    s.stats.removedTicks = 1
-    s.eco.balance = 0
-    s.needle.state = 'exposed'
-    assert.ok(!/充能/.test(s.tutorial.update(true) || ''), 'exposed needle tip wins')
-    s.needle.state = 'picked'
-    assert.match(s.tutorial.update(true) || '', /金针/)
-  }
-}
-
-// Every level and restored hand uses the same ability tier, including an equipped weapon's key.
-{
-  const tiers = {
-    rare: 'RS_HASTE RS_WIDE RS_SCORCH RS_CHAIN RB_DETECTOR RB_SPRINT RB_STAMINA RB_JETPACK',
-    epic: 'RS_PIERCE RS_VOLT RS_MAGNET RS_BEAST RS_SPLIT RB_ANCHOR RB_AURA RB_CRATE RB_TIME',
-    legend: 'RS_DUAL RS_FUSION RS_STORM RB_NEEDLE_EYE RB_MIDAS',
-  }
-  const seen = new Set()
-  for (const [rarity, ids] of Object.entries(tiers)) for (const id of ids.split(' ')) {
-    seen.add(id)
-    const b = new RogueBuild()
-    for (const w of ROGUE_WEAPONS) b.applyOption({ kind: 'weapon_pick', id: w.id })
-    for (let lv = 1; lv <= 6; lv++) {
-      const card = b.growthPool(6).find(e => e.opt.id === id).opt
-      assert.equal(card.toLv, lv, id)
-      assert.equal(card.rarity, rarity, id)
-      assert.equal(isOrangeWeaponPick(card), false)
-      const restored = normalizeRogueDraft({ options: [{ ...card, rarity: 'common' }] }).options[0]
-      assert.equal(restored.rarity, rarity)
-      assert.equal(restored.badge, card.badge)
-      if (ROGUE_WEAPONS.some(w => w.evoSkill === id)) assert.match(card.badge, /超武钥匙/)
-      b.applyOption(card)
-    }
-  }
-  assert.deepEqual(seen, new Set([...ROGUE_SKILLS, ...ROGUE_BASES].map(c => c.id)))
-}
-
-// Orange weapons enter the growth pool after floor 1, and their natural upgrade weights
-// stay 25% lower for both held and backup weapons across every level and charge bonus.
-{
-  const b = new RogueBuild()
-  for (let seed = 1; seed <= 128; seed++) {
-    const opts = b.makeWeaponPickOptions(seed)
-    assert.equal(new Set(opts.map(o => o.id)).size, 3)
-    assert.ok(opts.every(o => !isOrangeWeapon(o.id) && o.toLv === 1))
-  }
-  b.weaponId = 'RW_INCIN'
-  const gold = new Set()
-  for (let seed = 1; seed <= 512; seed++) {
-    for (const o of b.makeGrowthOptions(2, seed)) if (isOrangeWeaponPick(o)) {
-      assert.equal(o.toLv, 1)
-      assert.equal(o.rarity, 'legend')
-      gold.add(o.id)
-    }
-  }
-  assert.deepEqual(gold, new Set(['RW_PLASMA', 'RW_VACUUM']))
-  for (const id of gold) b.applyOption({ kind: 'weapon_pick', id })
-  for (const id of gold) for (const charge of [1, 12]) for (let lv = 1; lv < 6; lv++) {
-    b.chargeLv = charge
-    for (const wid of b.weaponIds()) b.weapons[wid].lv = lv
-    const weight = wid => b.growthPool(6).find(e => e.opt.id === wid).w
-    b.switchWeapon('RW_INCIN')
-    const regularHeld = weight('RW_INCIN'), orangeBackup = weight(id)
-    b.switchWeapon(id)
-    assert.equal(weight(id), regularHeld * 0.75)
-    assert.equal(orangeBackup, weight('RW_INCIN') * 0.75)
-    assert.equal(b.weaponLevelOption(id).rarity, 'legend')
-  }
-}
-
-// Third refresh and Boss guarantee can both land in the same hand. A key, an unowned
-// orange or a max-level evolution cannot occupy the orange-upgrade guarantee.
-for (const boss of [false, true]) for (const mode of ['held', 'backup', 'heldMax', 'allMax', 'none']) {
-  for (let seed = 201; seed <= 300; seed++) {
-    const rr = new RogueTowerRun(seed)
-    const b = rr.build
-    b.weaponId = 'RW_INCIN'
-    if (mode !== 'none') {
-      for (const id of ['RW_VACUUM', 'RW_PLASMA']) b.applyOption({ kind: 'weapon_pick', id })
-      if (mode !== 'backup') b.switchWeapon('RW_PLASMA')
-      if (mode === 'heldMax' || mode === 'allMax') { b.weapons.RW_PLASMA.lv = 6; b.skills.RS_MAGNET = 1 }
-      if (mode === 'allMax') b.weapons.RW_VACUUM.lv = 6
-    }
-    rr.floor = boss ? 5 : 3
-    rr.onFloorClear(60, 0)
-    rr.rerollDraft()
-    rr.rerollDraft(true)
-    const reloaded = RogueTowerRun.fromSnapshot(rr.snapshot())
-    assert.equal(reloaded.rerollDraft(true), true)
-    const opts = reloaded.pendingDraft.options
-    const target = mode === 'held' ? 'RW_PLASMA' : mode === 'backup' || mode === 'heldMax' ? 'RW_VACUUM' : undefined
-    assert.equal(reloaded.build.orangeUpgradeTarget(), target)
-    assert.equal(new Set(opts.map(o => o.id)).size, 3)
-    if (target) {
-      const o = opts.find(o => o.id === target && o.kind === 'weapon_up')
-      assert.ok(o && o.badge.includes('第3刷保底'))
-    } else assert.ok(opts.every(o => !o.badge.includes('第3刷保底')))
-    if (boss) assert.ok(RogueBuild.isPremium(opts[0]) && opts[0].badge.includes('Boss 保底'))
-    assert.deepEqual(RogueTowerRun.fromSnapshot(reloaded.snapshot()).pendingDraft, reloaded.snapshot().pendingDraft)
-    assert.equal(reloaded.rerollDraft(true), false)
-
-    // Saves made after 5 refreshes under the old rules get their third-refresh reward on migration.
-    const old = rr.snapshot()
-    delete old.pendingDraft.rerollsUsed
-    old.pendingDraft.adRerollsUsed = 5
-    const legacy = RogueTowerRun.fromSnapshot(old)
-    assert.equal(legacy.rerollsLeft(), 0)
-    if (target) assert.ok(legacy.pendingDraft.options.some(o => o.kind === 'weapon_up' && o.id === target))
-  }
-}
-
 // The live projectile keeps its firing weapon's fuse, blast and evolution after switching.
 {
   const spec = rogueFloorSpec(4, 31)
   const b = new RogueBuild()
   b.weaponId = 'RW_PLASMA'
-  b.applyOption({ kind: 'weapon_pick', id: 'RW_VACUUM' })
+  addWeapon(b, 'RW_VACUUM')
   const s = new GameSession({ levelId: spec.level.id, seed: 31, rogueSpec: spec, rogueBuild: b })
   let oldCadence = Infinity, oldBlast = 0, oldRange = 0, oldWind = 0
   for (let lv = 1; lv <= 6; lv++) {
@@ -686,4 +587,4 @@ for (const boss of [false, true]) for (const mode of ['held', 'backup', 'heldMax
   assert.deepEqual(standard, [140, 160, 110], 'classic mecha retains its original bonus shot')
 }
 
-console.log('PASS 无尽海草塔 (Rogue Tower): 6 weapons (all ownable, switchable) (incl. 1-3s delayed laser), 12 skills, 10 base cards, 6 levels + EVO, moving hay/needle, boss shell, dual needle & persistence')
+console.log('PASS 无尽海草塔 (Rogue Tower): 火柴起步 + 三步火种补给, 宝箱神装 (pity, video unlock), 升级面板 (price, free upgrades, evolution), legacy migration, 6 weapons, floors & persistence')
