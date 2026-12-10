@@ -1,4 +1,4 @@
-import { DOUYIN_REWARDED_AD_UNIT_ID, IS_DOUYIN } from './platform'
+import { DOUYIN_REWARDED_AD_UNIT_ID, IS_DOUYIN, TAPTAP_RULES } from './platform'
 
 export type AdPlacement =
   | 'coin-support'
@@ -256,10 +256,12 @@ function validateAdRewardQuantity(rewardCode: AdPlacement, quantity: number) {
   if (rewardCode === endlessRevive && quantity !== 60 && quantity !== 45) {
     throw Error('Invalid endless revive duration')
   }
-  if (rewardCode === mechaTrial && quantity !== 60) {
+  // 抖音版（TAPTAP_RULES）：这两个广告位改为「广告武器礼包」，看完本局永久拥有 1 件，quantity 固定为 1。
+  const weaponQty = TAPTAP_RULES ? 1 : 60
+  if (rewardCode === mechaTrial && quantity !== weaponQty) {
     throw Error('Invalid mecha trial duration')
   }
-  if (rewardCode === stormTrial && quantity !== 60) {
+  if (rewardCode === stormTrial && quantity !== weaponQty) {
     throw Error('Invalid storm trial duration')
   }
   if (rewardCode === rogueFireSupply && (quantity < 2 || quantity > 4)) {
