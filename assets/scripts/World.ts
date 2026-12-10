@@ -736,9 +736,10 @@ export class World {
     for (const e of events) {
       switch (e.type) {
         case 'HayRemoved': {
-          const isFire = e.fx === 'fire'
+          // 烈焰龙卷（TAPTAP_RULES 下 fx 为 'tornado'，A-53）照 TapTap 按火焰表现：火花 + 焦痕（LUA/app/Game.lua:1450-1452）。
+          const isFire = e.fx === 'fire' || e.fx === 'tornado'
           const isWind = e.fx === 'wind'
-          const blueFlame = isFire && Boolean(run.toolDef().mechaSkin)
+          const blueFlame = e.fx === 'fire' && Boolean(run.toolDef().mechaSkin)
           this.props.burstHay(e.x, e.y, e.z, e.nx || 0, e.ny || 1, e.nz || 0, isFire, this.mobile || this.lowQuality, blueFlame || isWind)
           if (isFire) {
             if (scorchCount < maxScorchPerFrame) {

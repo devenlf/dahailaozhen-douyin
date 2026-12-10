@@ -965,7 +965,8 @@ export class GameSession {
       if (src === 'animal' || src === 'blast' || src === 'stampede') {
         this.stats.byAnimals += removed
         if (!this.plasmaBlasting) this.stats.animalTicks = (this.stats.animalTicks || 0) + removed
-      } else if (src === 'fire') {
+      } else if (src === 'fire' || src === 'tornado') {
+        // 'tornado' 只在 TAPTAP_RULES 下出现（A-53）：烈焰龙卷仍计入称号「用火烧掉」统计，与原 233 一致。
         this.stats.fireTicks = (this.stats.fireTicks || 0) + removed
       }
     }
