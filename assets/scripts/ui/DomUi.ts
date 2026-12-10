@@ -3034,7 +3034,13 @@ export class DomUi {
 
     // Special mode top-left status (only touch DOM when changed)
     let modeHtml = ''
-    if (run.escape) {
+    if (run.escape && TAPTAP_RULES) {
+      // 抖音版定位器：信号格 + 文案，颜色随信号格（照 LUA/app/Hud.lua:1526-1533），不显示精确米数。
+      const det = run.escape.detector
+      const band = det ? Math.max(1, Math.min(4, Math.floor(det.band))) : 0
+      const detCol = ['#beb4a0', '#e6d278', '#ffaa50', '#ff6e50'][band - 1]
+      modeHtml = `<div class="hay-glass" style="padding:4px 8px;color:#e8c474;font-weight:700;">零件 ${esc(run.escape.progressText())}${det ? `<br><span style="color:${detCol};font-size:11px;">📡 ${'●'.repeat(band)}${'○'.repeat(4 - band)}&nbsp;&nbsp;${esc(det.text)}</span>` : ''}</div>`
+    } else if (run.escape) {
       const loc = run.escape.locatorSignal()
       modeHtml = `<div class="hay-glass" style="padding:4px 8px;color:#e8c474;font-weight:700;">零件 ${run.escape.progressText()}${loc ? `<br><span style="color:#cec0a2;font-size:10.5px;">📡 ${loc.label} ${loc.dist.toFixed(1)}m</span>` : ''}</div>`
     } else if (run.siege) {
@@ -3266,8 +3272,8 @@ export class DomUi {
     // Crosshair & Interaction Prompt
     const ik = run.interactionKind()
     const hasAim = Boolean(ik || run.aim)
-    // A-19：抖音版 M04 声呐 5 米内准星换成绿色锁定环（Hud.lua:1482-1485）
-    const lockRing = TAPTAP_RULES && run.detector?.ring ? run.detector.ring : 0
+    // A-19 / A-30：抖音版 M04 声呐、脱离草场「近距锁定」时准星换成绿色锁定环（Hud.lua:1482-1485）
+    const lockRing = !TAPTAP_RULES ? 0 : run.escape ? run.escape.detector?.ring || 0 : run.detector?.ring || 0
     const ringCol = lockRing ? 'rgb(158,246,157)' : ik ? '#ffe082' : hasAim ? 'rgba(232,196,116,0.65)' : 'transparent'
     if (ringCol !== R.lastRingCol) {
       R.lastRingCol = ringCol
