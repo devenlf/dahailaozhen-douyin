@@ -589,9 +589,40 @@ function createMonsterParts(root: Node, mats: Record<string, Material>, ownedMes
     warnMarks.push(m)
   }
 
+  // 抖音版（TapTap 规则）移针提示：地面轨迹 + 新针位亮光（StrawMonsterView.lua:156-166）。
+  // 只有 TapTapMonsterController 有 trail；第一次移针时才建节点，233 规则下不创建。
+  let trailMarks: Node[] | null = null
+  let needleGlint: Node | null = null
+  const updateTrail = (run: GameSession) => {
+    const trail = (run.monster as { trail?: { from: { x: number; z: number }; to: { x: number; z: number }; left: number } | null }).trail
+    if (trail && !trailMarks) {
+      trailMarks = []
+      for (let i = 0; i < 12; i++) {
+        const t = attachMesh(root, 'NeedleGroundTrail', sphereMesh, mats.glint).node
+        t.setScale(0.12, 0.12, 0.12)
+        trailMarks.push(t)
+      }
+      needleGlint = attachMesh(root, 'NeedleMoveGlint', sphereMesh, mats.glint).node
+      needleGlint.setScale(0.22, 0.22, 0.22)
+    }
+    if (!trailMarks) return
+    for (let i = 0; i < trailMarks.length; i++) {
+      const node = trailMarks[i]
+      node.active = Boolean(trail && trail.left > 1.4)
+      if (node.active) {
+        const k = (i + 1) / trailMarks.length
+        const x = trail!.from.x + (trail!.to.x - trail!.from.x) * k, z = trail!.from.z + (trail!.to.z - trail!.from.z) * k
+        node.setPosition(x, run.grid.supportY(x, 3, z) + 0.12, -z)
+      }
+    }
+    needleGlint!.active = Boolean(trail)
+    if (trail) needleGlint!.setPosition(trail.to.x, run.grid.supportY(trail.to.x, 3, trail.to.z) + 0.2, -trail.to.z)
+  }
+
   return {
     update(run: GameSession, time: number) {
       const m = run.monster!
+      updateTrail(run)
       const awake = m.phase !== 'grace'
       const defeated = m.phase === 'defeated'
       const blink = time % 4.6 > 4.4 ? 0.15 : 1

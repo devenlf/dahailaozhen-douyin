@@ -26,6 +26,7 @@ import { RogueBuild, ROGUE_FIRE_MAX_TIER, ROGUE_REVIVE_SEC, ROGUE_TICKETS_ON_WEA
 import { ROGUE_AFFIX_META, RogueTowerRun, type RogueTowerRunSnapshot } from './game/rogue_tower'
 import { GameSession } from './game/session'
 import { dailyDateKey, dailySpec } from './game/storm_season'
+import { tapTapMonsterToast } from './game/taptap_monster'
 import type { PlayerInput } from './game/systems'
 import { Sfx, type SfxName } from './Sfx'
 import { DomUi, type GameSettings, type UiPage, type WorldProjectedTag } from './ui/DomUi'
@@ -2692,6 +2693,9 @@ export class Boot extends Component {
         }
         let godDrop: RogueWeaponId | null = null
         for (const ev of events) {
+          // 抖音版（TapTap 规则）稻草怪提示照搬 TapTap 文案；233 规则下返回 null，走原来的分支。
+          const monsterTip = tapTapMonsterToast(ev)
+          if (monsterTip) { this.showToast(monsterTip, 3.0); continue }
           if (ev.type === 'Shout') {
             this.shouts.push({
               id: this.shoutSeq++,

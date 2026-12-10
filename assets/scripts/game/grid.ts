@@ -28,6 +28,17 @@ export interface GridProvenance {
   readonly original?: number
 }
 
+/**
+ * 稻草怪的独立质量（对应 TapTap hay/grid.lua 的 mass，只在 TAPTAP_RULES 下由 TapTapMonsterController 挂上）：
+ * 画面密度 D 只是质量的投影。挂上后 removeSphere 把排好序的候选格交给 removeCandidates 结算，
+ * sumInSphere（露针判定）按真实质量累加。
+ */
+export interface GridMass {
+  /** ids / d2 是候选格的网格下标与距离平方，order 是按距离、下标排好的候选序号。 */
+  removeCandidates(ids: Int32Array, d2: Float64Array, order: Int32Array, budget: number): { removed: number; reach: number; reward: number }
+  amountAt(id: number): number
+}
+
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 let rleScratch = new Uint8Array(65536)
 const b64Chunk = new Uint16Array(4096)
@@ -112,6 +123,8 @@ export class GrassGrid {
   initialTicks = 0
   /** 特殊关来源记账（只在 TAPTAP_RULES 下由围攻 / 救灾 / 稻草怪挂上），见 GridProvenance。 */
   provenance: GridProvenance | null = null
+  /** 稻草怪质量（只在 TAPTAP_RULES 下挂上），见 GridMass。 */
+  mass: GridMass | null = null
 
   constructor(layout: GridLayout = HAY_CFG.grid) {
     this.nx = layout.nx
@@ -513,6 +526,8 @@ export class GrassGrid {
     for (let n = 0; n < candCount; n++) sphOrd[n] = n
     const ordView = sphOrd.subarray(0, candCount)
     ordView.sort((a, b) => sphD2[a] - sphD2[b] || sphIds[a] - sphIds[b])
+    // 稻草怪：身体 / 地面按独立质量结算（TapTap hay/grid.lua:358）。
+    if (this.mass) return this.mass.removeCandidates(sphIds, sphD2, ordView, budgetTicks)
 
     let left = Math.floor(budgetTicks)
     let removed = 0
@@ -679,7 +694,8 @@ export class GrassGrid {
         for (let i = Math.max(0, i0); i <= Math.min(this.nx - 1, i1); i++) {
           const x = this.x0 + (i + 0.5) * this.cs
           if ((x - cx) ** 2 + (y - cy) ** 2 + (z - cz) ** 2 <= r2) {
-            sum += this.D[this.idx(i, j, k)]
+            // 稻草怪按真实质量统计（TapTap hay/grid.lua:551-554）。
+            sum += this.mass ? this.mass.amountAt(this.idx(i, j, k)) : this.D[this.idx(i, j, k)]
           }
         }
       }
