@@ -8,6 +8,7 @@ import type { RayHit } from './grid'
 import { deriveSeed, RNG } from './rng'
 import type { GameSession } from './session'
 import type { EconomySnapshot, PlayerInput } from './systems'
+import { TAPTAP_RULES } from '../platform'
 
 // ==================== Step-by-Step Guide (barn_test) ====================
 export interface GuideCardView {
@@ -316,15 +317,62 @@ export class Guide {
 }
 
 // ==================== 1-Line Tutorial Tips (Main Levels) ====================
+/** 抖音版（TAPTAP_RULES）一行提示：照 TapTap game/tutorial.lua:6-32。 */
+interface TutorialTipDef {
+  id: string
+  text: string
+  when?: (s: GameSession) => boolean
+  until?: (s: GameSession) => boolean
+  minSec?: number
+  maxSec?: number
+}
+
+// tutorial.lua:6-17 主线 7 步（注意先买「一拾五根」再买火柴）
+const TAPTAP_TUTORIAL_STEPS: TutorialTipDef[] = [
+  { id: 'enter', text: '你的针掉进了这堆干草里。找到它！', until: s => s.stats.swings > 0 || s.stats.removedTicks > 0, minSec: 3 },
+  { id: 'firstClear', text: '对准草堆，按住清理键把草拨开', until: s => s.stats.removedTicks >= 16 * 4 },
+  { id: 'firstCoin', text: '清草会露出金币，靠近就能自动拾取', until: s => s.stats.firstCoinAt !== undefined },
+  {
+    id: 'buyHand', text: '金币够了！打开商店买「一拾五根」，一把抓五根',
+    when: s => s.eco.canBuy('H01') || s.eco.owned('H01'), until: s => s.eco.owned('H01') || s.eco.owned('T01'),
+  },
+  {
+    id: 'buyMatch', text: '金币够了！打开商店买一盒火柴，火烧比手拔快得多',
+    when: s => s.eco.canBuy('T01') || s.eco.owned('T01'), until: s => s.eco.owned('T01'),
+  },
+  { id: 'useMatch', text: '火柴能烧出更大的缺口，继续攒钱买打火机', until: s => s.stats.removedTicks >= 16 * 400, maxSec: 8 },
+  { id: 'lighter', text: '打火机可以按住连续喷火', when: s => s.eco.owned('T02'), maxSec: 6 },
+]
+
+// tutorial.lua:20-32 情境提示：主线走完（或在等前置条件）时按条件各弹一次
+const TAPTAP_TUTORIAL_TIPS: TutorialTipDef[] = [
+  { id: 'cannon', text: '动物大炮已就绪：按 Q（手机点「大炮」）把动物射进草堆', when: s => s.eco.owned('A01'), until: s => (s.stats.shots || 0) > 0, maxSec: 10 },
+  { id: 'crate', text: '挖到箱子了！对准它按清理键砸开，里面有金币和强化', when: s => s.aimCrate !== null, until: s => (s.stats.cratesOpened || 0) > 0, maxSec: 8 },
+  {
+    id: 'pickup', text: '道具装在气泡里：对准气泡按拾取（或直接走过去）才会生效',
+    when: s => s.crates.pickups.length > 0 && s.crates.pickupReady(s.crates.pickups[0]), until: s => (s.stats.pickups || 0) > 0, maxSec: 8,
+  },
+  { id: 'charge', text: '按住 Shift 冲锋（手机把摇杆推到底），注意体力', when: s => s.eco.owned('C01'), until: s => s.player.charging, maxSec: 8 },
+  { id: 'jetpack', text: '跳起来后按住跳跃键，喷气背包就会点火', when: s => s.eco.owned('J02'), until: s => s.player.jetting, maxSec: 8 },
+  { id: 'detector', text: '金属探测器：越靠近针，信号格越满', when: s => s.detector !== null, maxSec: 6 },
+]
+
+/** tutorial.lua:34：一条提示最多挂 15 秒（没写 maxSec 的也一样）。 */
+const TAPTAP_TUTORIAL_MAX_SEC = 15
+
 export class Tutorial {
   enabled = true
   private readonly done = new Set<string>()
+  /** 抖音版：当前显示的提示和已显示时长（tutorial.lua:46），不存档。 */
+  private current: TutorialTipDef | null = null
+  private timer = 0
 
   constructor(private readonly s: GameSession, doneList?: string[]) {
     for (const id of doneList || []) this.done.add(id)
   }
 
-  update(mobile: boolean): string | null {
+  update(mobile: boolean, dt = 0): string | null {
+    if (TAPTAP_RULES) return this.updateTapTap(dt)
     if (!this.enabled || this.s.state !== 'playing') return null
     if (!this.done.has('t_move')) {
       if (this.s.stats.removedTicks > 0) this.done.add('t_move')
@@ -354,6 +402,64 @@ export class Tutorial {
     }
     if (this.s.needle.state === 'picked') {
       return '已拿到金针！跟着金色光柱送回入口展示台'
+    }
+    return null
+  }
+
+  /** A-14：抖音版照 tutorial.lua:76-112。每条最多 15 秒，挂过就算看过；针露出后不再出新手提示（只留送针方位）。 */
+  private updateTapTap(dt: number): string | null {
+    if (!this.enabled) { this.current = null; return null }
+    const s = this.s
+    if (s.rogue) { this.current = null; return this.rogueTipTapTap() }
+    if (s.needle.state !== 'buried') return null
+    if (this.current) {
+      const st = this.current
+      this.timer += dt
+      const fin = (st.until !== undefined && st.until(s) && this.timer >= (st.minSec || 0)) ||
+        this.timer >= (st.maxSec || TAPTAP_TUTORIAL_MAX_SEC)
+      if (fin) { this.done.add(st.id); this.current = null }
+    }
+    if (!this.current) {
+      for (const st of TAPTAP_TUTORIAL_STEPS) {
+        if (this.done.has(st.id)) continue
+        if (st.until && st.until(s) && !st.maxSec) {
+          this.done.add(st.id) // 已经自己做到了，跳过
+        } else if (!st.when || st.when(s)) {
+          this.current = st
+          this.timer = 0
+          break
+        } else {
+          break // 等待前置条件
+        }
+      }
+      if (!this.current) {
+        for (const st of TAPTAP_TUTORIAL_TIPS) {
+          if (this.done.has(st.id) || !st.when!(s)) continue
+          if (st.until && st.until(s)) this.done.add(st.id)
+          else { this.current = st; this.timer = 0; break }
+        }
+      }
+    }
+    return this.current ? this.current.text : null
+  }
+
+  /** tutorial.lua:50-74：无尽海草塔的一行提示，指向左上角「升级」面板；针露出 / 拿在手上时不出提示。 */
+  private rogueTipTapTap(): string | null {
+    const s = this.s, rt = s.rogue!
+    if (s.state !== 'playing') return null
+    if (!this.done.has('t_move')) {
+      if (s.stats.removedTicks > 0) this.done.add('t_move')
+      else return '对准草堆，按住清理键把草拨开'
+    }
+    if (s.needle.state !== 'buried') return null
+    const build = rt.build
+    if (!this.done.has('t_rogue_supply') && build.nextFireTier() && build.usesStarterTool()) {
+      if (s.stats.removedTicks > 0 && s.playTime >= 6) this.done.add('t_rogue_supply')
+      else return '火柴太弱？点左上角「升级」看 1 次视频，直接领喷火神器！'
+    }
+    if (!this.done.has('t_rogue_upgrade') && rt.spec.floor <= 1 && s.stats.removedTicks > 0) {
+      if (build.upgradesBought > 0 || build.freeTickets > 0) this.done.add('t_rogue_upgrade')
+      else if (build.hasAffordableUpgrade(rt.spec.floor, s.eco.balance)) return '金币够升级了！点左上角「升级」强化属性，宝箱还可能开出神装'
     }
     return null
   }

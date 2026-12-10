@@ -5,6 +5,7 @@ import {
 } from './config'
 import { GrassGrid } from './grid'
 import { deriveSeed, RNG, rollSeed } from './rng'
+import { TAPTAP_RULES } from '../platform'
 
 // ==================== Economy ====================
 export interface EconomySnapshot {
@@ -257,6 +258,7 @@ export class Tools {
   }
 
   update(dt: number, fireHeld: boolean, firePressed: boolean, hasTarget: boolean): number {
+    if (TAPTAP_RULES) return this.updateTapTap(dt, fireHeld, firePressed, hasTarget)
     this.sync()
     this.swing = false
     this.firing = false
@@ -288,6 +290,44 @@ export class Tools {
       return 0
     }
   }
+
+  /**
+   * A-27：抖音版照 TapTap game/tools.lua:82-109。切换过渡那一步不出力；冷却累加保留余量（不截断到 0），
+   * 节奏工具的出力与连续工具一样按 floor + 小数进位累计。
+   */
+  private updateTapTap(dt: number, fireHeld: boolean, firePressed: boolean, hasTarget: boolean): number {
+    this.sync()
+    const d = this.def()
+    this.swing = false
+    this.firing = false
+    if (this.switchTimer > 0) {
+      this.switchTimer -= dt
+      return 0
+    }
+    if (this.cooldown > 0) this.cooldown -= dt
+    let budgetU = 0
+    if (d.cadence !== null) {
+      if ((fireHeld || firePressed) && this.cooldown <= 0) {
+        this.cooldown += d.cadence
+        if (this.cooldown < 0) this.cooldown = d.cadence
+        this.swing = true
+        this.firing = d.fire // 只给表现层（火柴点火的特效），出力不读它
+        if (hasTarget) budgetU = d.rateUPerSec * d.cadence
+      }
+    } else if (fireHeld) {
+      this.firing = true
+      if (hasTarget) budgetU = d.rateUPerSec * dt
+    }
+    if (!hasTarget) {
+      this.carry = 0
+      return 0
+    }
+    if (budgetU <= 0) return 0
+    const f = budgetU * HAY_CFG.densityMax * this.multiplier + this.carry
+    const ticks = Math.floor(f)
+    this.carry = f - ticks
+    return ticks
+  }
 }
 
 // ==================== Loot ====================
@@ -299,6 +339,8 @@ export interface CoinGroup {
   y: number
   z: number
   bornAt: number
+  /** 抖音版（TAPTAP_RULES）：连续离玩家超过 autoCollectFarM 的累计秒数（loot.lua:133）；旧存档缺省按 0。 */
+  farTime?: number
 }
 
 export interface LootSnapshot {
@@ -367,7 +409,9 @@ export class Loot {
     for (const nb of this.cfg.newbie) {
       if (!this.newbieDone.has(nb.id) && this.removedTicks >= nb.atU * dmax) {
         this.newbieDone.add(nb.id)
-        this.spawn('NB_' + nb.id, nb.amount * this.coinMul, sx, sy, sz, now, true)
+        // A-20：抖音版照 loot.lua:87-90，新手金币按原数发放，不乘倍率、不吃点石成金
+        if (TAPTAP_RULES) this.spawn('NB_' + nb.id, nb.amount, sx, sy, sz, now, false)
+        else this.spawn('NB_' + nb.id, nb.amount * this.coinMul, sx, sy, sz, now, true)
       }
     }
 
@@ -386,7 +430,8 @@ export class Loot {
       while (this.extraCount < targetExtra) {
         this.extraCount++
         if (rollSeed(this.seed, 'extra', this.extraCount) < this.cfg.extraChance) {
-          this.spawn(`E${++this.nextSeq}`, this.cfg.extraAmount * this.coinMul, sx, sy, sz, now, true)
+          // A-20：抖音版照 loot.lua:113，额外团只乘倍率，不吃点石成金
+          this.spawn(`E${++this.nextSeq}`, this.cfg.extraAmount * this.coinMul, sx, sy, sz, now, !TAPTAP_RULES)
         }
       }
     }
@@ -400,6 +445,23 @@ export class Loot {
   }
 
   update(dt: number, px: number, py: number, pz: number, magnetRadius: number, now: number) {
+    if (TAPTAP_RULES) {
+      // A-21：抖音版照 loot.lua:119-137。球心在脚 + 0.6 m，3D 距离 ≤ 吸附半径就吸；
+      // 离玩家超过 autoCollectFarM 连续累计 autoCollectSec 秒才自动到账；落下速度 6 m/s。
+      for (let i = this.coins.length - 1; i >= 0; i--) {
+        const c = this.coins[i]
+        const sy = this.grid.supportY(c.x, c.y + 0.01, c.z) + 0.02
+        if (sy < c.y - 0.001) c.y = Math.max(sy, c.y - 6 * dt)
+        const d = Math.hypot(c.x - px, c.y - (py + 0.6), c.z - pz)
+        if (d <= magnetRadius) {
+          this.collect(i, 'pickup')
+        } else {
+          c.farTime = d > this.cfg.autoCollectFarM ? (c.farTime || 0) + dt : 0
+          if (c.farTime >= this.cfg.autoCollectSec) this.collect(i, 'auto')
+        }
+      }
+      return
+    }
     const r2 = magnetRadius * magnetRadius
     const far2 = this.cfg.autoCollectFarM * this.cfg.autoCollectFarM
     for (let i = this.coins.length - 1; i >= 0; i--) {
@@ -464,12 +526,15 @@ export class Needle {
   constructor(private readonly grid: GrassGrid) {}
 
   coverMinY(): number {
+    // A-22：抖音版照 needle.lua:58，针所在单元及其上方的草
+    if (TAPTAP_RULES) return this.y - this.grid.cs * 0.5
     return Math.max(0.20, this.y - this.grid.cs * 0.45)
   }
 
   place(level: LevelConfig, seed: number) {
-    const rng = new RNG(deriveSeed(seed, 'needle'))
     const nz = level.needleZone || { x0: -8, x1: 8, z0: -5, z1: 5, minColumnH: 1.5, y0: 0.25, y1: 0.8 }
+    if (TAPTAP_RULES && this.placeTapTap(nz, seed)) return
+    const rng = new RNG(deriveSeed(seed, 'needle'))
     const cands: [number, number][] = []
     for (let k = 0; k < this.grid.nz; k++) {
       const z = this.grid.z0 + (k + 0.5) * this.grid.cs
@@ -498,18 +563,93 @@ export class Needle {
     this.state = 'buried'
   }
 
+  /**
+   * A-22：抖音版照 needle.lua:24-55 埋针。候选是草柱内中心高度在 [y0, y1] 的格子（不是连续高度），
+   * x、z 抖动 ±0.05，yaw 0–360°，pitch ±12°。没有候选时返回 false，退回原做法。
+   */
+  private placeTapTap(nz: NonNullable<LevelConfig['needleZone']>, seed: number): boolean {
+    const g = this.grid
+    const cands: [number, number, number][] = []
+    for (let k = 0; k < g.nz; k++) {
+      for (let i = 0; i < g.nx; i++) {
+        const h = g.colH[i + g.nx * k]
+        if (!h || h * g.cs < nz.minColumnH) continue
+        const [x, , z] = g.center(i, 0, k)
+        if (x < nz.x0 || x > nz.x1 || z < nz.z0 || z > nz.z1) continue
+        for (let j = 0; j < h; j++) {
+          const y = g.center(i, j, k)[1]
+          if (y >= nz.y0 && y <= nz.y1) cands.push([i, j, k])
+        }
+      }
+    }
+    if (cands.length === 0) return false
+    const r = new RNG(deriveSeed(seed, 'needle'))
+    const c = cands[r.nextU32() % cands.length] // = Lua r:int(1, #cands)（n = 1 时也消耗一次随机数）
+    const [x, y, z] = g.center(c[0], c[1], c[2])
+    this.x = x + r.range(-0.05, 0.05)
+    this.y = y
+    this.z = z + r.range(-0.05, 0.05)
+    this.yaw = r.range(0, 360)
+    this.pitch = r.range(-12, 12)
+    this.initialSum = g.sumInSphere(this.x, this.y, this.z, NEEDLE_CFG.revealRadius, this.coverMinY())
+    this.state = 'buried'
+    return true
+  }
+
   update(): 'exposed' | null {
     if (this.state !== 'buried') return null
     const cur = this.grid.sumInSphere(this.x, this.y, this.z, NEEDLE_CFG.revealRadius, this.coverMinY())
-    if (cur <= this.initialSum * NEEDLE_CFG.revealThreshold || cur <= HAY_CFG.solidMin) {
+    // A-22：抖音版照 needle.lua:65-72，剩余为 0 或少于初始的 10% 才露出
+    const exposed = TAPTAP_RULES
+      ? cur === 0 || cur < NEEDLE_CFG.revealThreshold * this.initialSum
+      : cur <= this.initialSum * NEEDLE_CFG.revealThreshold || cur <= HAY_CFG.solidMin
+    if (exposed) {
       this.state = 'exposed'
       return 'exposed'
     }
     return null
   }
 
+  /** needle.lua:76-100：准星射线与针线段的最近距离；返回 [距离, 沿射线距离, 最近点 x, y, z]。 */
+  rayDistance(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number): [number, number, number, number, number] {
+    const yr = (this.yaw * Math.PI) / 180, pr = (this.pitch * Math.PI) / 180
+    const ax = Math.sin(yr) * Math.cos(pr), ay = Math.sin(pr), az = Math.cos(yr) * Math.cos(pr)
+    const hl = NEEDLE_CFG.lengthM / 2
+    const px = this.x - ax * hl, py = this.y - ay * hl, pz = this.z - az * hl
+    const ux = ax * 2 * hl, uy = ay * 2 * hl, uz = az * 2 * hl
+    const wx = ox - px, wy = oy - py, wz = oz - pz
+    const a = dx * dx + dy * dy + dz * dz
+    const b = dx * ux + dy * uy + dz * uz
+    const c = ux * ux + uy * uy + uz * uz
+    const d = dx * wx + dy * wy + dz * wz
+    const e = ux * wx + uy * wy + uz * wz
+    const den = a * c - b * b
+    let t: number, s: number
+    if (den < 1e-12) {
+      t = 0
+      s = Math.max(0, Math.min(1, e / c))
+    } else {
+      s = Math.max(0, Math.min(1, (a * e - b * d) / den))
+      t = (b * s - d) / a
+    }
+    t = Math.max(0, t)
+    const qx = px + ux * s, qy = py + uy * s, qz = pz + uz * s
+    return [Math.hypot(ox + dx * t - qx, oy + dy * t - qy, oz + dz * t - qz), t, qx, qy, qz]
+  }
+
   canPick(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, pickRadius = 0.18): boolean {
     if (this.state !== 'exposed') return false
+    if (TAPTAP_RULES) {
+      // A-22：抖音版照 needle.lua:102-113，必须对准针、2.5 m 内、视线不被草挡
+      const [dist, , qx, qy, qz] = this.rayDistance(ox, oy, oz, dx, dy, dz)
+      if (dist > Math.max(pickRadius || 0, NEEDLE_CFG.pickRadiusMin)) return false
+      const ex = qx - ox, ey = qy - oy, ez = qz - oz
+      const range = Math.hypot(ex, ey, ez)
+      if (range > NEEDLE_CFG.pickupRange) return false
+      // hay/grid.lua:517-523 segmentClear：射线停在终点前 0.02 m，密度 > isoLevel（= solidMin）才算挡
+      if (range < 1e-6) return true
+      return this.grid.raycast(ox, oy, oz, ex / range, ey / range, ez / range, range - 0.02) === null
+    }
     const vx = this.x - ox, vy = this.y - oy, vz = this.z - oz
     const dist = Math.hypot(vx, vy, vz)
     if (dist > NEEDLE_CFG.pickupRange) return false

@@ -24,7 +24,7 @@ import { SkillTreeCanvas } from './SkillTreeCanvas'
 import { uiDocument, uiWindow } from './dom-env'
 import {
   AD_UNAVAILABLE_REWARD_TIP, AD_UNAVAILABLE_TIP, AGE_TIP, COPYRIGHT_LINE, HEALTH_NOTICE_TEXT, HEALTH_NOTICE_TITLE,
-  HOME_EYEBROW, IAP_ENABLED, SHOW_START_NOTICE,
+  HOME_EYEBROW, IAP_ENABLED, SHOW_START_NOTICE, TAPTAP_RULES,
 } from '../platform'
 import { TouchPadCanvas, type SafeInsets } from './TouchPadCanvas'
 
@@ -1076,6 +1076,7 @@ export class DomUi {
     lastBonusTop?: string
     lastBonusSub?: string
     lastRingCol?: string
+    lastRingSize?: number
     lastPromptStr?: string
     lastStamShow?: boolean
     lastStamW?: number
@@ -3115,12 +3116,14 @@ export class DomUi {
     }
 
     // Straw count & percent (dirty-checked)
-    if (state.settings.compactHud !== R.lastCompact) {
-      R.lastCompact = state.settings.compactHud
-      R.statusStraw!.style.display = state.settings.compactHud ? 'none' : 'inline'
+    // A-55：抖音版照 TapTap 实际 HUD（Hud.lua:1343-1351）：围攻收起草量；稻草怪标「地面草量」（只算地面草）
+    const hideStraw = state.settings.compactHud || (TAPTAP_RULES && Boolean(run.siege))
+    if (hideStraw !== R.lastCompact) {
+      R.lastCompact = hideStraw
+      R.statusStraw!.style.display = hideStraw ? 'none' : 'inline'
     }
-    if (!state.settings.compactHud) {
-      const strawTxt = `剩余 ${formatNumber(state.shownStraws)}`
+    if (!hideStraw) {
+      const strawTxt = `${TAPTAP_RULES && run.monster ? '地面草量' : '剩余'} ${formatNumber(state.shownStraws)}`
       if (strawTxt !== R.lastStrawStr) {
         R.lastStrawStr = strawTxt
         R.statusStraw!.textContent = strawTxt
@@ -3141,8 +3144,9 @@ export class DomUi {
     if (run.disaster) goal = run.disaster.guideText()
     else if (run.siege && run.countdown && run.countdown.elapsed <= run.siege.messageUntil) goal = run.siege.message
     else if (needleGoal) goal = needleGoal.text
-    else if (run.tutorial && !run.monster) {
-      goal = run.tutorial.update(mobile) || ''
+    else if (run.tutorial && !run.monster && !(TAPTAP_RULES && (run.siege || run.escape))) {
+      // A-14：抖音版提示按帧时长计时（tutorial.lua:83）；围攻 / 脱离草场不出新手提示（Game.lua:1896）
+      goal = run.tutorial.update(mobile, state.dt) || ''
     }
     if (goal !== R.lastGoalStr) {
       const wasVisible = Boolean(R.lastGoalStr)
@@ -3171,7 +3175,10 @@ export class DomUi {
       const d3 = b >= 3 ? lit : '#5c5244'
       const d4 = b >= 4 ? lit : '#5c5244'
       const tag = run.detector.label || '探测器'
-      const detHtml = `📡 <span style="color:${lit};font-weight:700;">${esc(tag)}</span> <span style="color:${d1};">●</span> <span style="color:${d2};">●</span> <span style="color:${d3};">●</span> <span style="color:${d4};">●</span> &nbsp;<span style="color:#e8c474;">${run.detector.dist.toFixed(1)}m</span>`
+      // A-19 / A-49：抖音版装了 M04 时整行显示声呐文字（方位 + 米数，Hud.lua:1525-1531）
+      const detHtml = TAPTAP_RULES && run.detector.text
+        ? `📡 <span style="color:${d1};">●</span> <span style="color:${d2};">●</span> <span style="color:${d3};">●</span> <span style="color:${d4};">●</span> &nbsp;<span style="color:${lit};font-weight:700;">${esc(run.detector.text)}</span>`
+        : `📡 <span style="color:${lit};font-weight:700;">${esc(tag)}</span> <span style="color:${d1};">●</span> <span style="color:${d2};">●</span> <span style="color:${d3};">●</span> <span style="color:${d4};">●</span> &nbsp;<span style="color:#e8c474;">${run.detector.dist.toFixed(1)}m</span>`
       if (detHtml !== R.lastDetHtml) {
         R.lastDetHtml = detHtml
         R.detPill!.innerHTML = detHtml
@@ -3259,10 +3266,18 @@ export class DomUi {
     // Crosshair & Interaction Prompt
     const ik = run.interactionKind()
     const hasAim = Boolean(ik || run.aim)
-    const ringCol = ik ? '#ffe082' : hasAim ? 'rgba(232,196,116,0.65)' : 'transparent'
+    // A-19：抖音版 M04 声呐 5 米内准星换成绿色锁定环（Hud.lua:1482-1485）
+    const lockRing = TAPTAP_RULES && run.detector?.ring ? run.detector.ring : 0
+    const ringCol = lockRing ? 'rgb(158,246,157)' : ik ? '#ffe082' : hasAim ? 'rgba(232,196,116,0.65)' : 'transparent'
     if (ringCol !== R.lastRingCol) {
       R.lastRingCol = ringCol
       R.ring!.style.borderColor = ringCol
+    }
+    const ringSize = lockRing || 22
+    if (ringSize !== (R.lastRingSize ?? 22)) {
+      R.lastRingSize = ringSize
+      R.ring!.style.width = `${ringSize}px`
+      R.ring!.style.height = `${ringSize}px`
     }
 
     let promptStr = ''
