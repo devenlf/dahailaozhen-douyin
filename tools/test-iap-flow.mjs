@@ -757,7 +757,7 @@ for (const format of ['split', 'combined']) {
   await boot.buyMechaSkin()
   assert.equal(env.calls.length, 1)
   assert.equal(env.calls[0].productCode, 'mecha_blue_flame')
-  assert.equal(env.calls[0].price, 190)
+  assert.equal(env.calls[0].price, 290)
   assert.equal(boot.hasMechaSkin(), true)
   assert.equal(boot.hasAdFreePass(), false, 'standalone mecha purchase must not grant ad-free pass')
   assert.equal(boot.run.eco.equipped, 'T05', 'unlocking mecha auto-equips T05 in active run')
@@ -822,7 +822,7 @@ for (const format of ['split', 'combined']) {
   await boot.buyAdFreePass()
   assert.equal(env.calls.length, 2)
   assert.equal(env.calls[1].productCode, 'ad_free_permanent')
-  assert.equal(env.calls[1].price, 290)
+  assert.equal(env.calls[1].price, 490)
   assert.equal(boot.hasAdFreePass(), true)
   assert.equal(boot.hasMechaSkin(), true)
 }
@@ -832,7 +832,7 @@ for (const format of ['split', 'combined']) {
   const boot = newBoot()
   await boot.buyAdFreePass()
   assert.equal(env.calls.length, 1)
-  assert.equal(env.calls[0].price, 290)
+  assert.equal(env.calls[0].price, 490)
   assert.equal(boot.hasAdFreePass(), true)
   assert.equal(boot.hasMechaSkin(), true)
   assert.equal(boot.hasStormVacuum(), true)
@@ -854,7 +854,7 @@ for (const format of ['split', 'combined']) {
   assert.equal(boot.hasStormVacuum(), true, 'historical ¥4.9 owners retroactively receive storm vacuum')
 }
 {
-  // Standalone ¥1.9 Storm Vacuum SKU grants only stormVacuum, activates T06+W01 on enterLevel, supports toggle, and still allows buying Ad-Free
+  // Standalone ¥2.9 Storm Vacuum SKU grants only stormVacuum, activates T06+W01 on enterLevel, supports toggle, and still allows buying Ad-Free
   const env = newEnvironment()
   const boot = newBoot()
   boot.world = { reset() {}, setMenuPose() {} }
@@ -862,7 +862,7 @@ for (const format of ['split', 'combined']) {
   await boot.buyStormVacuum()
   assert.equal(env.calls.length, 1)
   assert.equal(env.calls[0].productCode, 'storm_vacuum')
-  assert.equal(env.calls[0].price, 190)
+  assert.equal(env.calls[0].price, 290)
   assert.equal(boot.hasStormVacuum(), true)
   assert.equal(boot.hasMechaSkin(), false)
   assert.equal(boot.hasAdFreePass(), false)
@@ -1624,6 +1624,24 @@ for (const purchase of ['buyMechaSkin', 'buyStormVacuum', 'buyAdFreePass']) {
   assert.equal(boot.page, 'playing', 'an expired offer closes its popup')
   boot.openRogueGodOffer(dropped)
   assert.equal(boot.page, 'playing', 'expired offers cannot be reopened')
+}
+
+// 涨价后（免广告卡 ¥4.9、两把武器各 ¥2.9）：已购买的权益按账号与订单号保存，与价格无关，
+// 重启后仍免广告并带两把武器，再点购买也不会重复扣费。
+{
+  const env = newEnvironment()
+  const paid = newBoot()
+  await paid.buyAdFreePass()
+  const calls = env.calls.length
+  const later = newBoot()
+  await later.iap.ensureReady()
+  assert.equal(later.hasAdFreePass(), true)
+  assert.equal(later.hasMechaSkin(), true)
+  assert.equal(later.hasStormVacuum(), true)
+  await later.buyAdFreePass()
+  await later.buyMechaSkin()
+  await later.buyStormVacuum()
+  assert.equal(env.calls.length, calls, 'owned accounts are never charged again')
 }
 
 console.log('PASS Boot/IAP recovery, account synchronization, dialog feedback, atomic ad-free rewards, order locks, late callbacks, autosave backoff/recovery and Mecha multi-SKU')

@@ -18,21 +18,21 @@ function pricedProduct(product: Omit<IapProduct, 'priceText'>): IapProduct {
 export const AD_FREE_PRODUCT = pricedProduct({
   productCode: 'ad_free_permanent',
   productName: '永久免广告卡',
-  price: 290,
+  price: 490,
   description: '一次开通，永久免看游戏内全部激励视频广告，并免费赠送「超载蓝焰 · 焚烧器」与「飓风吸草器 · 烈焰龙卷」两把超级武器！',
 })
 
 export const MECHA_SKIN_PRODUCT = pricedProduct({
   productCode: 'mecha_blue_flame',
   productName: '超载蓝焰 · 焚烧器',
-  price: 190,
+  price: 290,
   description: `钛白冰蓝涂装 + 电光蓝焰 + 专属「超载等离子炮」技能（10s 冷却），清草速率 +20%、范围 +15%、射程 +10%（买 ${AD_FREE_PRODUCT.priceText} 永久免广告卡免费赠送）。`,
 })
 
 export const STORM_VACUUM_PRODUCT = pricedProduct({
   productCode: 'storm_vacuum',
   productName: '飓风吸草器 · 烈焰龙卷',
-  price: 190,
+  price: 290,
   description: `永久解锁风系神器「飓风吸草器」+「烈焰龙卷」技能，9 米暴风吸金吸气泡，吸草蓄能或卷入火焰余烬自动掀起移动火龙卷（买 ${AD_FREE_PRODUCT.priceText} 永久免广告卡免费赠送）。`,
 })
 

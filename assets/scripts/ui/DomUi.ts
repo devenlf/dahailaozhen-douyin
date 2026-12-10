@@ -762,6 +762,23 @@ const STYLE_CSS = `
   50% { box-shadow: 0 0 14px rgba(255, 215, 106, 0.85); }
   100% { box-shadow: 0 0 0 rgba(255, 215, 106, 0); }
 }
+/* 整备面板「进入第 N 层 / 继续挑战」：亮橙大按钮 + 呼吸光晕，一眼能看到下一步 */
+.hay-btn.hay-btn-go {
+  height: 46px; min-width: 150px; padding: 0 20px; border-radius: 10px;
+  font-size: 17px; font-weight: 900; letter-spacing: 1px; color: #3a1500;
+  background: linear-gradient(180deg, #ffe07a 0%, #ffab2e 55%, #ff7a1a 100%);
+  border: 2px solid #fff1b8; text-shadow: 0 1px 0 rgba(255, 240, 200, 0.6);
+  animation: hayGoPulse 1.5s ease-in-out infinite;
+}
+.hay-btn.hay-btn-go:hover { filter: brightness(1.08); background: linear-gradient(180deg, #ffe890 0%, #ffb846 55%, #ff8a30 100%); }
+.hay-btn.hay-btn-go:disabled { animation: none; }
+@keyframes hayGoPulse {
+  0%, 100% { box-shadow: 0 0 0 rgba(255, 170, 60, 0), 0 3px 10px rgba(0, 0, 0, 0.45); transform: scale(1); }
+  50% { box-shadow: 0 0 22px rgba(255, 170, 60, 0.95), 0 3px 10px rgba(0, 0, 0, 0.45); transform: scale(1.05); }
+}
+@media (max-height: 430px) {
+  .hay-btn.hay-btn-go { height: 40px; min-width: 128px; font-size: 15.5px; padding: 0 14px; }
+}
 .hay-rp-tabs { display: flex; gap: 8px; flex-shrink: 0; }
 .hay-rp-tab { flex: 1; position: relative; height: 42px; border-radius: 10px; font-family: inherit; font-size: 16px; font-weight: 900; cursor: pointer; pointer-events: auto;
   color: #cec0a2; background: rgba(22, 14, 8, 0.72); border: 1.5px solid rgba(167, 138, 91, 0.55); }
@@ -1583,14 +1600,15 @@ export class DomUi {
       return row
     }
 
+    // 无尽海草塔入口放在爆爽模式之前
     if (!tutorialCleared) {
       modeList.appendChild(makeTutRow(true))
-      modeList.appendChild(makeBoomRow(false))
       modeList.appendChild(makeRogueRow())
+      modeList.appendChild(makeBoomRow(false))
       modeList.appendChild(makeClassicRow())
     } else {
-      modeList.appendChild(makeBoomRow(true))
       modeList.appendChild(makeRogueRow())
+      modeList.appendChild(makeBoomRow(true))
       modeList.appendChild(makeClassicRow())
       modeList.appendChild(makeBottomPairRow())
     }
@@ -4095,14 +4113,16 @@ export class DomUi {
     titleBox.style.cssText = 'min-width:0;flex:1;'
     titleBox.innerHTML = `
       <div style="font-size:${compact ? 17 : 20}px;font-weight:900;color:#ffe9b3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🏰 ${esc(title)}</div>
-      <div style="font-size:${compact ? 12 : 13}px;color:#cec0a2;margin-top:2px;white-space:nowrap;">
+      <div style="font-size:${compact ? 12 : 13}px;color:#cec0a2;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
         💰 <b style="color:#ffe49c;font-size:${compact ? 14 : 16}px;">${formatNumber(wallet)}</b> 金币 · ${tickets > 0 ? `<b style="color:#ffd76a;">免费升级 ×${tickets}</b>` : `升级一次 <b style="color:#ffd76a;">${formatNumber(price)}</b>`}
       </div>`
     head.appendChild(titleBox)
     if (b.canClaimAdFreeUpgrade(floor)) {
-      head.appendChild(this.btn(video('免费升一级'), () => this.cb.onWatchRogueFreeUpgrade?.(), 'default', videoOff))
+      head.appendChild(this.btn(video(this.viewW < 660 ? '免费升级' : '免费升一级'), () => this.cb.onWatchRogueFreeUpgrade?.(), 'default', videoOff))
     }
-    head.appendChild(this.btn(inFloor ? '继续挑战' : `进入第 ${floor} 层`, () => this.cb.onCloseRoguePanel?.(), 'primary', adWaiting))
+    const go = this.btn(inFloor ? '▶ 继续挑战' : `▶ 进入第 ${floor} 层`, () => this.cb.onCloseRoguePanel?.(), 'primary', adWaiting)
+    go.classList.add('hay-btn-go')
+    head.appendChild(go)
     if (!inFloor) head.appendChild(this.btn('返回', () => this.cb.onBackToHome(), 'default', adWaiting))
     wrap.appendChild(head)
 
