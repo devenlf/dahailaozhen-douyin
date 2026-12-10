@@ -432,6 +432,17 @@ export interface DetectorSignal {
   kind: DetectorSignalKind
   label?: string
   filtered?: boolean
+  /** 抖音版（TAPTAP_RULES）M04 声呐：整行文字（方位 + 米数）、准星锁定环直径（px）。 */
+  text?: string
+  ring?: number
+  sonar?: boolean
+}
+
+const COMPASS_DIRS = ['前方', '右前方', '右侧', '右后方', '身后', '左后方', '左侧', '左前方']
+/** treasure.lua:224-229 compassDir：目标相对玩家朝向的 8 个方位。 */
+export function compassDir(px: number, pz: number, pyaw: number, tx: number, tz: number): string {
+  const rel = ((((Math.atan2(tx - px, tz - pz) * 180) / Math.PI - pyaw + 540) % 360) + 360) % 360 - 180
+  return COMPASS_DIRS[Math.floor((((rel + 360) % 360) + 22.5) / 45) % 8]
 }
 
 const DECOY_NAMES = ['生锈铁桶', '弯折旧犁头', '破铜马掌', '废旧弹簧圈', '生锈铁皮罐', '断齿旧铁耙']
@@ -753,16 +764,17 @@ export class TreasureHunt {
     return false
   }
 
-  detectorSignal(px: number, py: number, pz: number, hasSonarFilter: boolean): DetectorSignal | null {
+  detectorSignal(px: number, py: number, pz: number, hasSonarFilter: boolean, yaw = 0): DetectorSignal | null {
     const n = this.session.needle
     const needleActive = n.state === 'buried' || n.state === 'exposed'
     const nd = needleActive ? Math.hypot(n.x - px, n.y - (py + 1.0), n.z - pz) : Infinity
 
     let bestCurioD = Infinity
+    let bestCurio: TreasureCurio | null = null
     for (const c of this.curios) {
       if (c.state === 'collected') continue
       const d = Math.hypot(c.x - px, c.y - (py + 1.0), c.z - pz)
-      if (d < bestCurioD) bestCurioD = d
+      if (d < bestCurioD) { bestCurioD = d; bestCurio = c }
     }
 
     let bestDecoyD = Infinity
@@ -775,6 +787,28 @@ export class TreasureHunt {
     const bands = SKILL_TREE.detector.bands
     const toBand = (dist: number) => (dist <= bands[0] ? 4 : dist <= bands[1] ? 3 : dist <= bands[2] ? 2 : 1)
 
+    if (hasSonarFilter && TAPTAP_RULES) {
+      // A-49：抖音版照 treasure.lua:253-269。金针还在时固定报金针（方位 + 米数），并附带最近奇物的方位和距离；
+      // 金针没了才报奇物。5 米内准星出锁定环。
+      if (Number.isFinite(nd)) {
+        const extra = bestCurio
+          ? ` ｜ ✨奇物 ${compassDir(px, pz, yaw, bestCurio.x, bestCurio.z)} ${Math.floor(bestCurioD + 0.5)}m`
+          : ''
+        return {
+          band: toBand(nd), dist: nd, kind: 'needle', label: '金针信号', filtered: true, sonar: true,
+          ring: nd <= 5 ? 32 : undefined,
+          text: `声呐锁定 · 金针 ${compassDir(px, pz, yaw, n.x, n.z)} ${Math.floor(nd + 0.5)}m${extra}`,
+        }
+      }
+      if (bestCurio) {
+        return {
+          band: toBand(bestCurioD), dist: bestCurioD, kind: 'curio', label: '奇物信号', filtered: true, sonar: true,
+          ring: bestCurioD <= 5 ? 30 : undefined,
+          text: `声呐寻宝 · 传家奇物 ${compassDir(px, pz, yaw, bestCurio.x, bestCurio.z)} ${Math.floor(bestCurioD + 0.5)}m`,
+        }
+      }
+      return null
+    }
     if (hasSonarFilter) {
       // M04 Sonar Filter: ignores rusty decoys completely; distinguishes golden needle vs curio
       if (!Number.isFinite(nd) && !Number.isFinite(bestCurioD)) return null

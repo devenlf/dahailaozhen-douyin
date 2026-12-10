@@ -18,12 +18,13 @@ import {
   type EconomySnapshot, type EffectiveToolDef, type PlayerInput,
 } from './systems'
 import {
-  applyDailyStart, DAILY_MUTATOR_BY_ID, StormSystem, TreasureHunt,
+  applyDailyStart, compassDir, DAILY_MUTATOR_BY_ID, StormSystem, TreasureHunt,
   type DailyState, type DetectorSignal,
 } from './storm_season'
 import { RogueBuild, type RogueComputedStats, type RogueWeaponId } from './rogue_cards'
 import { RogueFloorRuntime, type RogueFloorSpec } from './rogue_tower'
 import type { DurableAdState } from '../Ads'
+import { TAPTAP_RULES } from '../platform'
 
 /** Maker views.needleGoal: where to go next once the needle matters (direction is relative to view). */
 export interface NeedleGoal {
@@ -51,6 +52,8 @@ export interface SessionStats {
   postClearTime: number
   postClearCoins: number
   needlePickedAt?: number
+  /** 抖音版（TAPTAP_RULES）：第一枚金币到账的游玩时间（session.lua:1041），新手提示 firstCoin 用；旧存档缺省。 */
+  firstCoinAt?: number
   success?: {
     playTime: number
     searchTime?: number
@@ -305,6 +308,12 @@ export class GameSession {
   }
 
   displayRemaining(): number {
+    if (TAPTAP_RULES) {
+      // A-55：session.lua:264-267。救灾 = 原始草 + 灾草（都写在网格里，即 grid.remaining）；
+      // 稻草怪只算地面草：身体单独记账（A-36 接入后由 monster.groundTicks 提供，之前退回整个网格）。
+      const ground = (this.monster as { groundTicks?: number } | null)?.groundTicks
+      return (typeof ground === 'number' ? ground : this.grid.remaining) * HAY_CFG.strawPerTick
+    }
     return this.grid.remaining * HAY_CFG.strawPerTick
   }
 
@@ -866,7 +875,9 @@ export class GameSession {
   nearStand(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number): boolean {
     const p = this.player, st = this.stand
     if ((p.x - st.x) ** 2 + (p.z - st.z) ** 2 <= st.nearR ** 2) return true
-    const sw = st.size[0] * 0.5 + 0.08, sh = st.size[1] + 0.12, sd = st.size[2] * 0.5 + 0.08
+    // A-23：抖音版照 session.lua:463，碰撞盒外扩 0.05、高 +0.1
+    const pad = TAPTAP_RULES ? 0.05 : 0.08, padY = TAPTAP_RULES ? 0.1 : 0.12
+    const sw = st.size[0] * 0.5 + pad, sh = st.size[1] + padY, sd = st.size[2] * 0.5 + pad
     const lo = [st.x - sw, 0, st.z - sd], hi = [st.x + sw, sh, st.z + sd]
     const orig = [ox, oy, oz], dir = [dx, dy, dz]
     let tmin = 0, tmax = st.placeRange
@@ -1462,7 +1473,15 @@ export class GameSession {
     const star = this.crates.hasBuff('B01')
     const base = this.tools.def(false)
     const tool = this.toolDef()
-    this.tools.multiplier = this.crates.hasBuff('B03') && !tool.dual ? 2.0 : 1.0
+    if (TAPTAP_RULES) {
+      // A-05：session.lua:443、:856-861。B03 只给「连续工具、还没双持」生成双持副本；
+      // 已有 F01（本来就双持）或节奏工具时清理 ×2。海草塔手持神装仍按 not tool.dual。
+      const rogueWeapon = Boolean(this.rogue && !this.rogue.build.usesStarterTool())
+      const doubled = rogueWeapon ? !tool.dual : base.cadence !== null || base.dual
+      this.tools.multiplier = this.crates.hasBuff('B03') && doubled ? 2.0 : 1.0
+    } else {
+      this.tools.multiplier = this.crates.hasBuff('B03') && !tool.dual ? 2.0 : 1.0
+    }
     if (this.disaster) {
       this.tools.multiplier *= this.disaster.aidRush > 0 ? 1.5 : this.disaster.power > 0 ? 1.25 : 1.0
     }
@@ -1473,7 +1492,9 @@ export class GameSession {
 
     // Bubble pickup check
     const pkHit = this.crates.rayHitPickup(ox, oy, oz, dx, dy, dz, SKILL_TREE.crates.breakRange)
-    const pk = pkHit && (!hit || pkHit.t <= hit.t + 0.25) ? pkHit.pickup : null
+    // A-26：抖音版照 session.lua:865、:881，气泡 / 箱子在草面后 0.2 m 内仍算对准
+    const aimTol = TAPTAP_RULES ? 0.2 : 0.25
+    const pk = pkHit && (!hit || pkHit.t <= hit.t + aimTol) ? pkHit.pickup : null
     this.aimPickup = pk
     let took = false
     if (pk && (input.firePressed || input.interactPressed)) {
@@ -1490,7 +1511,7 @@ export class GameSession {
 
     // Crate check
     const crHit = this.crates.rayHit(ox, oy, oz, dx, dy, dz, SKILL_TREE.crates.breakRange)
-    const crate = !this.aimPickup && !this.treasure?.aim && crHit && (!hit || crHit.t <= hit.t + 0.25) ? crHit.crate : null
+    const crate = !this.aimPickup && !this.treasure?.aim && crHit && (!hit || crHit.t <= hit.t + aimTol) ? crHit.crate : null
     this.aimCrate = crate
     if (crate && !took && (input.firePressed || input.interactPressed || (input.fireHeld && tool.cadence === null))) {
       this.openCrate(crate)
@@ -1536,7 +1557,8 @@ export class GameSession {
             if (tool.wind && rem2 > 0) this.storm.onWindHit(h2, h2.dx || dx, h2.dz || dz, rem2, this.eco.level('W01'))
           }
         }
-        if (star && (tool.fire || tool.wind)) {
+        // A-24：抖音版照 session.lua:928，五管齐喷只对火系生效
+        if (star && (tool.fire || (!TAPTAP_RULES && tool.wind))) {
           const sideTicks = Math.max(1, Math.round(ticks * 0.25))
           const off = tool.radiusM * 1.3 + 0.2
           const dirs: Point3[] = [[rx, 0, rz], [-rx, 0, -rz], [ux, uy, uz], [-ux, -uy, -uz]]
@@ -1649,7 +1671,11 @@ export class GameSession {
     if (this.crates.hasBuff('B02')) magnet = Math.max(magnet, 8)
     const earnedBefore = this.eco.earned
     this.loot.update(dt, p.x, p.y, p.z, magnet, this.playTime)
-    for (const e of this.loot.popEvents()) this.events.push(e)
+    for (const e of this.loot.popEvents()) {
+      // A-14：session.lua:1041，记下第一枚金币到账时间（新手提示 firstCoin）
+      if (TAPTAP_RULES && e.type === 'CoinsGranted' && this.stats.firstCoinAt === undefined) this.stats.firstCoinAt = this.playTime
+      this.events.push(e)
+    }
 
     this.crates.update(dt)
     for (const e of this.crates.popEvents()) this.events.push(e)
@@ -1718,12 +1744,19 @@ export class GameSession {
         if (this.rogue) {
           this.detector = this.rogue.detectorSignal(p.x, p.y, p.z, p.yaw, this.needle, this.rogue.build.computeStats())
         } else if (this.treasure) {
-          this.detector = this.treasure.detectorSignal(p.x, p.y, p.z, this.eco.level('M04') > 0)
+          this.detector = this.treasure.detectorSignal(p.x, p.y, p.z, this.eco.level('M04') > 0, p.yaw)
         } else if (this.needle.state === 'buried' || this.needle.state === 'exposed') {
           const d = Math.hypot(this.needle.x - p.x, this.needle.y - (p.y + 1.0), this.needle.z - p.z)
           const b = SKILL_TREE.detector.bands
           const band = d <= b[0] ? 4 : d <= b[1] ? 3 : d <= b[2] ? 2 : 1
-          this.detector = { band, dist: d, kind: 'needle', label: '金针信号', filtered: this.eco.level('M04') > 0 }
+          const sonar = this.eco.level('M04') > 0
+          this.detector = { band, dist: d, kind: 'needle', label: '金针信号', filtered: sonar }
+          if (TAPTAP_RULES && sonar) {
+            // A-19：session.lua:1125-1139，声呐报出金针方位 + 米数，5 米内准星出锁定环
+            this.detector.sonar = true
+            this.detector.ring = d <= 5 ? 30 : undefined
+            this.detector.text = `声呐锁定 · 金针 ${compassDir(p.x, p.z, p.yaw, this.needle.x, this.needle.z)} ${Math.floor(d + 0.5)}m`
+          }
         } else {
           this.detector = null
         }

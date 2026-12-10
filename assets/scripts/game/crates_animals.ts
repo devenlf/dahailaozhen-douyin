@@ -1,10 +1,11 @@
 import {
   BOOM_CFG, CHEST_BONUS_TIERS, ENDLESS_CFG, HAY_CFG, SKILL_TREE,
-  type LevelConfig, type VenueConfig,
+  type LevelConfig, type RaisedHayRegion, type VenueConfig,
 } from './config'
 import { GrassGrid, type RayHit } from './grid'
 import { deriveSeed, RNG, rollSeed } from './rng'
 import type { Economy, Loot, Needle } from './systems'
+import { TAPTAP_RULES } from '../platform'
 
 // ==================== Crates & Bubbles ====================
 export interface CrateItem {
@@ -175,9 +176,60 @@ export class Crates {
     }
   }
 
+  /** crates.lua:179-190 hayTopOver：箱子脚印（中心 + 四角）上方最低的草面，从平台面往上数连续的实心草。 */
+  private hayTopOver(x: number, z: number, floorY: number): number {
+    const g = this.grid, e = this.cfg.size * 0.5 - 0.02
+    let low = Infinity
+    for (const [ox, oz] of [[0, 0], [-e, -e], [e, -e], [-e, e], [e, e]]) {
+      const [i, j0, k] = g.cellOf(x + ox, floorY + 0.01, z + oz)
+      let j = j0, top = floorY
+      while (j < g.ny && g.get(i, j, k) > g.solidMin) { j++; top = g.y0 + j * g.cs }
+      low = Math.min(low, top)
+    }
+    return low
+  }
+
+  /**
+   * crates.lua:192-205 buryAt：先用随机出的 z；箱顶上的草不足 0.25 m 就往平台草带中线挪。
+   * 箱底不低于平台面，高度用箱子 ID 派生的种子。返回 [z, y]。
+   */
+  private buryAt(id: string, x: number, z: number, r: RaisedHayRegion): [number, number] {
+    const BURY_COVER = 0.25
+    const half = this.cfg.size * 0.5
+    const lo = r.y + half, mid = (r.z0 + r.z1) / 2
+    let bz = z, bhi = -Infinity
+    for (let step = 0; step <= 10; step++) {
+      const zz = z + (mid - z) * step / 10
+      const hi = this.hayTopOver(x, zz, r.y) - BURY_COVER - half
+      if (hi > bhi + 1e-9) { bz = zz; bhi = hi }
+      if (hi >= lo) break
+    }
+    const y = bhi > lo ? new RNG(deriveSeed(this.seed, id + ':y')).range(lo, bhi) : lo
+    return [bz, y]
+  }
+
   placeRaised(level: LevelConfig) {
     if (!level.raisedHay) return
     const half = this.cfg.size * 0.5
+    if (TAPTAP_RULES) {
+      // A-25：抖音版照 crates.lua:193-218（raisedSpots / placeRaised）：靠一侧随机 z、埋进平台草里，
+      // 保证箱顶上方至少 0.25 m 草（不够就往草带中线挪），埋藏高度随机。
+      for (const r of level.raisedHay) {
+        const rng = new RNG(deriveSeed(this.seed, r.id))
+        for (let n = 1; n <= r.crates; n++) {
+          const id = `L:${r.id}:${n}`
+          const width = (r.x1 - r.x0 - 1.6) / r.crates
+          const x = r.x0 + 0.8 + (n - 1 + rng.range(0.2, 0.8)) * width
+          const z = r.z0 < 0 ? r.z1 - rng.range(0.35, 0.65) : r.z0 + rng.range(0.35, 0.65)
+          const coins = rng.int(this.cfg.randomCoins[0], this.cfg.randomCoins[1])
+          const yaw = rng.range(0, 90)
+          if (this.opened.has(id) || this.list.some(c => c.id === id)) continue
+          const [bz, y] = this.buryAt(id, x, z, r)
+          this.list.push({ id, x, y, z: bz, coins, yaw })
+        }
+      }
+      return
+    }
     for (const r of level.raisedHay) {
       if (r.crates <= 0) continue
       const rng = new RNG(deriveSeed(this.seed, r.id))
@@ -590,25 +642,29 @@ export class Animals {
     let scale = 1
     let eatSec = def.eatSec, rateU = def.rateU, eatR = def.eatR, speed = def.speed
     let blastU = def.blastU, blastR = def.blastR
-    if (lo.gene && !def.bomb) {
+    // A-54：抖音版照 TapTap 实际代码（animals.lua:79-100）：大炸弹也吃 A08 基因工程和 A04「退后！」加成，
+    // 只把体型和啃草参数重置回去（注释说不吃，但代码吃）。
+    const bombExempt = def.bomb && !TAPTAP_RULES
+    if (lo.gene && !bombExempt) {
       scale *= C.gene.scale
       eatR *= C.gene.radiusMul
       eatSec *= C.gene.timeMul
       blastR *= C.gene.blastRMul
     }
-    if (red && !def.bomb) {
+    if (red && !bombExempt) {
       scale *= C.red.scale
       rateU *= C.red.rateMul
       blastU *= C.red.blastMul
     }
     let warnSec = lo.backoff > 0 ? C.backoff.warn : 0.25
-    if (lo.backoff > 0 && !def.bomb) {
+    if (lo.backoff > 0 && !bombExempt) {
       blastU *= 1 + C.backoff.blastPerLv * lo.backoff
       blastR *= 1 + C.backoff.radiusPerLv * lo.backoff
     }
     if (def.bomb) {
       scale = 1
       warnSec = opts.warn ?? 0.6
+      if (TAPTAP_RULES) { eatR = 0.1; rateU = 0; speed = 0 }
     }
     let phase: AnimalEntity['phase'] = 'fly'
     let vx = (tx - x) / flight
