@@ -16,6 +16,13 @@ function detectDouyin(): boolean {
 
 export const IS_DOUYIN = detectDouyin()
 
+/**
+ * 玩法、数值与广告奖励是否按 TapTap 版（Maker 工程，Lua）的规则。
+ * 抖音版打开；233 / 虎扑暂时保持原 233 规则，决定三端统一后把这里改成 true 即可。
+ * 差异清单见 大海捞针/抖音/TapTap对齐-差异清单.md。测试里可在加载前设 globalThis.__TAPTAP_RULES__ = true。
+ */
+export const TAPTAP_RULES = IS_DOUYIN || g.__TAPTAP_RULES__ === true
+
 /** 是否开放内购（免广告卡 / 蓝焰皮肤）。 */
 export const IAP_ENABLED = !IS_DOUYIN
 

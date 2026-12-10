@@ -16,6 +16,18 @@ export interface RayHit {
   taskGroup?: number
 }
 
+/**
+ * 特殊关的草来源记账（对应 TapTap hay/grid.lua 的 provenance）：围攻回填草、救灾灾草、稻草怪身体等
+ * 各自实现一份，挂到 grid.provenance 上。挂上后 removeSphere 不再自动扫掉低于可见阈值的尾数，
+ * 每次清掉 take 刻度都交给 remove(id, take) 结算，返回值是应发金币的刻度；clearedRatio 改按 original 计算。
+ */
+export interface GridProvenance {
+  /** 格子 id 被清掉 take 刻度；返回计奖励的刻度（例如回填草只给 1/5）。 */
+  remove(id: number, take: number): number
+  /** 计入清理进度的原始草剩余刻度；不提供时按 grid.remaining。 */
+  readonly original?: number
+}
+
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 let rleScratch = new Uint8Array(65536)
 const b64Chunk = new Uint16Array(4096)
@@ -98,6 +110,8 @@ export class GrassGrid {
   supportBoxes: Aabb6[] = []
   remaining = 0
   initialTicks = 0
+  /** 特殊关来源记账（只在 TAPTAP_RULES 下由围攻 / 救灾 / 稻草怪挂上），见 GridProvenance。 */
+  provenance: GridProvenance | null = null
 
   constructor(layout: GridLayout = HAY_CFG.grid) {
     this.nx = layout.nx
@@ -182,7 +196,8 @@ export class GrassGrid {
 
   clearedRatio(): number {
     if (this.initialTicks <= 0) return 0
-    return Math.max(0, Math.min(1, 1 - this.remaining / this.initialTicks))
+    const left = this.provenance?.original ?? this.remaining
+    return Math.max(0, Math.min(1, 1 - left / this.initialTicks))
   }
 
   generate(level: LevelConfig, seed: number) {
@@ -450,8 +465,8 @@ export class GrassGrid {
     this.markAllDirty()
   }
 
-  removeSphere(cx: number, cy: number, cz: number, radius: number, budgetTicks: number, fallbackIdx?: number): { removed: number; reach: number } {
-    if (budgetTicks <= 0) return { removed: 0, reach: 0 }
+  removeSphere(cx: number, cy: number, cz: number, radius: number, budgetTicks: number, fallbackIdx?: number): { removed: number; reach: number; reward: number } {
+    if (budgetTicks <= 0) return { removed: 0, reach: 0, reward: 0 }
     const rPad = radius + this.cs * 0.9
     const [i0, j0, k0] = this.cellOf(cx - rPad, cy - rPad, cz - rPad)
     const [i1, j1, k1] = this.cellOf(cx + rPad, cy + rPad, cz + rPad)
@@ -494,16 +509,18 @@ export class GrassGrid {
       sphD2[0] = 0
       candCount = 1
     }
-    if (candCount === 0) return { removed: 0, reach: 0 }
+    if (candCount === 0) return { removed: 0, reach: 0, reward: 0 }
     for (let n = 0; n < candCount; n++) sphOrd[n] = n
     const ordView = sphOrd.subarray(0, candCount)
     ordView.sort((a, b) => sphD2[a] - sphD2[b] || sphIds[a] - sphIds[b])
 
     let left = Math.floor(budgetTicks)
     let removed = 0
+    let reward = 0
     let maxD2 = 0
     let minI = this.nx, minJ = this.ny, minK = this.nz
     let maxI = -1, maxJ = -1, maxK = -1
+    const prov = this.provenance
     for (let idx = 0; idx < candCount && left > 0; idx++) {
       const slot = ordView[idx]
       const cellId = sphIds[slot]
@@ -511,9 +528,11 @@ export class GrassGrid {
       if (cur === 0) continue
       let take = Math.min(cur, left)
       const next = cur - take
-      // Clear passable residue (<= solidMin) directly so no invisible crumbs linger
-      const nextFinal = next <= this.solidMin ? 0 : next
+      // Clear passable residue (<= solidMin) directly so no invisible crumbs linger.
+      // 挂了来源记账的特殊关不扫尾数（与 TapTap 一致），由各自系统结算。
+      const nextFinal = !prov && next <= this.solidMin ? 0 : next
       take = cur - nextFinal
+      reward += prov ? prov.remove(cellId, take) : take
       this.D[cellId] = nextFinal
       removed += take
       left = Math.max(0, left - take)
@@ -528,7 +547,7 @@ export class GrassGrid {
       this.remaining = Math.max(0, this.remaining - removed)
       this.markDirtyBox(minI, minJ, minK, maxI, maxJ, maxK)
     }
-    return { removed, reach: Math.sqrt(maxD2) }
+    return { removed, reach: Math.sqrt(maxD2), reward }
   }
 
   clearResidue(): number {

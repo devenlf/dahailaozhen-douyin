@@ -946,9 +946,10 @@ export class GameSession {
       bodyReward = dmg.bodyReward
       ticks = dmg.leftBudget
     }
-    const { removed: gRem, reach } = this.grid.removeSphere(cx, cy, cz, r, ticks, fallbackIdx)
+    const { removed: gRem, reach, reward: gReward } = this.grid.removeSphere(cx, cy, cz, r, ticks, fallbackIdx)
     let removed = gRem + bodyRemoved
-    let reward = gRem + bodyReward
+    // 没挂来源记账时 gReward === gRem；挂了（TAPTAP_RULES 的特殊关）按各自规则结算金币。
+    let reward = gReward + bodyReward
     if (removed > 0) {
       if (!this.residueSwept && !this.monster && !this.disaster && !this.siege && !this.escape &&
           this.grid.initialTicks > 0 && this.grid.remaining <= this.grid.initialTicks * 0.001) {
