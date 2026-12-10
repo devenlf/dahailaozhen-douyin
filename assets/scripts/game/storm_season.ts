@@ -4,6 +4,7 @@
 //   - TreasureHunt (scripts/game/treasure.lua): 8 Curios + 6 Decoys + Sonar Filter (M04)
 //   - DailyChallenge (scripts/game/daily.lua): UTC+8 deterministic daily seed + 6 mutators
 
+import { TAPTAP_RULES } from '../platform'
 import { HAY_CFG, SKILL_TREE } from './config'
 import type { BubblePickup } from './crates_animals'
 import type { GrassGrid, RayHit } from './grid'
@@ -41,6 +42,32 @@ export interface StormSnapshot {
   nextId: number
   spawnedCount: number
   list: TornadoEntity[]
+}
+
+// A-53 TapTap 龙卷转向（LUA/game/storm.lua:124-141）：固定 8 个方向、2.6 米处探测，
+// 取 j=1/3/6 三层草密度之和最大的方向，与当前速度按 0.55 : 0.45 混合。
+const TAPTAP_TORNADO_DIRS: readonly [number, number][] = [
+  [1, 0], [0.707, 0.707], [0, 1], [-0.707, 0.707], [-1, 0], [-0.707, -0.707], [0, -1], [0.707, -0.707],
+]
+
+function steerTowardHayTapTap(g: GrassGrid, t: TornadoEntity, speed: number) {
+  let bestD = 0
+  let bx: number | null = null, bz = 0
+  for (const [ddx, ddz] of TAPTAP_TORNADO_DIRS) {
+    const sx = t.x + ddx * 2.6
+    const sz = t.z + ddz * 2.6
+    const [i, , k] = g.cellOf(sx, 0.5, sz)
+    if (i >= 0 && i < g.nx && k >= 0 && k < g.nz) {
+      const sum = g.get(i, 1, k) + g.get(i, 3, k) + g.get(i, 6, k)
+      if (sum > bestD) { bestD = sum; bx = ddx; bz = ddz }
+    }
+  }
+  if (bx !== null && bestD > 0) {
+    const nx = (t.vx / speed) * 0.55 + bx * 0.45
+    const nz = (t.vz / speed) * 0.55 + bz * 0.45
+    const nl = Math.hypot(nx, nz)
+    if (nl > 1e-4) { t.vx = (nx / nl) * speed; t.vz = (nz / nl) * speed }
+  }
 }
 
 export class StormSystem {
@@ -168,6 +195,23 @@ export class StormSystem {
         }
       }
     }
+    if (TAPTAP_RULES) {
+      // A-52 TapTap（LUA/game/storm.lua:109-120）：半径 pullR × 1.35，速度 9.5，金币停在离玩家 0.5 米处。
+      if (!pullR || pullR <= 0) return
+      const r2 = (pullR * 1.35) ** 2
+      for (const c of coins) {
+        const dx = px - c.x
+        const dz = pz - c.z
+        const d2 = dx * dx + dz * dz
+        if (d2 > 1.0 && d2 <= r2) {
+          const d = Math.sqrt(d2)
+          const step = Math.min(d - 0.5, 9.5 * dt)
+          c.x += (dx / d) * step
+          c.z += (dz / d) * step
+        }
+      }
+      return
+    }
     const cR = pullR || 9.0
     const cSpd = pSpd * 1.35
     for (const c of coins) {
@@ -186,6 +230,10 @@ export class StormSystem {
   update(dt: number, clearFn: (x: number, y: number, z: number, r: number, ticks: number, src: string) => number) {
     if (this.emberTimer > 0) this.emberTimer = Math.max(0, this.emberTimer - dt)
     if (this.comboCd > 0) this.comboCd = Math.max(0, this.comboCd - dt)
+    if (TAPTAP_RULES) {
+      this.updateTornadoesTapTap(dt, clearFn)
+      return
+    }
     const g = this.grid
     const dmax = HAY_CFG.densityMax
     const w = this.walls
@@ -260,6 +308,65 @@ export class StormSystem {
     }
   }
 
+  /** A-53 烈焰龙卷按 TapTap 推进（LUA/game/storm.lua:143-187）。 */
+  private updateTornadoesTapTap(dt: number, clearFn: (x: number, y: number, z: number, r: number, ticks: number, src: string) => number) {
+    const g = this.grid
+    const dmax = HAY_CFG.densityMax
+    const w = this.walls
+    const spd = SKILL_TREE.wind.tornado.speed
+    let i = 0
+    while (i < this.list.length) {
+      const t = this.list[i]
+      t.age += dt
+      // storm.lua:152-156：每 0.45 秒转向一次（出生后先直行 0.45 秒）
+      t.steerT = (t.steerT || 0) + dt
+      if (t.steerT >= 0.45) {
+        t.steerT = 0
+        steerTowardHayTapTap(g, t, spd)
+      }
+      t.x += t.vx * dt
+      t.z += t.vz * dt
+      if (w) {
+        // storm.lua:159-165：离墙 1.0 米反弹
+        const pad = 1.0
+        if (t.x < w.x0 + pad) { t.x = w.x0 + pad; t.vx = Math.abs(t.vx) }
+        else if (t.x > w.x1 - pad) { t.x = w.x1 - pad; t.vx = -Math.abs(t.vx) }
+        if (t.z < w.z0 + pad) { t.z = w.z0 + pad; t.vz = Math.abs(t.vz) }
+        else if (t.z > w.z1 - pad) { t.z = w.z1 - pad; t.vz = -Math.abs(t.vz) }
+      }
+      t.y = g.supportY(t.x, t.y + 1.2, t.z)
+      const f = t.rateU * dt * dmax + t.carry
+      const ticks = Math.floor(f)
+      t.carry = f - ticks
+      if (ticks > 0) {
+        // storm.lua:171-174：两层 65% / 35%，来源标记 'tornado'（不按火焰算：不留围攻焦痕、不算灾草的火攻）
+        const low = Math.max(1, Math.floor(ticks * 0.65))
+        const high = Math.max(1, ticks - low)
+        const r1 = clearFn(t.x, t.y + 0.75, t.z, t.radiusM, low, 'tornado')
+        const r2 = clearFn(t.x, t.y + 2.10, t.z, t.radiusM * 0.85, high, 'tornado')
+        if (r1 + r2 > 0) {
+          this.events.push({
+            type: 'HayRemoved',
+            sourceId: 'W01',
+            removedDensity: r1 + r2,
+            fx: 'tornado',
+            x: t.x, y: t.y + 1.0, z: t.z,
+            nx: 0, ny: 1, nz: 0,
+            r: t.radiusM,
+            cx: t.x, cy: t.y + 0.9, cz: t.z,
+          })
+        }
+      }
+      // storm.lua:180-185：到时的这一帧照常清草后再消失
+      if (t.age >= t.duration) {
+        this.list.splice(i, 1)
+        this.events.push({ type: 'TornadoEnded', id: t.id, x: t.x, y: t.y, z: t.z })
+      } else {
+        i++
+      }
+    }
+  }
+
   snapshot(): StormSnapshot {
     return {
       charge: this.charge,
@@ -329,6 +436,21 @@ export interface DetectorSignal {
 
 const DECOY_NAMES = ['生锈铁桶', '弯折旧犁头', '破铜马掌', '废旧弹簧圈', '生锈铁皮罐', '断齿旧铁耙']
 
+/** A-51 TapTap 的射线-球判定（LUA/game/treasure.lua:119-126）：返回球心在射线上的投影距离。 */
+function raySphereTapTap(
+  ox: number, oy: number, oz: number,
+  dx: number, dy: number, dz: number,
+  cx: number, cy: number, cz: number,
+  r: number, maxDist: number,
+): number | null {
+  const lx = cx - ox, ly = cy - oy, lz = cz - oz
+  const proj = lx * dx + ly * dy + lz * dz
+  if (proj < 0 || proj > maxDist) return null
+  const d2 = lx * lx + ly * ly + lz * lz - proj * proj
+  if (d2 > r * r) return null
+  return proj
+}
+
 export class TreasureHunt {
   static readonly CURIO_COUNT = 8
   static readonly DECOY_COUNT = 6
@@ -390,7 +512,8 @@ export class TreasureHunt {
     while (this.curios.length < TreasureHunt.CURIO_COUNT && tries < 5000 && cands.length > 0) {
       tries++
       const c = cands[rng.int(0, cands.length - 1)]
-      const [x, , z] = g.center(c[0], 0, c[2])
+      // A-48：c = [i, k, 草柱高度]；TapTap 用格子 k 做 z（LUA/game/treasure.lua:77）。
+      const [x, , z] = g.center(c[0], 0, TAPTAP_RULES ? c[1] : c[2])
       const top = c[2] * g.cs
       const y = rng.range(0.30, Math.max(0.38, Math.min(2.6, top * 0.48)))
       if (this.farFromAll(x, z, needle, this.curios, null, 3.6)) {
@@ -411,7 +534,8 @@ export class TreasureHunt {
     while (this.decoys.length < TreasureHunt.DECOY_COUNT && tries < 4000 && cands.length > 0) {
       tries++
       const c = cands[rng.int(0, cands.length - 1)]
-      const [x, , z] = g.center(c[0], 0, c[2])
+      // A-48：同上（LUA/game/treasure.lua:97）。
+      const [x, , z] = g.center(c[0], 0, TAPTAP_RULES ? c[1] : c[2])
       const top = c[2] * g.cs
       const y = rng.range(0.30, Math.max(0.38, Math.min(2.2, top * 0.45)))
       if (this.farFromAll(x, z, needle, this.curios, this.decoys, 3.2)) {
@@ -457,7 +581,9 @@ export class TreasureHunt {
     this.foundCount += 1
     const def = RELIC_BY_ID[curio.relicId]
     const coins = Math.max(10, Math.round((def?.coins || 80) * this.session.boomCoinMul()))
-    this.session.eco.credit(coins)
+    // A-50：TapTap 在奇物处掉一团地面金币，要吸附 / 拾取才到手（LUA/game/treasure.lua:153-154）。
+    if (TAPTAP_RULES) this.session.loot.spawn('TR_' + curio.id, coins, curio.x, curio.y + 0.05, curio.z, this.session.playTime)
+    else this.session.eco.credit(coins)
     this.session.wantSave = true
     emit({
       type: 'RelicFound',
@@ -479,9 +605,16 @@ export class TreasureHunt {
     decoy.state = 'cleared'
     this.decoyCleared += 1
     const blastTicks = TreasureHunt.DECOY_BLAST_U * HAY_CFG.densityMax
-    this.session.clear(decoy.x, decoy.y, decoy.z, TreasureHunt.DECOY_BLAST_R, blastTicks, undefined, 'blast', 0, 1, 0)
+    if (TAPTAP_RULES) {
+      // A-51：TapTap 爆炸中心抬高 0.4 米，法线朝下（金币冒到上方表面）（LUA/game/treasure.lua:171）。
+      this.session.clear(decoy.x, decoy.y + 0.4, decoy.z, TreasureHunt.DECOY_BLAST_R, blastTicks, undefined, 'blast', 0, -1, 0)
+    } else {
+      this.session.clear(decoy.x, decoy.y, decoy.z, TreasureHunt.DECOY_BLAST_R, blastTicks, undefined, 'blast', 0, 1, 0)
+    }
     const coins = Math.round(TreasureHunt.DECOY_COINS * this.session.boomCoinMul())
-    this.session.eco.credit(coins)
+    // A-50：TapTap 掉地面金币（LUA/game/treasure.lua:172-173）。
+    if (TAPTAP_RULES) this.session.loot.spawn('TD_' + decoy.id, coins, decoy.x, decoy.y + 0.05, decoy.z, this.session.playTime)
+    else this.session.eco.credit(coins)
     this.session.wantSave = true
     emit({
       type: 'DecoyBlasted',
@@ -502,6 +635,7 @@ export class TreasureHunt {
     firePressed: boolean,
     emit: (e: any) => void,
   ): boolean {
+    if (TAPTAP_RULES) return this.stepTapTap(ox, oy, oz, dx, dy, dz, hayDist, interactPressed, firePressed, emit)
     const p = this.session.player
     const touchR2 = TreasureHunt.TOUCH_RANGE * TreasureHunt.TOUCH_RANGE
     let bestT = Math.min(TreasureHunt.PICK_RANGE, hayDist !== undefined ? hayDist + 0.35 : TreasureHunt.PICK_RANGE)
@@ -551,6 +685,69 @@ export class TreasureHunt {
         const ok = this.clearDecoy(this.aim.item, emit)
         this.aim = null
         return ok
+      }
+    }
+    return false
+  }
+
+  /** A-51 TapTap 寻宝仓每步逻辑（LUA/game/treasure.lua:182-222）。 */
+  private stepTapTap(
+    ox: number, oy: number, oz: number,
+    dx: number, dy: number, dz: number,
+    hayDist: number | undefined,
+    interactPressed: boolean,
+    firePressed: boolean,
+    emit: (e: any) => void,
+  ): boolean {
+    const g = this.session.grid
+    const p = this.session.player
+    // treasure.lua:185-205：露出时落到下方支撑面，之后每步继续跟随支撑面下落
+    for (const c of this.curios) {
+      if (c.state === 'buried' && this.isExposed(c.cell)) {
+        c.state = 'exposed'
+        c.y = g.supportY(c.x, c.y + 0.35, c.z)
+        this.session.wantSave = true
+        emit({ type: 'CurioExposed', id: c.id, relicId: c.relicId, x: c.x, y: c.y, z: c.z })
+      } else if (c.state === 'exposed') {
+        c.y = g.supportY(c.x, c.y + 0.25, c.z)
+      }
+    }
+    for (const d of this.decoys) {
+      if (d.state === 'buried' && this.isExposed(d.cell)) {
+        d.state = 'exposed'
+        d.y = g.supportY(d.x, d.y + 0.35, d.z)
+        this.session.wantSave = true
+        emit({ type: 'DecoyExposed', id: d.id, name: d.name, x: d.x, y: d.y, z: d.z })
+      } else if (d.state === 'exposed') {
+        d.y = g.supportY(d.x, d.y + 0.25, d.z)
+      }
+    }
+    // treasure.lua:128-145：瞄准判定。奇物球心 y+0.2、半径 0.48；废铁球心 y+0.18、半径 0.45
+    const limit = Math.min(TreasureHunt.PICK_RANGE, hayDist !== undefined ? hayDist + 0.35 : TreasureHunt.PICK_RANGE)
+    let best: TreasureHunt['aim'] = null
+    for (const c of this.curios) {
+      if (c.state !== 'exposed') continue
+      const t = raySphereTapTap(ox, oy, oz, dx, dy, dz, c.x, c.y + 0.2, c.z, 0.48, limit)
+      if (t !== null && (!best || t < best.t)) best = { kind: 'curio', item: c, t }
+    }
+    for (const d of this.decoys) {
+      if (d.state !== 'exposed') continue
+      const t = raySphereTapTap(ox, oy, oz, dx, dy, dz, d.x, d.y + 0.18, d.z, 0.45, limit)
+      if (t !== null && (!best || t < best.t)) best = { kind: 'decoy', item: d, t }
+    }
+    this.aim = best
+    if (this.aim && (interactPressed || firePressed)) {
+      if (this.aim.kind === 'curio') this.collectCurio(this.aim.item, emit)
+      else this.clearDecoy(this.aim.item, emit)
+      this.aim = null
+      return true
+    }
+    // treasure.lua:213-220：走到已露出的奇物匣上自动拾取（高度差 ≤ 1.5 米，按脚底算）
+    const r2 = TreasureHunt.TOUCH_RANGE * TreasureHunt.TOUCH_RANGE
+    for (const c of this.curios) {
+      if (c.state === 'exposed' && (c.x - p.x) ** 2 + (c.z - p.z) ** 2 <= r2 && Math.abs(c.y - p.y) <= 1.5) {
+        this.collectCurio(c, emit)
+        return true
       }
     }
     return false

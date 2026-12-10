@@ -5,6 +5,7 @@
 
 import { HAY_CFG, type LevelConfig } from './config'
 import type { DurableAdState } from '../Ads'
+import { TAPTAP_RULES } from '../platform'
 import { deriveSeed, RNG } from './rng'
 import {
   RogueBuild, ROGUE_REVIVE_LIMIT,
@@ -395,7 +396,8 @@ export class RogueFloorRuntime {
     while (this.fakeNeedles.length < this.spec.fakeNeedleCount && tries < 2000 && cands.length > 0) {
       tries++
       const c = cands[this.rng.int(0, cands.length - 1)]
-      const [x, , z] = g.center(c[0], 0, c[2])
+      // A-29：c = [i, k, 草柱高度]；TapTap 用格子 k 做 z（LUA/game/rogue_tower.lua:346）。
+      const [x, , z] = g.center(c[0], 0, TAPTAP_RULES ? c[1] : c[2])
       const y = this.rng.range(0.3, Math.max(0.36, Math.min(1.6, c[2] * g.cs * 0.45)))
       if (far(x, z, 3.0)) {
         const [ci, cj, ck] = g.cellOf(x, y, z)
@@ -408,7 +410,8 @@ export class RogueFloorRuntime {
     while (this.decoys.length < this.spec.decoyCount && tries < 2000 && cands.length > 0) {
       tries++
       const c = cands[this.rng.int(0, cands.length - 1)]
-      const [x, , z] = g.center(c[0], 0, c[2])
+      // A-29：同上（LUA/game/rogue_tower.lua:359）。
+      const [x, , z] = g.center(c[0], 0, TAPTAP_RULES ? c[1] : c[2])
       const y = this.rng.range(0.3, Math.max(0.36, Math.min(1.5, c[2] * g.cs * 0.42)))
       if (far(x, z, 2.4)) {
         const [ci, cj, ck] = g.cellOf(x, y, z)
