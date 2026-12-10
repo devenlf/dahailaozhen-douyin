@@ -315,8 +315,10 @@ export class GameSession {
 
   displayRemaining(): number {
     if (TAPTAP_RULES) {
-      // A-55：session.lua:264-267。救灾 = 原始草 + 灾草（都写在网格里，即 grid.remaining）；
-      // 稻草怪只算地面草：身体单独记账（A-36 接入后由 monster.groundTicks 提供，之前退回整个网格）。
+      // A-55：session.lua:264-267。救灾 = 原始草 + 灾草（按记账质量，不按可见密度）；
+      // 稻草怪只算地面草：身体单独记账（monster.groundTicks）。
+      const dis = this.disaster as { hay?: { original: number; live: number } } | null
+      if (dis?.hay) return (dis.hay.original + dis.hay.live) * HAY_CFG.strawPerTick
       const ground = (this.monster as { groundTicks?: number } | null)?.groundTicks
       return (typeof ground === 'number' ? ground : this.grid.remaining) * HAY_CFG.strawPerTick
     }
