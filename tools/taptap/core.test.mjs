@@ -428,11 +428,14 @@ const near = (a, b, eps = 1e-9) => Math.abs(a - b) <= eps
 // ---------------------------------------------------------------- A-55 剩余草量（session.lua:264-267）
 {
   const m = new GameSession({ levelId: 'straw_monster', seed: 91 })
-  assert.equal(m.displayRemaining(), m.grid.remaining * HAY_CFG.strawPerTick)
+  // 稻草怪控制器（A-36）提供 groundTicks：只算地面草，不含身体
+  assert.equal(typeof m.monster.groundTicks, 'number')
+  assert.equal(m.displayRemaining(), m.monster.groundTicks * HAY_CFG.strawPerTick)
+  assert.ok(m.displayRemaining() < m.grid.remaining * HAY_CFG.strawPerTick, '不含身体草量')
   m.monster.groundTicks = 1234
   assert.equal(m.displayRemaining(), 1234 * HAY_CFG.strawPerTick, 'A-55 稻草怪只算地面草')
   const d = new GameSession({ levelId: 'disaster_v1', seed: 92 })
-  assert.equal(d.displayRemaining(), d.grid.remaining * HAY_CFG.strawPerTick, 'A-55 救灾 = 原始草 + 灾草（都在网格里）')
+  assert.equal(d.displayRemaining(), (d.disaster.hay.original + d.disaster.hay.live) * HAY_CFG.strawPerTick, 'A-55 救灾 = 原始草 + 灾草')
 }
 
 // ---------------------------------------------------------------- 存档兼容：旧快照没有 firstCoinAt / farTime

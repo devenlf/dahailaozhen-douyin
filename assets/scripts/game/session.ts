@@ -27,6 +27,7 @@ import { RogueFloorRuntime, type RogueFloorSpec } from './rogue_tower'
 import { AdWeapons, type AdWeaponOffer, type AdWeaponView } from './adweapons'
 import type { DurableAdState } from '../Ads'
 import { TAPTAP_RULES } from '../platform'
+import { TapTapMonsterController } from './taptap_monster'
 
 /** Maker views.needleGoal: where to go next once the needle matters (direction is relative to view). */
 export interface NeedleGoal {
@@ -287,6 +288,8 @@ export class GameSession {
         this.escape.start()
       } else {
         this.needle.place(this.level, this.seed)
+        // 抖音版稻草怪：按 TapTap 布局重写草堆并专用放针（须在箱子避针之前）。
+        if (TAPTAP_RULES && this.level.monster) this.monster = new TapTapMonsterController(this, true)
         this.crates.placeFixed(this.level, this.needle)
         this.crates.placeRaised(this.level)
         this.crates.placeTimers(this.level, this.needle, this.venue)
@@ -297,7 +300,7 @@ export class GameSession {
       this.player.teleport(sp.x, sp.y, sp.z, sp.yaw)
     }
 
-    if (this.level.monster) this.monster = new MonsterController(this)
+    if (this.level.monster && !this.monster) this.monster = TAPTAP_RULES ? new TapTapMonsterController(this, false) : new MonsterController(this)
     if (this.level.disaster) this.disaster = createDisasterController(this, Boolean(opts.restore))
     if (this.level.siege) this.siege = new SiegeController(this, Boolean(opts.restore))
     if (this.level.tutorial) this.guide = new Guide(this, opts.tutorialDone)
@@ -1571,7 +1574,8 @@ export class GameSession {
         this.events.push({ type: 'Swing', tool: tool.id })
       }
       if (this.monster) {
-        this.monster.fireStep(dt, Boolean((tool.fire || tool.wind) && input.fireHeld && this.tools.switchTimer <= 0), ox, oy, oz, dx, dy, dz, tool.rangeM)
+        // TapTap 只有火系能打断（session.lua:905），233 风系也算。
+        this.monster.fireStep(dt, Boolean((tool.fire || (tool.wind && !TAPTAP_RULES)) && input.fireHeld && this.tools.switchTimer <= 0), ox, oy, oz, dx, dy, dz, tool.rangeM)
       }
 
       if (hit && ticks > 0) {
