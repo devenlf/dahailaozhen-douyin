@@ -12,8 +12,8 @@ import type { RelicStore } from '../game/relics'
 import { PLASMA_CANNON_CD, type GameSession } from '../game/session'
 import { DAILY_MUTATOR_BY_ID, dailyDateKey, dailySpec } from '../game/storm_season'
 import {
-  ROGUE_BASE_BY_ID, ROGUE_FIRE_TIERS, ROGUE_FIRE_WEAPON, ROGUE_GOD_MIN_FLOOR, ROGUE_INF_FLOOR, ROGUE_MAX_LV, ROGUE_REVIVE_LIMIT,
-  ROGUE_SKILL_BY_ID, ROGUE_WEAPONS, ROGUE_WEAPON_BY_ID, type RogueBuild,
+  ROGUE_BASE_BY_ID, ROGUE_BASES, ROGUE_FIRE_TIERS, ROGUE_FIRE_WEAPON, ROGUE_GOD_MIN_FLOOR, ROGUE_INF_CARDS, ROGUE_INF_FLOOR, ROGUE_MAX_LV,
+  ROGUE_REVIVE_LIMIT, ROGUE_SKILL_BY_ID, ROGUE_SKILLS, ROGUE_TICKETS_ON_WEAPONS, ROGUE_WEAPONS, ROGUE_WEAPON_BY_ID, type RogueBuild,
   type RogueRarity, type RogueUpgradeItem, type RogueWeaponId,
 } from '../game/rogue_cards'
 import { ROGUE_AFFIX_META, type RogueTowerRun } from '../game/rogue_tower'
@@ -33,6 +33,16 @@ import { TouchPadCanvas, type SafeInsets } from './TouchPadCanvas'
 const document = uiDocument
 const window = uiWindow
 const getComputedStyle = (el: Element) => uiWindow.getComputedStyle(el)
+
+/** 海草塔构筑的等级签名（各项等级、券数、火种、神装归属）：签名不变，面板价格就不变。 */
+function rogueBuildSig(b: RogueBuild): string {
+  let s = `${b.fireTier}|${b.freeTickets}|${b.upgradesBought}|${b.weaponOrder.join(',')}|${b.pendingWeapons.join(',')}|`
+  for (const w of ROGUE_WEAPONS) s += `${b.weaponLvOf(w.id)}${b.weaponEvoOf(w.id) ? 'e' : ''},`
+  for (const d of ROGUE_SKILLS) s += `${b.skills[d.id] ?? 0},`
+  for (const d of ROGUE_BASES) s += `${b.bases[d.id] ?? 0},`
+  for (const d of ROGUE_INF_CARDS) s += `${b.inf[d.id] ?? 0},`
+  return s
+}
 
 export type UiPage =
   | 'loading'
@@ -4075,6 +4085,10 @@ export class DomUi {
 
   /** 海草塔升级面板的当前分页（属性 / 神器）。 */
   private rogueTab: 'attr' | 'god' = 'god'
+  /** HUD「升级」入口缓存：构筑签名 + 层数不变时沿用上次算出的最低价 / 能否用券。 */
+  private rogueUpPriceSig = ''
+  private rogueUpCheapest: number | null = null
+  private rogueUpTicket = false
   /** 神装弹框倒计时文字（每秒原地更新，不重建弹框，呼吸动画不中断）。 */
   private rogueDropTimer: HTMLElement | null = null
 
@@ -4096,7 +4110,7 @@ export class DomUi {
     const floor = rogueRun.floor
     const inFloor = Boolean(floorRun)
     const compact = this.viewH < 430
-    const price = b.upgradePrice()
+    const cheapest = b.cheapestUpgradePrice(floor)
     const tickets = b.freeTickets
     const videoOff = adWaiting || (!adFreeOwned && !adAvailable)
     const video = (text: string) => adFreeOwned ? `✓ 免广告${text}` : `📺 看视频${text}`
@@ -4114,7 +4128,7 @@ export class DomUi {
     titleBox.innerHTML = `
       <div style="font-size:${compact ? 17 : 20}px;font-weight:900;color:#ffe9b3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🏰 ${esc(title)}</div>
       <div style="font-size:${compact ? 12 : 13}px;color:#cec0a2;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-        💰 <b style="color:#ffe49c;font-size:${compact ? 14 : 16}px;">${formatNumber(wallet)}</b> 金币 · ${tickets > 0 ? `<b style="color:#ffd76a;">免费升级 ×${tickets}</b>` : `升级一次 <b style="color:#ffd76a;">${formatNumber(price)}</b>`}
+        💰 <b style="color:#ffe49c;font-size:${compact ? 14 : 16}px;">${formatNumber(wallet)}</b> 金币${tickets > 0 ? ` · <b style="color:#ffd76a;">免费升级 ×${tickets}</b>` : cheapest !== null ? ` · 升级 <b style="color:#ffd76a;">${formatNumber(cheapest)}</b> 起` : ''}
       </div>`
     head.appendChild(titleBox)
     if (b.canClaimAdFreeUpgrade(floor)) {
@@ -4170,9 +4184,9 @@ export class DomUi {
     const upgradeButton = (it: RogueUpgradeItem) => {
       if (it.maxed) return this.btn(it.kind === 'weapon_evo' ? '已进化' : '已满级', () => {}, 'default', true)
       if (it.locked) return this.btn(it.locked, () => {}, 'default', true)
-      if (tickets > 0) return this.btn('🎁 免费升级', () => this.cb.onBuyRogueUpgrade?.(it.key), 'warm', adWaiting)
+      if (tickets > 0 && it.ticketOk) return this.btn('🎁 免费升级', () => this.cb.onBuyRogueUpgrade?.(it.key), 'warm', adWaiting)
       const verb = it.kind === 'weapon_evo' ? '进化' : it.fromLv === 0 ? '学习' : '升级'
-      return this.btn(`${verb} 💰${formatNumber(price)}`, () => this.cb.onBuyRogueUpgrade?.(it.key), 'primary', adWaiting || wallet < price)
+      return this.btn(`${verb} 💰${formatNumber(it.price)}`, () => this.cb.onBuyRogueUpgrade?.(it.key), 'primary', adWaiting || wallet < it.price)
     }
 
     if (this.rogueTab === 'attr') {
@@ -4241,7 +4255,9 @@ export class DomUi {
     foot.style.cssText = 'display:flex;align-items:center;gap:8px;flex-shrink:0;min-height:20px;'
     const hint = document.createElement('div')
     hint.style.cssText = `font-size:${compact ? 12 : 13}px;color:#cec0a2;min-width:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;`
-    hint.textContent = notice || (this.rogueTab === 'god' ? `第 ${ROGUE_GOD_MIN_FLOOR} 层起宝箱有机会开出神装，看视频即可永久解锁` : '每次用金币升级后，下一次价格会上涨')
+    hint.textContent = notice || (this.rogueTab === 'god'
+      ? tickets > 0 && !ROGUE_TICKETS_ON_WEAPONS ? '免费升级只能用在属性页，神器升级与进化需要金币' : `第 ${ROGUE_GOD_MIN_FLOOR} 层起宝箱有机会开出神装，看视频即可永久解锁`
+      : '每一项单独计价，等级越高升级越贵')
     foot.appendChild(hint)
     if (adWaiting) foot.appendChild(this.btn('取消视频', () => this.cb.onCancelAdWait()))
     wrap.appendChild(foot)
@@ -4315,19 +4331,29 @@ export class DomUi {
     if (this.rogueDropTimer.textContent !== txt) this.rogueDropTimer.textContent = txt
   }
 
-  /** HUD「升级」入口：显示下次价格，能升级 / 有免费升级 / 有待解锁神装时发光。 */
+  /** HUD「升级」入口：显示最便宜一项的价格，能升级 / 有免费升级 / 有待解锁神装时发光。 */
   private updateRogueUpButton(R: { rogueUpBtn?: HTMLButtonElement; lastRogueUpKey?: string }, run: GameSession) {
     const rogue = run.rogue
     if (!rogue || !R.rogueUpBtn) return
     const b = rogue.build
+    const floor = rogue.spec.floor
     const balance = Math.floor(run.eco.balance)
-    const price = b.upgradePrice()
+    // 最便宜一项 / 能否用券要遍历整张面板，只在等级、券数或层数变化时重算，不每帧算。
+    const sig = `${rogueBuildSig(b)}@${floor}`
+    if (sig !== this.rogueUpPriceSig) {
+      this.rogueUpPriceSig = sig
+      this.rogueUpCheapest = b.cheapestUpgradePrice(floor)
+      this.rogueUpTicket = b.canUseTicket(floor)
+    }
+    const cheapest = this.rogueUpCheapest, ticket = this.rogueUpTicket
     const supply = b.nextFireTier()
-    const key = `${balance}:${price}:${b.freeTickets}:${supply?.tier ?? 0}:${b.upgradesBought}`
+    const key = `${balance}:${supply?.tier ?? 0}:${sig}`
     if (key === R.lastRogueUpKey) return
     R.lastRogueUpKey = key
-    const ready = b.hasAffordableUpgrade(rogue.spec.floor, balance)
-    const right = b.freeTickets > 0 ? `<span style="color:#ffd76a;">免费 ×${b.freeTickets}</span>` : `<span>💰${formatNumber(price)}</span>`
+    // 与 b.hasAffordableUpgrade(floor, balance) 等价：有能用的券，或最便宜一项买得起
+    const ready = ticket || (cheapest !== null && balance >= cheapest)
+    const right = ticket ? `<span style="color:#ffd76a;">免费 ×${b.freeTickets}</span>`
+      : cheapest !== null ? `<span>💰${formatNumber(cheapest)}</span>` : '<span>已满级</span>'
     R.rogueUpBtn.innerHTML = `<b>⬆️ 升级</b>${right}`
     R.rogueUpBtn.classList.toggle('ready', ready || Boolean(supply && rogue.spec.floor <= 1))
   }

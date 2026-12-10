@@ -191,7 +191,7 @@ export function rogueFloorSpec(
     spawn,
     fixed: fixedCrates,
     tip: isBoss
-      ? `第 ${f} 层 Boss 关！破除障碍找回金针，过关享 2 连抽奖励！`
+      ? `第 ${f} 层 Boss 关！破除障碍找回金针，过关送 1 次免费升级！`
       : affixes.length
       ? `第 ${f} 层词缀：${affixes.map(a => ROGUE_AFFIX_META[a].name).join(' · ')}`
       : `第 ${f} 层：用你的肉鸽流派迅速清草找针！`,

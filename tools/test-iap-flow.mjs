@@ -30,6 +30,7 @@ const compiled = await build({
       export { GameSession } from './assets/scripts/game/session.ts'
       export { EndlessRun } from './assets/scripts/game/modes.ts'
       export { RogueTowerRun } from './assets/scripts/game/rogue_tower.ts'
+      export { ROGUE_TICKETS_ON_WEAPONS } from './assets/scripts/game/rogue_cards.ts'
     `,
     resolveDir: resolve('.'),
     loader: 'ts',
@@ -69,7 +70,7 @@ const compiled = await build({
     },
   }],
 })
-const { Boot, GameSession, EndlessRun, RogueTowerRun } = await import('data:text/javascript;base64,' + Buffer.from(compiled.outputFiles[0].contents).toString('base64'))
+const { Boot, GameSession, EndlessRun, RogueTowerRun, ROGUE_TICKETS_ON_WEAPONS } = await import('data:text/javascript;base64,' + Buffer.from(compiled.outputFiles[0].contents).toString('base64'))
 
 function newEnvironment() {
   environment = {
@@ -1533,16 +1534,27 @@ function towerPanel(boot) {
   assert.equal(snap.pendingDraft, undefined)
   assert.equal(boot.rogueGodFocus, null, 'the popup closes')
   assert.equal(boot.page, 'rogue_panel')
-  // Free upgrade: once per floor, then spent on any item without coins
+  // Free upgrade: once per floor, then spent without coins (on weapons too while ROGUE_TICKETS_ON_WEAPONS is on)
   const free = boot.watchRogueFreeUpgrade()
   finish('completed')
   await free
   assert.equal(boot.rogueRun.build.freeTickets, 1)
+  assert.match(boot.notice, ROGUE_TICKETS_ON_WEAPONS ? /，任选一项点「免费升级」/ : /在「属性」里任选一项/)
   await boot.watchRogueFreeUpgrade()
   assert.equal(calls, 4, 'second free upgrade on the same floor never opens a video')
+  assert.equal(boot.rogueWallet(), 0)
   boot.buyRogueUpgrade('w:RW_PLASMA')
-  assert.equal(boot.rogueRun.build.weaponLvOf('RW_PLASMA'), 2)
-  assert.equal(boot.rogueRun.build.freeTickets, 0)
+  if (ROGUE_TICKETS_ON_WEAPONS) {
+    assert.equal(boot.rogueRun.build.weaponLvOf('RW_PLASMA'), 2)
+    assert.equal(boot.rogueRun.build.freeTickets, 0)
+  } else {
+    assert.equal(boot.rogueRun.build.weaponLvOf('RW_PLASMA'), 1, 'weapons always cost coins')
+    assert.equal(boot.notice, '金币不足，还差 150 金币')
+    assert.equal(boot.rogueRun.build.freeTickets, 1)
+    boot.buyRogueUpgrade('b:RB_SPRINT')
+    assert.equal(boot.rogueRun.build.baseLv('RB_SPRINT'), 1)
+    assert.equal(boot.rogueRun.build.freeTickets, 0)
+  }
   assert.equal(boot.rogueRun.build.upgradesBought, 0)
 }
 
@@ -1583,13 +1595,13 @@ for (const purchase of ['buyMechaSkin', 'buyStormVacuum', 'buyAdFreePass']) {
   rr.coins = 120
   boot.buyRogueUpgrade('b:RB_SPRINT')
   assert.equal(rr.build.baseLv('RB_SPRINT'), 1)
-  assert.equal(rr.coins, 70)
+  assert.equal(rr.coins, 90, 'rare Lv0→1 costs 30')
   boot.buyRogueUpgrade('b:RB_SPRINT')
   assert.equal(rr.build.baseLv('RB_SPRINT'), 2)
-  assert.equal(rr.coins, 15)
+  assert.equal(rr.coins, 45, 'rare Lv1→2 costs 45')
   boot.buyRogueUpgrade('b:RB_SPRINT')
   assert.equal(rr.build.baseLv('RB_SPRINT'), 2, 'not enough coins')
-  assert.match(boot.notice, /金币不足/)
+  assert.equal(boot.notice, '金币不足，还差 25 金币', 'Lv2→3 costs 70')
   rr.coins = 100
   boot.buyRogueFireTier()
   assert.equal(rr.build.fireTier, 2, '打火机 can be bought with coins')
@@ -1613,7 +1625,7 @@ for (const purchase of ['buyMechaSkin', 'buyStormVacuum', 'buyAdFreePass']) {
   assert.equal(boot.page, 'rogue_panel')
   boot.buyRogueFireTier()
   boot.buyRogueUpgrade('b:RB_TIME')
-  assert.equal(s.eco.balance, 300 - 80 - 50)
+  assert.equal(s.eco.balance, 300 - 80 - 40, '打火机 80 + 时间沙漏 (epic) Lv0→1 40')
   assert.equal(s.toolDef().id, 'T02', 'the floor holds the new starter tool at once')
   assert.equal(r2.build.baseLv('RB_TIME'), 1)
   boot.closeRoguePanel()

@@ -22,7 +22,7 @@ import {
   LEGACY_LEADERBOARD_KEY, ProfileStore, recordModeOf, RunTracker, TITLE_BY_ID, type ClearOutcome,
 } from './game/profile'
 import { RelicStore } from './game/relics'
-import { RogueBuild, ROGUE_FIRE_MAX_TIER, ROGUE_REVIVE_SEC, ROGUE_WEAPON_BY_ID, type RogueWeaponId } from './game/rogue_cards'
+import { RogueBuild, ROGUE_FIRE_MAX_TIER, ROGUE_REVIVE_SEC, ROGUE_TICKETS_ON_WEAPONS, ROGUE_WEAPON_BY_ID, type RogueWeaponId } from './game/rogue_cards'
 import { ROGUE_AFFIX_META, RogueTowerRun, type RogueTowerRunSnapshot } from './game/rogue_tower'
 import { GameSession } from './game/session'
 import { dailyDateKey, dailySpec } from './game/storm_season'
@@ -1386,7 +1386,9 @@ export class Boot extends Component {
   private async watchRogueFreeUpgrade() {
     const rr = this.rogueRun
     if (!rr || !rr.build.canClaimAdFreeUpgrade(rr.floor)) return
-    await this.runRogueReward(rogueFreeUpgrade, 1, r => r.build.claimAdFreeUpgrade(r.floor), '🎁 获得 1 次免费升级，任选一项点「免费升级」！')
+    await this.runRogueReward(rogueFreeUpgrade, 1, r => r.build.claimAdFreeUpgrade(r.floor), ROGUE_TICKETS_ON_WEAPONS
+      ? '🎁 获得 1 次免费升级，任选一项点「免费升级」！'
+      : '🎁 获得 1 次免费升级，在「属性」里任选一项点「免费升级」！')
   }
 
   /**

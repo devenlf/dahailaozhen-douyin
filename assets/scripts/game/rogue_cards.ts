@@ -667,13 +667,66 @@ export const ROGUE_FIRE_TIERS: readonly RogueFireTierDef[] = [
 ]
 export const ROGUE_FIRE_MAX_TIER = 4
 
-// ---- 升级面板：每次花金币升级后，下一次升级价格上涨 ----
-export const ROGUE_UPGRADE_BASE_PRICE = 50
-export const ROGUE_UPGRADE_PRICE_GROWTH = 1.12
+// ---- 升级面板：每一项按自己的等级单独计价（不再有全局涨价计数）----
+/** 所有升级统一：每升一级，下一级价格 ×1.5（涨 50%）。 */
+export const ROGUE_PRICE_GROWTH = 1.5
+/** 神器 Lv n → n+1：round5(150 × 1.5^(n−1))（150 / 225 / 340 / 505 / 760）。 */
+export const ROGUE_WEAPON_BASE_PRICE = 150
+/** 超武进化（满级 + 钥匙技能 Lv1）：接着神器价格再涨 50%，round5(150 × 1.5^5) = 1140。 */
+export const ROGUE_EVO_PRICE = 1140
+/** 属性 / 技能 当前 Lv n 的下一级：round5(30 × 稀有度倍率 × 1.5^n)。 */
+export const ROGUE_ATTR_BASE_PRICE = 30
+export const ROGUE_RARITY_PRICE_MUL: Record<RogueRarity, number> = { common: 1, rare: 1, epic: 1.3, legend: 1.6 }
+/** 点石成金（加金币收益）自带更高的倍率：传说 ×1.6 再 ×2。 */
+export const ROGUE_MIDAS_ID: RogueBaseId = 'RB_MIDAS'
+export const ROGUE_MIDAS_PRICE_MUL = 3.2
+/** 无限突破（每张卡单独计价）：round5(400 × 1.5^这张卡的等级)。 */
+export const ROGUE_INF_BASE_PRICE = 400
+export const ROGUE_INF_PRICE_GROWTH = ROGUE_PRICE_GROWTH
+/**
+ * 免费升级券（每层看视频 / Boss 通关）能不能用在神器升级与超武进化上。
+ * true：任何一项都能用（现状）；false：只能用在属性 / 技能 / 无限突破，神器与进化一律花金币。
+ */
+export const ROGUE_TICKETS_ON_WEAPONS: boolean = true
 
-export function rogueUpgradeBasePrice(bought: number): number {
-  const n = Math.max(0, Math.floor(bought))
-  return Math.max(5, Math.round((ROGUE_UPGRADE_BASE_PRICE * Math.pow(ROGUE_UPGRADE_PRICE_GROWTH, n)) / 5) * 5)
+const round5 = (x: number) => Math.round(x / 5) * 5
+
+/** Coins for a god weapon going from `lv` to `lv + 1` (before the 点石成金 discount). */
+export function rogueWeaponUpgradePrice(lv: number): number {
+  const n = Math.max(1, Math.min(ROGUE_MAX_LV - 1, Math.floor(lv)))
+  return round5(ROGUE_WEAPON_BASE_PRICE * Math.pow(ROGUE_PRICE_GROWTH, n - 1))
+}
+
+/** Coins for an attribute / skill at `curLv` (before the 点石成金 discount). */
+export function rogueAttrUpgradePrice(rarity: RogueRarity, curLv: number, id?: string): number {
+  const mul = id === ROGUE_MIDAS_ID ? ROGUE_MIDAS_PRICE_MUL : ROGUE_RARITY_PRICE_MUL[rarity] ?? 1
+  return round5(ROGUE_ATTR_BASE_PRICE * mul * Math.pow(ROGUE_PRICE_GROWTH, Math.max(0, Math.floor(curLv))))
+}
+
+/** Coins for an infinite breakthrough card at `cardLv` (before the 点石成金 discount). */
+export function rogueInfUpgradePrice(cardLv: number): number {
+  return round5(ROGUE_INF_BASE_PRICE * Math.pow(ROGUE_INF_PRICE_GROWTH, Math.max(0, Math.floor(cardLv))))
+}
+
+/** 点石成金 discount: Lv3 ×0.9, Lv6 ×0.8. */
+export function roguePriceMul(midasLv: number): number {
+  return midasLv >= 6 ? 0.8 : midasLv >= 3 ? 0.9 : 1
+}
+
+/** Final coin price: base × discount, rounded to 5, at least 5. */
+export function rogueDiscountedPrice(base: number, priceMul: number): number {
+  return Math.max(5, round5(base * priceMul))
+}
+
+/** Whether a free-upgrade ticket can pay for this kind of upgrade. */
+export function rogueTicketUsable(kind: RogueUpgradeKind, onWeapons: boolean = ROGUE_TICKETS_ON_WEAPONS): boolean {
+  return onWeapons || (kind !== 'weapon_up' && kind !== 'weapon_evo')
+}
+
+function cheapestPrice(items: readonly RogueUpgradeItem[]): number | null {
+  let best: number | null = null
+  for (const i of items) if (best === null || i.price < best) best = i.price
+  return best
 }
 
 // ---- 宝箱神装：喷火神器只走开局补给，其余 5 把从宝箱掉落，掉落后看视频永久解锁 ----
@@ -716,6 +769,10 @@ export interface RogueUpgradeItem {
   maxed: boolean
   /** Why it cannot be bought yet (e.g. evolution needs its key skill). */
   locked?: string
+  /** Coin price of this item's next level, 点石成金 discount included (0 once maxed). */
+  price: number
+  /** Whether a free-upgrade ticket can pay for it (see ROGUE_TICKETS_ON_WEAPONS). */
+  ticketOk: boolean
 }
 
 export type RogueGodStatus = 'owned' | 'pending' | 'locked'
@@ -832,7 +889,7 @@ export class RogueBuild {
   godDry = 0
   /** Floor of the last god-weapon drop (at most one per floor). */
   godFloor = 0
-  /** Coin upgrades bought so far (drives the price). Free upgrades do not count. */
+  /** Coin upgrades bought so far (statistic only; prices come from each item's level). Free upgrades do not count. */
   upgradesBought = 0
   /** 免费升级次数（Boss 通关 / 每层看视频 / 旧存档补偿）。 */
   freeTickets = 0
@@ -1039,9 +1096,9 @@ export class RogueBuild {
 
   // ==================== 升级面板 ====================
 
-  upgradePrice(): number {
-    const mul = this.computeStats().priceMul
-    return Math.max(5, Math.round((rogueUpgradeBasePrice(this.upgradesBought) * mul) / 5) * 5)
+  /** Price multiplier from 点石成金 (1 / 0.9 / 0.8); same as computeStats().priceMul. */
+  private priceMul(): number {
+    return roguePriceMul(this.baseLv(ROGUE_MIDAS_ID))
   }
 
   private weaponItem(id: RogueWeaponId): RogueUpgradeItem {
@@ -1051,7 +1108,10 @@ export class RogueBuild {
     const key = ROGUE_SKILL_BY_ID[w.evoSkill]
     const base = { key: `w:${id}`, id, icon: w.icon, imgIcon: w.imgIcon, rarity: 'legend' as RogueRarity, maxLv: ROGUE_MAX_LV }
     if (evo) {
-      return { ...base, kind: 'weapon_evo', name: w.evoName, fromLv: ROGUE_MAX_LV, toLv: ROGUE_MAX_LV, desc: w.evoDesc, subDesc: '已进化为超武', maxed: true }
+      return {
+        ...base, kind: 'weapon_evo', name: w.evoName, fromLv: ROGUE_MAX_LV, toLv: ROGUE_MAX_LV, desc: w.evoDesc, subDesc: '已进化为超武', maxed: true,
+        price: 0, ticketOk: rogueTicketUsable('weapon_evo'),
+      }
     }
     if (lv >= ROGUE_MAX_LV) {
       return {
@@ -1059,12 +1119,16 @@ export class RogueBuild {
         subDesc: `满级 + 「${key.name}」Lv1 即可进化`,
         maxed: false,
         locked: this.skillLv(key.id) >= 1 ? undefined : `需学「${key.name}」`,
+        price: rogueDiscountedPrice(ROGUE_EVO_PRICE, this.priceMul()),
+        ticketOk: rogueTicketUsable('weapon_evo'),
       }
     }
     return {
       ...base, kind: 'weapon_up', name: w.name, fromLv: lv, toLv: lv + 1, desc: w.levelDesc[lv],
       subDesc: lv + 1 === ROGUE_MAX_LV ? `满级后配合「${key.name}」可进化超武` : w.tag,
       maxed: false,
+      price: rogueDiscountedPrice(rogueWeaponUpgradePrice(lv), this.priceMul()),
+      ticketOk: rogueTicketUsable('weapon_up'),
     }
   }
 
@@ -1087,6 +1151,8 @@ export class RogueBuild {
       subDesc: s.pairsWith ? `「${ROGUE_WEAPON_BY_ID[s.pairsWith].name}」超武钥匙` : s.summary,
       maxed,
       locked: this.skillUnlocked(s) ? undefined : `需解锁${s.pairsWith ? ROGUE_WEAPON_BY_ID[s.pairsWith].name : '神装'}`,
+      price: maxed ? 0 : rogueDiscountedPrice(rogueAttrUpgradePrice(s.rarity, cur, s.id), this.priceMul()),
+      ticketOk: rogueTicketUsable('skill'),
     }
   }
 
@@ -1108,11 +1174,14 @@ export class RogueBuild {
       desc: maxed ? b.levelDesc[ROGUE_MAX_LV - 1] : b.levelDesc[next - 1],
       subDesc: b.summary,
       maxed,
+      price: maxed ? 0 : rogueDiscountedPrice(rogueAttrUpgradePrice(b.rarity, cur, b.id), this.priceMul()),
+      ticketOk: rogueTicketUsable('base'),
     }
   }
 
   private infItem(inf: RogueInfDef): RogueUpgradeItem {
     const cur = this.infLv(inf.id)
+    const maxed = !this.infUpgradeable(inf.id)
     return {
       key: `i:${inf.id}`,
       kind: 'infinite',
@@ -1124,7 +1193,9 @@ export class RogueBuild {
       toLv: cur + 1,
       maxLv: 99,
       desc: inf.desc,
-      maxed: !this.infUpgradeable(inf.id),
+      maxed,
+      price: maxed ? 0 : rogueDiscountedPrice(rogueInfUpgradePrice(cur), this.priceMul()),
+      ticketOk: rogueTicketUsable('infinite'),
     }
   }
 
@@ -1193,29 +1264,48 @@ export class RogueBuild {
   }
 
   /**
-   * Buys one upgrade. A free upgrade is used first when available; otherwise it costs
-   * `upgradePrice()` coins out of `balance` and raises the next price.
+   * Buys one upgrade. A free upgrade is used first when available and the item accepts tickets;
+   * otherwise it costs the item's own `price` out of `balance`.
    */
   buyUpgrade(key: string, floor: number, balance: number): { ok: boolean; cost: number; free: boolean; item?: RogueUpgradeItem } {
     const item = this.findUpgrade(key, floor)
     if (!item || item.maxed || item.locked) return { ok: false, cost: 0, free: false }
-    if (this.freeTickets > 0) {
+    if (this.freeTickets > 0 && item.ticketOk) {
       this.freeTickets -= 1
       this.applyUpgrade(item)
       return { ok: true, cost: 0, free: true, item }
     }
-    const cost = this.upgradePrice()
+    const cost = item.price
     if (Math.floor(balance) < cost) return { ok: false, cost, free: false, item }
     this.applyUpgrade(item)
     this.upgradesBought += 1
     return { ok: true, cost, free: false, item }
   }
 
-  /** True when something in the panel can be bought with `balance` (or a free upgrade). */
+  /** Everything that can be bought right now (not maxed, not locked): owned weapons, then the attribute list. */
+  purchasableUpgrades(floor: number): RogueUpgradeItem[] {
+    const out: RogueUpgradeItem[] = []
+    for (const g of this.godPanel()) if (g.item && !g.item.maxed && !g.item.locked) out.push(g.item)
+    for (const i of this.attributePanel(floor)) if (!i.maxed && !i.locked) out.push(i)
+    return out
+  }
+
+  /** Coin price of the cheapest purchasable upgrade (null when nothing can be bought). */
+  cheapestUpgradePrice(floor: number): number | null {
+    return cheapestPrice(this.purchasableUpgrades(floor))
+  }
+
+  /** True when a free ticket is held and some purchasable upgrade accepts it. */
+  canUseTicket(floor: number): boolean {
+    return this.freeTickets > 0 && this.purchasableUpgrades(floor).some(i => i.ticketOk)
+  }
+
+  /** True when the cheapest purchasable upgrade fits in `balance`, or a held free ticket fits some purchasable upgrade. */
   hasAffordableUpgrade(floor: number, balance: number): boolean {
-    if (this.freeTickets <= 0 && balance < this.upgradePrice()) return false
-    const items = [...this.godPanel().map(g => g.item), ...this.attributePanel(floor)]
-    return items.some(i => i && !i.maxed && !i.locked)
+    const items = this.purchasableUpgrades(floor)
+    if (this.freeTickets > 0 && items.some(i => i.ticketOk)) return true
+    const cheapest = cheapestPrice(items)
+    return cheapest !== null && balance >= cheapest
   }
 
   /** One rewarded free upgrade per floor. */
@@ -1325,7 +1415,7 @@ export class RogueBuild {
     const anchorRange = anchorLv > 0 ? [0, 5, 7, 9, 11, 13, 16][anchorLv] : 0
     const anchorSlowMul = anchorLv > 0 ? [1, 0.70, 0.58, 0.46, 0.35, 0.25, 0.15][anchorLv] : 1
     const globalHazardSlowMul = Math.max(0.40, 1 - infSlow * 0.12)
-    const priceMul = midasLv >= 6 ? 0.8 : midasLv >= 3 ? 0.9 : 1
+    const priceMul = roguePriceMul(midasLv)
 
     return {
       weaponDef: w,

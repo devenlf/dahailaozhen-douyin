@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { build } from 'esbuild'
 
 const bundle = await build({
@@ -22,7 +23,9 @@ const {
   ROGUE_WEAPONS, ROGUE_SKILLS, ROGUE_BASES, ROGUE_INF_CARDS, ROGUE_MAX_LV,
   RogueBuild, RogueTowerRun, rogueFloorSpec, GameSession, ProfileStore,
   ROGUE_REVIVE_LIMIT, ROGUE_REVIVE_SEC, ROGUE_FIRE_TIERS, ROGUE_FIRE_WEAPON, ROGUE_INF_FLOOR,
-  rogueUpgradeBasePrice, rogueGodDropChance, legacyChargeSpent, ROGUE_GOD_OFFER_MS, ROGUE_GOD_MIN_FLOOR,
+  rogueGodDropChance, legacyChargeSpent, ROGUE_GOD_OFFER_MS, ROGUE_GOD_MIN_FLOOR,
+  rogueWeaponUpgradePrice, rogueAttrUpgradePrice, rogueInfUpgradePrice, rogueDiscountedPrice, roguePriceMul, rogueTicketUsable,
+  ROGUE_EVO_PRICE, ROGUE_RARITY_PRICE_MUL, ROGUE_MIDAS_ID, ROGUE_TICKETS_ON_WEAPONS,
 } = mod
 
 const mkInput = (patch = {}) => ({
@@ -224,11 +227,24 @@ for (const b of ROGUE_BASES) assert.equal(b.levelDesc.length, 6, `${b.id} must h
   assert.equal(restored.rogue.build.godFloor, 4)
 }
 
-// 6. Upgrade panel: price rises after each coin upgrade, free upgrades first, locks and max levels
+// 6. Upgrade panel: every item has its own price chain, free upgrades first, locks and max levels
 {
-  assert.equal(rogueUpgradeBasePrice(0), 50)
-  for (let n = 1; n < 40; n++) assert.ok(rogueUpgradeBasePrice(n) >= rogueUpgradeBasePrice(n - 1))
-  assert.ok(rogueUpgradeBasePrice(20) > 400)
+  // Price chains (before the 点石成金 discount)
+  assert.deepEqual([1, 2, 3, 4, 5].map(rogueWeaponUpgradePrice), [150, 225, 340, 505, 760], 'weapon Lv n→n+1 = round5(150 × 1.5^(n−1))')
+  assert.equal(ROGUE_EVO_PRICE, 1140, 'evolution continues the weapon chain: round5(150 × 1.5^5)')
+  const chain = (rarity, id) => [0, 1, 2, 3, 4, 5].map(lv => rogueAttrUpgradePrice(rarity, lv, id))
+  assert.deepEqual(chain('rare'), [30, 45, 70, 100, 150, 230])
+  assert.deepEqual(chain('epic'), [40, 60, 90, 130, 195, 295])
+  assert.deepEqual(chain('legend'), [50, 70, 110, 160, 245, 365])
+  assert.equal(ROGUE_MIDAS_ID, 'RB_MIDAS')
+  assert.deepEqual(chain('legend', ROGUE_MIDAS_ID), [95, 145, 215, 325, 485, 730], '点石成金 ×3.2')
+  assert.deepEqual(chain('common'), chain('rare'), 'unused common rarity prices like rare (×1)')
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 7].map(rogueInfUpgradePrice), [400, 600, 900, 1350, 2025, 3040, 4555, 6835])
+  for (const d of [...ROGUE_BASES, ...ROGUE_SKILLS]) assert.ok(ROGUE_RARITY_PRICE_MUL[d.rarity] > 0, `${d.id} has a priced rarity`)
+  assert.deepEqual([0, 2, 3, 5, 6].map(roguePriceMul), [1, 1, 0.9, 0.9, 0.8])
+  assert.equal(rogueDiscountedPrice(1, 0.8), 5, 'never below 5')
+  assert.equal(rogueDiscountedPrice(625, 0.9), 565, '562.5 rounds half up to 565')
+
   const b = new RogueBuild()
   const gods = b.godPanel()
   assert.deepEqual(gods.map(g => g.def.id), ROGUE_WEAPONS.map(w => w.id))
@@ -244,21 +260,31 @@ for (const b of ROGUE_BASES) assert.equal(b.levelDesc.length, 6, `${b.id} must h
   assert.equal(b.attributePanel(ROGUE_INF_FLOOR).length, 25, 'infinite breakthroughs from floor 16')
   assert.equal(b.findUpgrade('i:RI_POWER', 3), null)
 
-  // Coins
-  assert.equal(b.upgradePrice(), 50)
-  assert.deepEqual(b.buyUpgrade('b:RB_SPRINT', 1, 49), { ok: false, cost: 50, free: false, item: b.findUpgrade('b:RB_SPRINT', 1) })
-  const r1 = b.buyUpgrade('b:RB_SPRINT', 1, 50)
+  // Coins: each item charges its own price; buying one never changes another item's price
+  assert.equal(b.cheapestUpgradePrice(1), 30)
+  assert.deepEqual(
+    Object.fromEntries(attrs.map(i => [i.id, i.price])),
+    Object.fromEntries([...ROGUE_BASES, ...ROGUE_SKILLS].map(d => [d.id, rogueAttrUpgradePrice(d.rarity, 0, d.id)])),
+    'every attribute / skill starts at its rarity price',
+  )
+  assert.deepEqual(b.buyUpgrade('b:RB_SPRINT', 1, 29), { ok: false, cost: 30, free: false, item: b.findUpgrade('b:RB_SPRINT', 1) })
+  const r1 = b.buyUpgrade('b:RB_SPRINT', 1, 30)
   assert.equal(r1.ok, true)
-  assert.equal(r1.cost, 50)
+  assert.equal(r1.cost, 30)
   assert.equal(b.baseLv('RB_SPRINT'), 1)
-  assert.equal(b.upgradePrice(), rogueUpgradeBasePrice(1), 'next upgrade costs more')
-  // Free tickets are used first and do not raise the price
+  assert.equal(b.upgradesBought, 1, 'coin upgrades are still counted (statistic only)')
+  assert.equal(b.findUpgrade('b:RB_SPRINT', 1).price, 45, 'the bought item gets 50% dearer')
+  assert.equal(b.findUpgrade('b:RB_STAMINA', 1).price, 30, 'other items keep their own price')
+  assert.equal(b.findUpgrade('b:RB_ANCHOR', 1).price, 40, 'epic')
+  assert.equal(b.findUpgrade('b:RB_NEEDLE_EYE', 1).price, 50, 'legend')
+  assert.equal(b.findUpgrade('b:RB_MIDAS', 1).price, 95, '点石成金 has its own chain')
+  // Free tickets are used first and do not change prices
   b.freeTickets = 1
-  const price = b.upgradePrice()
   const r2 = b.buyUpgrade('s:RS_HASTE', 1, 0)
   assert.deepEqual([r2.ok, r2.free, r2.cost], [true, true, 0])
   assert.equal(b.freeTickets, 0)
-  assert.equal(b.upgradePrice(), price)
+  assert.equal(b.upgradesBought, 1, 'free upgrades are not counted')
+  assert.equal(b.findUpgrade('s:RS_HASTE', 1).price, 45, 'next level of the item, same chain')
   // Max level
   b.bases.RB_TIME = ROGUE_MAX_LV
   assert.equal(b.findUpgrade('b:RB_TIME', 1).maxed, true)
@@ -276,40 +302,44 @@ for (const b of ROGUE_BASES) assert.equal(b.levelDesc.length, 6, `${b.id} must h
   assert.equal(laser.status, 'owned')
   assert.equal(laser.item.key, 'w:RW_LASER', 'an unlocked god weapon has a single upgrade button')
   assert.equal(b.findUpgrade('s:RS_FUSION', 1).locked, undefined, 'its key skill unlocks in the attribute list')
+  const laserPrices = []
   for (let lv = 2; lv <= ROGUE_MAX_LV; lv++) {
     const it = b.findUpgrade('w:RW_LASER', 1)
     assert.equal(it.kind, 'weapon_up')
     assert.equal(it.toLv, lv)
-    assert.equal(b.buyUpgrade('w:RW_LASER', 1, 1e9).ok, true)
+    laserPrices.push(it.price)
+    assert.equal(b.buyUpgrade('w:RW_LASER', 1, it.price - 1).ok, false, 'one coin short')
+    const r = b.buyUpgrade('w:RW_LASER', 1, it.price)
+    assert.deepEqual([r.ok, r.cost], [true, it.price])
     assert.equal(b.weaponLvOf('RW_LASER'), lv, 'one level per upgrade')
   }
+  assert.deepEqual(laserPrices, [150, 225, 340, 505, 760], 'weapon price rises 50% per level')
   const evoBefore = b.findUpgrade('w:RW_LASER', 1)
   assert.equal(evoBefore.kind, 'weapon_evo')
   assert.ok(evoBefore.locked, 'evolution needs the key skill')
+  assert.equal(evoBefore.price, 1140, 'evolution price shown even while locked')
+  assert.equal(b.buyUpgrade('w:RW_LASER', 1, 1e9).ok, false, 'locked evolution cannot be bought')
   assert.equal(b.buyUpgrade('s:RS_FUSION', 1, 1e9).ok, true)
   assert.equal(b.findUpgrade('w:RW_LASER', 1).locked, undefined)
-  assert.equal(b.buyUpgrade('w:RW_LASER', 1, 1e9).ok, true)
+  assert.deepEqual(b.buyUpgrade('w:RW_LASER', 1, 1139), { ok: false, cost: 1140, free: false, item: b.findUpgrade('w:RW_LASER', 1) })
+  const evo = b.buyUpgrade('w:RW_LASER', 1, 1140)
+  assert.deepEqual([evo.ok, evo.cost], [true, 1140])
   assert.equal(b.weaponEvoOf('RW_LASER'), true)
   assert.equal(b.findUpgrade('w:RW_LASER', 1).maxed, true)
+  assert.equal(b.findUpgrade('w:RW_LASER', 1).price, 0, 'nothing left to pay for')
 
-  // 点石成金 lowers the price (Lv3 -10%, Lv6 -20%)
+  // RI_SLOW caps at Lv5; each infinite card has its own chain
   const m = new RogueBuild()
-  m.bases.RB_MIDAS = 3
-  assert.equal(m.upgradePrice(), 45)
-  m.bases.RB_MIDAS = 6
-  assert.equal(m.upgradePrice(), 40)
-  // RI_SLOW caps at Lv5
   m.inf.RI_SLOW = 5
   assert.equal(m.findUpgrade('i:RI_SLOW', 20).maxed, true)
-  assert.equal(m.buyUpgrade('i:RI_POWER', 20, 1e9).ok, true)
+  assert.equal(m.findUpgrade('i:RI_POWER', 20).price, 400)
+  const ri = m.buyUpgrade('i:RI_POWER', 20, 400)
+  assert.deepEqual([ri.ok, ri.cost], [true, 400])
   assert.equal(m.infLv('RI_POWER'), 1)
-
-  // Affordability hint
-  const h = new RogueBuild()
-  assert.equal(h.hasAffordableUpgrade(1, 49), false)
-  assert.equal(h.hasAffordableUpgrade(1, 50), true)
-  h.freeTickets = 1
-  assert.equal(h.hasAffordableUpgrade(1, 0), true)
+  assert.equal(m.findUpgrade('i:RI_POWER', 20).price, 600)
+  assert.equal(m.findUpgrade('i:RI_TIME', 20).price, 400, 'other infinite cards keep their own price')
+  m.inf.RI_TIME = 5
+  assert.equal(m.findUpgrade('i:RI_TIME', 20).price, 3040)
 
   // One rewarded free upgrade per floor
   const a = new RogueBuild()
@@ -318,6 +348,186 @@ for (const b of ROGUE_BASES) assert.equal(b.levelDesc.length, 6, `${b.id} must h
   assert.equal(a.canClaimAdFreeUpgrade(3), false)
   assert.equal(a.claimAdFreeUpgrade(3), false)
   assert.equal(a.canClaimAdFreeUpgrade(4), true)
+}
+
+// 6b. Two weapons have independent chains; 点石成金 discounts weapons, attributes and infinite cards alike
+{
+  const b = new RogueBuild()
+  b.unlockFireWeapon()
+  addWeapon(b, 'RW_LASER')
+  for (const want of [150, 225, 340]) assert.equal(b.buyUpgrade('w:RW_INCIN', 1, 1e9).cost, want)
+  assert.equal(b.findUpgrade('w:RW_INCIN', 1).price, 505)
+  assert.equal(b.findUpgrade('w:RW_LASER', 1).price, 150, 'the second weapon starts its own chain')
+  assert.equal(b.buyUpgrade('w:RW_LASER', 1, 1e9).cost, 150)
+  assert.equal(b.findUpgrade('w:RW_LASER', 1).price, 225)
+  assert.equal(b.findUpgrade('w:RW_INCIN', 1).price, 505, 'unchanged by the other weapon')
+  assert.equal(b.upgradesBought, 4)
+
+  const priceOf = (m, key, floor = 20) => m.findUpgrade(key, floor).price
+  const d = new RogueBuild()
+  d.unlockFireWeapon()
+  d.bases.RB_SPRINT = 2
+  d.inf.RI_POWER = 2
+  const evoB = new RogueBuild()
+  evoB.unlockFireWeapon()
+  evoB.weapons.RW_INCIN.lv = ROGUE_MAX_LV
+  evoB.skills.RS_DUAL = 1
+  const table = {}
+  for (const midas of [0, 3, 6]) {
+    d.bases.RB_MIDAS = midas
+    evoB.bases.RB_MIDAS = midas
+    assert.equal(d.computeStats().priceMul, roguePriceMul(midas))
+    table[midas] = [priceOf(d, 'w:RW_INCIN'), priceOf(evoB, 'w:RW_INCIN'), priceOf(d, 'b:RB_SPRINT'), priceOf(d, 's:RS_PIERCE'), priceOf(d, 'i:RI_POWER')]
+  }
+  assert.deepEqual(table[0], [150, 1140, 70, 40, 900])
+  assert.deepEqual(table[3], [135, 1025, 65, 35, 810], '点石成金 Lv3: ×0.9 on every kind')
+  assert.deepEqual(table[6], [120, 910, 55, 30, 720], '点石成金 Lv6: ×0.8 on every kind')
+  d.bases.RB_MIDAS = 3
+  assert.equal(priceOf(d, 'b:RB_MIDAS'), 295, '点石成金 Lv3→4 itself: 325 × 0.9')
+}
+
+// 6c. hasAffordableUpgrade / cheapestUpgradePrice follow the cheapest purchasable item
+{
+  const h = new RogueBuild()
+  assert.equal(h.cheapestUpgradePrice(1), 30)
+  assert.equal(h.hasAffordableUpgrade(1, 29), false)
+  assert.equal(h.hasAffordableUpgrade(1, 30), true)
+  // Max every rare item: the cheapest is now an epic one (locked key skills never count)
+  for (const d of ROGUE_BASES) if (d.rarity === 'rare') h.bases[d.id] = ROGUE_MAX_LV
+  for (const d of ROGUE_SKILLS) if (d.rarity === 'rare') h.skills[d.id] = ROGUE_MAX_LV
+  assert.equal(h.cheapestUpgradePrice(1), 40)
+  assert.equal(h.hasAffordableUpgrade(1, 39), false)
+  assert.equal(h.hasAffordableUpgrade(1, 40), true)
+  h.freeTickets = 1
+  assert.equal(h.canUseTicket(1), true)
+  assert.equal(h.hasAffordableUpgrade(1, 0), true, 'a usable ticket counts')
+  // Nothing purchasable at all → no price, never affordable, tickets do not help
+  const full = new RogueBuild()
+  for (const d of ROGUE_BASES) full.bases[d.id] = ROGUE_MAX_LV
+  for (const d of ROGUE_SKILLS) full.skills[d.id] = ROGUE_MAX_LV
+  full.freeTickets = 3
+  assert.equal(full.cheapestUpgradePrice(1), null)
+  assert.equal(full.canUseTicket(1), false)
+  assert.equal(full.hasAffordableUpgrade(1, 1e9), false)
+  assert.equal(full.cheapestUpgradePrice(ROGUE_INF_FLOOR), 320, 'infinite cards from floor 16 (400 × 点石成金 Lv6)')
+  assert.equal(full.hasAffordableUpgrade(ROGUE_INF_FLOOR, 0), true)
+}
+
+// 6d. Free tickets under both values of ROGUE_TICKETS_ON_WEAPONS: the shipped bundle plus a second bundle
+//     built from the same source with only that constant flipped.
+{
+  const flagRe = /export const ROGUE_TICKETS_ON_WEAPONS: boolean = (true|false)/
+  const shipped = (await readFile('assets/scripts/game/rogue_cards.ts', 'utf8')).match(flagRe)
+  assert.ok(shipped, 'flag constant found')
+  const shippedOn = shipped[1] === 'true'
+  assert.equal(ROGUE_TICKETS_ON_WEAPONS, shippedOn)
+  const flipped = await build({
+    stdin: { contents: `export * from './assets/scripts/game/rogue_cards.ts'`, resolveDir: process.cwd(), loader: 'ts' },
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    write: false,
+    plugins: [{
+      name: 'flip-tickets-on-weapons',
+      setup(pb) {
+        pb.onLoad({ filter: /rogue_cards\.ts$/ }, async args => ({
+          contents: (await readFile(args.path, 'utf8')).replace(flagRe, `export const ROGUE_TICKETS_ON_WEAPONS: boolean = ${!shippedOn}`),
+          loader: 'ts',
+        }))
+      },
+    }],
+  })
+  const flippedMod = await import('data:text/javascript;base64,' + Buffer.from(flipped.outputFiles[0].contents).toString('base64'))
+  assert.equal(flippedMod.ROGUE_TICKETS_ON_WEAPONS, !shippedOn)
+  assert.equal(rogueTicketUsable('weapon_up', false), false)
+  assert.equal(rogueTicketUsable('weapon_evo', false), false)
+  assert.equal(rogueTicketUsable('base', false), true)
+  assert.equal(rogueTicketUsable('weapon_evo', true), true)
+
+  for (const [M, onWeapons] of [[mod, shippedOn], [flippedMod, !shippedOn]]) {
+    const tag = `ticketsOnWeapons=${onWeapons}`
+    const t = new M.RogueBuild()
+    t.unlockFireWeapon()
+    assert.equal(t.findUpgrade('w:RW_INCIN', 1).ticketOk, onWeapons, tag)
+    for (const key of ['b:RB_SPRINT', 's:RS_HASTE', 'i:RI_POWER']) assert.equal(t.findUpgrade(key, ROGUE_INF_FLOOR).ticketOk, true, `${tag} ${key}`)
+    // Weapon level with a ticket and no coins
+    t.freeTickets = 2
+    const w0 = t.buyUpgrade('w:RW_INCIN', 1, 0)
+    if (onWeapons) {
+      assert.deepEqual([w0.ok, w0.free, w0.cost, t.freeTickets, t.weaponLvOf('RW_INCIN')], [true, true, 0, 1, 2], tag)
+    } else {
+      assert.deepEqual([w0.ok, w0.free, w0.cost, t.freeTickets, t.weaponLvOf('RW_INCIN')], [false, false, 150, 2, 1], `${tag}: weapons always cost coins`)
+      const w1 = t.buyUpgrade('w:RW_INCIN', 1, 150)
+      assert.deepEqual([w1.ok, w1.free, w1.cost, t.freeTickets, t.weaponLvOf('RW_INCIN')], [true, false, 150, 2, 2], `${tag}: coins spent, tickets kept`)
+      t.freeTickets = 1
+    }
+    // Attributes, skills and infinite cards take the ticket first in both modes
+    const a = t.buyUpgrade('b:RB_SPRINT', 1, 1e9)
+    assert.deepEqual([a.ok, a.free, a.cost, t.freeTickets], [true, true, 0, 0], tag)
+    t.freeTickets = 1
+    const inf = t.buyUpgrade('i:RI_POWER', ROGUE_INF_FLOOR, 0)
+    assert.deepEqual([inf.ok, inf.free, t.freeTickets], [true, true, 0], tag)
+    // Evolution with a ticket and no coins
+    t.weapons.RW_INCIN.lv = ROGUE_MAX_LV
+    t.skills.RS_DUAL = 1
+    t.freeTickets = 1
+    assert.equal(t.findUpgrade('w:RW_INCIN', 1).ticketOk, onWeapons, tag)
+    const e = t.buyUpgrade('w:RW_INCIN', 1, 0)
+    assert.deepEqual([e.ok, e.free, e.cost, t.weaponEvoOf('RW_INCIN'), t.freeTickets], onWeapons ? [true, true, 0, true, 0] : [false, false, 1140, false, 1], tag)
+    // Only weapons left to buy: a ticket counts for affordability only when it can pay for a weapon
+    const w = new M.RogueBuild()
+    w.unlockFireWeapon()
+    for (const d of M.ROGUE_BASES) w.bases[d.id] = ROGUE_MAX_LV
+    for (const d of M.ROGUE_SKILLS) w.skills[d.id] = ROGUE_MAX_LV
+    w.freeTickets = 1
+    assert.equal(w.cheapestUpgradePrice(1), 120, `${tag}: 150 × 点石成金 Lv6`)
+    assert.equal(w.canUseTicket(1), onWeapons, tag)
+    assert.equal(w.hasAffordableUpgrade(1, 0), onWeapons, tag)
+    assert.equal(w.hasAffordableUpgrade(1, 119), onWeapons, tag)
+    assert.equal(w.hasAffordableUpgrade(1, 120), true, tag)
+  }
+}
+
+// 6e. Saves from the old global-counter pricing load with upgradesBought intact; prices come from item levels
+{
+  const oldSnap = {
+    weaponId: 'RW_LASER', weaponLv: 3, weaponEvo: false,
+    weapons: { RW_INCIN: { lv: 6, evo: false }, RW_LASER: { lv: 3, evo: false } }, weaponOrder: ['RW_INCIN', 'RW_LASER'],
+    skills: { RS_HASTE: 2, RS_DUAL: 1 }, bases: { RB_MIDAS: 3, RB_SPRINT: 1 }, inf: { RI_POWER: 2 },
+    fireTier: 4, pendingWeapons: [], pendingUntil: {}, godDry: 1, godFloor: 0, upgradesBought: 37, freeTickets: 0, adFreeFloor: 17,
+  }
+  const old = RogueBuild.fromSnapshot(JSON.parse(JSON.stringify(oldSnap)))
+  assert.equal(old.upgradesBought, 37)
+  assert.equal(RogueBuild.fromSnapshot(JSON.parse(JSON.stringify(old.snapshot()))).upgradesBought, 37, 'still saved')
+  const prices = keys => keys.map(k => old.findUpgrade(k, 17).price)
+  const keys = ['w:RW_INCIN', 'w:RW_LASER', 's:RS_HASTE', 'b:RB_SPRINT', 'b:RB_MIDAS', 'i:RI_POWER']
+  assert.deepEqual(prices(keys), [1025, 305, 65, 40, 295, 810], 'levels × 点石成金 Lv3 discount')
+  const fresh = RogueBuild.fromSnapshot({ ...JSON.parse(JSON.stringify(oldSnap)), upgradesBought: 0 })
+  assert.deepEqual(keys.map(k => fresh.findUpgrade(k, 17).price), prices(keys), 'the old counter has no effect on prices')
+  const bought = old.buyUpgrade('w:RW_LASER', 17, 305)
+  assert.deepEqual([bought.ok, bought.cost, old.upgradesBought], [true, 305, 38])
+}
+
+// 6f. Price table (compare by eye with the Lua port's tests/rogue_cards_test.lua output)
+{
+  const rows = []
+  for (const [label, mul] of [['x1.0', 1], ['x0.9', 0.9], ['x0.8', 0.8]]) {
+    const d = p => rogueDiscountedPrice(p, mul)
+    rows.push(`weapon   ${label}: ${[1, 2, 3, 4, 5].map(lv => d(rogueWeaponUpgradePrice(lv))).join(' ')} | evo ${d(ROGUE_EVO_PRICE)}`)
+    for (const [name, rarity, id] of [['rare    ', 'rare'], ['epic    ', 'epic'], ['legend  ', 'legend'], ['点石成金', 'legend', ROGUE_MIDAS_ID]]) {
+      rows.push(`${name} ${label}: ${[0, 1, 2, 3, 4, 5].map(lv => d(rogueAttrUpgradePrice(rarity, lv, id))).join(' ')}`)
+    }
+    rows.push(`无限突破 ${label}: ${[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(lv => d(rogueInfUpgradePrice(lv))).join(' ')}`)
+  }
+  // In game 点石成金 discounts its own later levels
+  const self = new RogueBuild()
+  const own = []
+  for (let lv = 0; lv < ROGUE_MAX_LV; lv++) {
+    self.bases.RB_MIDAS = lv
+    own.push(self.findUpgrade('b:RB_MIDAS', 1).price)
+  }
+  rows.push(`点石成金 in game: ${own.join(' ')}`)
+  console.log(rows.map(r => `[rogue price] ${r}`).join('\n'))
 }
 
 // 7. Floor clear carries coins, Boss floors give a free upgrade, everything round-trips the save
@@ -506,6 +716,7 @@ for (const b of ROGUE_BASES) assert.equal(b.levelDesc.length, 6, `${b.id} must h
 {
   const f5 = rogueFloorSpec(5, 777)
   assert.equal(f5.isBoss, true)
+  assert.equal(f5.level.tip, '第 5 层 Boss 关！破除障碍找回金针，过关送 1 次免费升级！', 'boss tip names the real reward')
   assert.ok(f5.bossShellMax > 0)
 
   const f7 = rogueFloorSpec(7, 777)
@@ -621,4 +832,4 @@ for (const w of ROGUE_WEAPONS) {
   assert.deepEqual(standard, [140, 160, 110], 'classic mecha retains its original bonus shot')
 }
 
-console.log('PASS 无尽海草塔 (Rogue Tower): 火柴起步 + 一次视频直领喷火神器, 宝箱神装 (pity, video unlock), 升级面板 (price, free upgrades, evolution), legacy migration, 6 weapons, floors & persistence')
+console.log('PASS 无尽海草塔 (Rogue Tower): 火柴起步 + 一次视频直领喷火神器, 宝箱神装 (pity, video unlock), 升级面板 (per-item prices, free tickets on/off weapons, evolution), legacy migration, 6 weapons, floors & persistence')

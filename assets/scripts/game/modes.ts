@@ -343,7 +343,7 @@ export class Tutorial {
       }
       if (!this.done.has('t_rogue_upgrade') && !needleBusy && this.s.rogue.spec.floor <= 1 && this.s.stats.removedTicks > 0) {
         if (build.upgradesBought > 0 || build.freeTickets > 0) this.done.add('t_rogue_upgrade')
-        else if (this.s.eco.balance >= build.upgradePrice()) return '金币够升级了！点左上角「升级」强化属性，宝箱还可能开出神装'
+        else if (build.hasAffordableUpgrade(this.s.rogue.spec.floor, this.s.eco.balance)) return '金币够升级了！点左上角「升级」强化属性，宝箱还可能开出神装'
       }
     } else if (!this.done.has('t_shop')) {
       if (this.s.eco.purchases > 0) this.done.add('t_shop')
