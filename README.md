@@ -57,6 +57,8 @@
 
 2026-12-10 本轮 `1.0.16`（只改 233 版）：无尽海草塔的火种补给视频不再分打火机 / 喷灯 / 喷火神器三步，火柴、打火机、喷灯任一阶段看 1 次视频直接拿到喷火神器「终极焚烧器」（`RogueBuild.unlockFireWeapon`，激励视频 `rogue-fire-supply` 的 quantity 固定为 4）；免广告卡点一下直接领；视频不可用时仍可用金币买打火机 / 喷灯过渡。升级面板、HUD 入口与新手提示文案同步。候选包 `build/233/game-20261210-174305.zip`，3,331,083 字节，MD5 `bd543db2b5f1147cd4571befdc13113e`；`npm run check`、`npm test`（9 组）、`bundle-check`、Chrome 80 / Safari 15 语法扫描（10 个 JS 全部达标）、脚本注入与 1.0.15 一致，无头浏览器在 852×393 / 568×320 实测一次视频即从火柴换成终极焚烧器（截图 `build/1016-ui-shots/`），下载核对平台绑定包 MD5 一致。`game/create/version` 创建 `1.0.16`，2026-12-10 17:49 在作品页提审，平台显示审核中。
 
+2026-12-10 本轮 `1.0.17`（233 与 TapTap 同步改）：无尽海草塔第 1～3 层宝箱不再开出神装，也不累计保底，第 4 层起才可能开出（`ROGUE_GOD_MIN_FLOOR = 4`，`RogueBuild.rollGodDrop`）；整备面板神器页提示改为「第 4 层起宝箱有机会开出神装，看视频即可永久解锁」。候选包 `build/233/game-20261210-191248.zip`，3,331,131 字节，MD5 `634c406ecde6b2423c9b156aaf0bc8e2`；`npm run check`、`npm test`（9 组）、`bundle-check`、解包后 esbuild Chrome 80 / Safari 15 语法复核（10 个 JS 全部达标）通过，下载核对平台绑定包（`82f95b8d…sbp.zip`）MD5 一致。1.0.16 已上线，`game/submit` 返回 `20011` 后 `game/create/version` 创建 `1.0.17`，2026-12-10 19:2x 在作品页提审，平台显示审核中。
+
 ```bash
 npm run check
 npm test
