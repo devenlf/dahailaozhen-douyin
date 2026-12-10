@@ -24,7 +24,7 @@ import { SkillTreeCanvas } from './SkillTreeCanvas'
 import { uiDocument, uiWindow } from './dom-env'
 import {
   AD_UNAVAILABLE_REWARD_TIP, AD_UNAVAILABLE_TIP, AGE_TIP, COPYRIGHT_LINE, HEALTH_NOTICE_TEXT, HEALTH_NOTICE_TITLE,
-  HOME_EYEBROW, IAP_ENABLED, SHOW_START_NOTICE,
+  HOME_EYEBROW, IAP_ENABLED, SHOW_START_NOTICE, TAPTAP_RULES,
 } from '../platform'
 import { TouchPadCanvas, type SafeInsets } from './TouchPadCanvas'
 
@@ -1053,6 +1053,7 @@ export class DomUi {
     tagsLayer?: HTMLElement
     lastBuffHtml?: string
     lastModeHtml?: string
+    lastLockRing?: string
     lastGuideHtml?: string
     lastTagsHtml?: string
     lastDetHtml?: string
@@ -3033,7 +3034,13 @@ export class DomUi {
 
     // Special mode top-left status (only touch DOM when changed)
     let modeHtml = ''
-    if (run.escape) {
+    if (run.escape && TAPTAP_RULES) {
+      // 抖音版定位器：信号格 + 文案，颜色随信号格（照 LUA/app/Hud.lua:1526-1533），不显示精确米数。
+      const det = run.escape.detector
+      const band = det ? Math.max(1, Math.min(4, Math.floor(det.band))) : 0
+      const detCol = ['#beb4a0', '#e6d278', '#ffaa50', '#ff6e50'][band - 1]
+      modeHtml = `<div class="hay-glass" style="padding:4px 8px;color:#e8c474;font-weight:700;">零件 ${esc(run.escape.progressText())}${det ? `<br><span style="color:${detCol};font-size:11px;">📡 ${'●'.repeat(band)}${'○'.repeat(4 - band)}&nbsp;&nbsp;${esc(det.text)}</span>` : ''}</div>`
+    } else if (run.escape) {
       const loc = run.escape.locatorSignal()
       modeHtml = `<div class="hay-glass" style="padding:4px 8px;color:#e8c474;font-weight:700;">零件 ${run.escape.progressText()}${loc ? `<br><span style="color:#cec0a2;font-size:10.5px;">📡 ${loc.label} ${loc.dist.toFixed(1)}m</span>` : ''}</div>`
     } else if (run.siege) {
@@ -3263,6 +3270,14 @@ export class DomUi {
     if (ringCol !== R.lastRingCol) {
       R.lastRingCol = ringCol
       R.ring!.style.borderColor = ringCol
+    }
+    // 抖音版脱离草场「近距锁定」：准星外圈变绿，直径随偏离金针的程度变化（LUA/app/Hud.lua:1482-1485）。
+    const lockRing = TAPTAP_RULES && run.escape ? run.escape.detector?.ring || 0 : 0
+    const lockKey = lockRing ? `${lockRing}|${ringCol}` : ''
+    if (lockKey !== (R.lastLockRing || '')) {
+      R.lastLockRing = lockKey
+      R.ring!.style.width = R.ring!.style.height = `${lockRing || 22}px`
+      R.ring!.style.borderColor = lockRing ? 'rgba(158,246,157,0.98)' : ringCol
     }
 
     let promptStr = ''

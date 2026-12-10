@@ -1731,6 +1731,7 @@ export class GameSession {
       this.detector = null
     }
 
+    if (this.escape) this.escape.updateSearch(dt) // 抖音版定位器（LUA/game/session.lua:1110-1111），233 规则下不做事
     if (this.escape && this.escape.afterMove(prevX, prevZ)) {
       if (this.needle.carried()) this.needle.placeOnStand()
       this.onSuccess()

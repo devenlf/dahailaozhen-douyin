@@ -8,6 +8,7 @@ import type { RayHit } from './grid'
 import { deriveSeed, RNG } from './rng'
 import type { GameSession } from './session'
 import type { EconomySnapshot, PlayerInput } from './systems'
+import { TAPTAP_RULES } from '../platform'
 
 // ==================== Step-by-Step Guide (barn_test) ====================
 export interface GuideCardView {
@@ -658,7 +659,22 @@ for (const g of ESCAPE_DATA.groups) {
   ESCAPE_SPANS[g.id!] = rows
 }
 
-const LOCATOR_TIERS = ['Ⅰ', 'Ⅱ', 'Ⅲ', 'Ⅳ']
+// 抖音版（TAPTAP_RULES）定位器档名照 LUA/game/escapesearch.lua:6；233 保持罗马数字。
+const LOCATOR_TIERS = TAPTAP_RULES ? ['冷热感应', '四向指引', '八向测距', '近距锁定'] : ['Ⅰ', 'Ⅱ', 'Ⅲ', 'Ⅳ']
+const SEARCH_DIRS = ['前方', '右前', '右侧', '右后', '身后', '左后', '左侧', '左前'] // escapesearch.lua:7
+const NEEDLE_PILE = ESCAPE_DATA.groups.find(g => g.id === 'needle')!
+
+/** 定位器信号（LUA/game/escapesearch.lua:62）：band 1～4 信号格，text 文案，ring 准星锁定环直径（像素）。 */
+export interface EscapeSearchSignal { band: number; text: string; ring?: number }
+
+// escapesearch.lua:13-20：目标相对视线的角度（-180～180），按 90° / 45° 取方向名。
+function searchRelative(yaw: number, dx: number, dz: number): number {
+  return ((((Math.atan2(dx, dz) * 180) / Math.PI - yaw + 540) % 360) + 360) % 360 - 180
+}
+function searchDirection(angle: number, fine: boolean): string {
+  const step = fine ? 45 : 90
+  return SEARCH_DIRS[(((Math.floor(angle / step + 0.5) * (step / 45)) % 8) + 8) % 8]
+}
 
 export class EscapeController {
   readonly collected = new Set<number>()
@@ -672,6 +688,12 @@ export class EscapeController {
   supplyTier = 0
   supplyShown = false
   supplyBusy = false
+  // 抖音版定位器（LUA/game/escapesearch.lua）：当前信号与刷新状态，不入存档（与 TapTap 一致）。
+  detector: EscapeSearchSignal | null = null
+  searchRefresh = 0
+  private searchNeedleState: string | null = null
+  private searchPrevDist: number | null = null
+  private searchTrend = ''
 
   constructor(private readonly s: GameSession) {}
 
@@ -851,7 +873,8 @@ export class EscapeController {
         const [i, j, k] = this.s.grid.cellOf(pt.x, pt.y, pt.z)
         if (this.s.grid.get(i, j, k) <= this.s.grid.solidMin) this.visible.add(pt.id)
       }
-      if (this.visible.has(pt.id) && d2 <= 1.44 && Math.abs(p.y - pt.y) < 1.1 && this.lineClear(ex, ey, ez, pt.x, pt.y, pt.z)) {
+      // 抖音版拾取高度差 < 1（LUA/game/escape.lua:257），233 为 1.1。
+      if (this.visible.has(pt.id) && d2 <= 1.44 && Math.abs(p.y - pt.y) < (TAPTAP_RULES ? 1 : 1.1) && this.lineClear(ex, ey, ez, pt.x, pt.y, pt.z)) {
         const before = this.reachedTier()
         this.collected.add(pt.id)
         this.count += pt.amount
@@ -866,6 +889,7 @@ export class EscapeController {
             this.s.eco.equip(st.equip || st.id)
             upgrade = `${st.name} · ${upgrade}`
           }
+          if (TAPTAP_RULES) this.searchRefresh = 0 // escape.lua:273：升级后定位器立即刷新
         }
         this.s.tools.sync()
         this.s.wantSave = true
@@ -880,15 +904,16 @@ export class EscapeController {
       if (p.z >= -8 && p.z <= 6) this.route |= 1
       else if (p.z >= 10 && p.z <= 24) this.route |= 2
     }
+    // 抖音版容差照 LUA/game/escape.lua:291、:297、:299（检查点 |Δz| < 1.5，出口单帧位移 < 1 且 y < 2）。
     const nextCp = ESCAPE_DATA.checkpoints[this.checkpoint + 1]
-    if (nextCp && p.x >= nextCp.x && Math.abs(p.z - nextCp.z) < 1.8 && !p.blocked(nextCp.x, nextCp.y, nextCp.z)) {
+    if (nextCp && p.x >= nextCp.x && Math.abs(p.z - nextCp.z) < (TAPTAP_RULES ? 1.5 : 1.8) && !p.blocked(nextCp.x, nextCp.y, nextCp.z)) {
       this.checkpoint += 1
       p.setSafePoint(nextCp.x, nextCp.y, nextCp.z, nextCp.yaw)
     }
     const exit = ESCAPE_DATA.exit
-    if (prevX < exit.x && p.x >= exit.x && p.x - prevX < 1.5) {
+    if (prevX < exit.x && p.x >= exit.x && p.x - prevX < (TAPTAP_RULES ? 1 : 1.5)) {
       const z = prevZ + ((p.z - prevZ) * (exit.x - prevX)) / (p.x - prevX)
-      return z >= exit.z0 && z <= exit.z1 && p.y < 2.2
+      return z >= exit.z0 && z <= exit.z1 && p.y < (TAPTAP_RULES ? 2 : 2.2)
     }
     return false
   }
@@ -909,7 +934,8 @@ export class EscapeController {
     const tier = this.reachedTier()
     const nextStep = ESCAPE_DATA.upgrades[tier]
     if (nextStep) {
-      const label = this.s.eco.owned(nextStep.id) ? '定位器' + LOCATOR_TIERS[tier] : nextStep.name
+      // 抖音版只写档名（LUA/game/escape.lua:319-320），233 为「定位器Ⅰ」。
+      const label = this.s.eco.owned(nextStep.id) ? (TAPTAP_RULES ? '' : '定位器') + LOCATOR_TIERS[tier] : nextStep.name
       return `${this.count}/${nextStep.count} · ${label}`
     }
     return `${this.count}/64 · 双焰`
@@ -946,6 +972,63 @@ export class EscapeController {
     const dist = Math.hypot(tx - p.x, tz - p.z)
     const band = dist <= 4 ? 4 : dist <= 10 ? 3 : dist <= 22 ? 2 : 1
     return { label: bestLabel, dist, band }
+  }
+
+  /**
+   * 抖音版定位器信号，1:1 移植 LUA/game/escapesearch.lua:22-63。始终指向金针，拿到针后指出口；
+   * d 为玩家到针的水平距离。0～9 件：16 米内微弱脉冲；≥10：信号变强 / 变弱；≥20：四向；≥35：八向 + 距离档；
+   * ≥50：5 米内准星对着针所在草堆时出锁定环。
+   */
+  searchSignal(d: number): EscapeSearchSignal | null {
+    const s = this.s, p = s.player, n = s.needle
+    if (n.carried()) {
+      return { band: 2, text: '撤离出口 · ' + searchDirection(searchRelative(p.yaw, ESCAPE_DATA.exit.x - p.x, -p.z), true) }
+    }
+    const tier = this.reachedTier()
+    if (tier === 0 && d > 16) return null
+    const angle = searchRelative(p.yaw, n.x - p.x, n.z - p.z)
+    let band = d <= 2 ? 4 : d <= 5 ? 3 : d <= 10 ? 2 : 1
+    if (this.searchPrevDist === null || Math.abs(d - this.searchPrevDist) >= 0.25) {
+      this.searchTrend = this.searchPrevDist !== null ? (d < this.searchPrevDist ? '信号变强' : '信号变弱') : '移动探测'
+      this.searchPrevDist = d
+    }
+    let text: string
+    let ring: number | undefined
+    if (tier === 0) {
+      band = 1
+      text = Math.floor(s.playTime * 2) % 2 === 0 ? '金针 · 微弱脉冲' : '金针 · 感应中'
+    } else if (tier === 1) {
+      band = 1
+      text = this.searchTrend
+    } else {
+      const fine = tier >= 3
+      text = '金针 · ' + searchDirection(angle, fine)
+      if (!fine) band = 1
+      else text += d <= 2 ? ' · 2米内' : d <= 5 ? ' · 5米内' : d <= 10 ? ' · 10米内' : ' · 10米外'
+      if (tier === 4 && d <= 5) {
+        const [x, y, z] = p.eye()
+        const [dx, dy, dz] = p.forward()
+        const aim = s.grid.raycast(x, y, z, dx, dy, dz, this.limitRay(x, y, z, dx, dy, dz, d + 2))
+        if (aim && aim.i >= NEEDLE_PILE.i0 && aim.i <= NEEDLE_PILE.i1 && aim.k >= NEEDLE_PILE.k0 && aim.k <= NEEDLE_PILE.k1) {
+          const length = Math.hypot(n.x - x, n.y - y, n.z - z)
+          const cosine = (dx * (n.x - x) + dy * (n.y - y) + dz * (n.z - z)) / Math.max(0.01, length)
+          ring = Math.floor(12 + 22 * Math.min(1, Math.max(0, 1 - cosine) * 12))
+          text += ' · 目标草面'
+        }
+      }
+    }
+    return { band, text, ring }
+  }
+
+  /** escapesearch.lua:65-72：每 0.25 秒刷新一次，针状态变化（拿到针）时立即刷新。只在 TAPTAP_RULES 下运行。 */
+  updateSearch(dt: number) {
+    if (!TAPTAP_RULES) return
+    const s = this.s
+    this.searchRefresh -= dt
+    if (this.searchRefresh > 0 && this.searchNeedleState === s.needle.state) return
+    this.searchRefresh = 0.25
+    this.searchNeedleState = s.needle.state
+    this.detector = this.searchSignal(Math.hypot(s.needle.x - s.player.x, s.needle.z - s.player.z))
   }
 
   snapshot() {
@@ -987,7 +1070,8 @@ export interface SiegeRunner {
   tz: number
   dx: number
   dz: number
-  state: 'walking' | 'fallen' | 'merged'
+  // 'arriving'：抖音版（TAPTAP_RULES）撞入后正在分批回填，只在该规则下出现。
+  state: 'walking' | 'arriving' | 'fallen' | 'merged'
   left: number
   removed: number
   delivered: number
@@ -996,6 +1080,8 @@ export interface SiegeRunner {
   scorchAt: number
   // Remaining straw per bundle (SIEGE_BODY_TEMPLATE order); always sums to `left`.
   cells: number[]
+  /** 抖音版回填游标（LUA/game/siege.lua:137 的 a.delivery），state === 'arriving' 时存在并随存档保存。 */
+  delivery?: SiegeDelivery
 }
 
 // ---------------- Siege straw body (1:1 with Maker game/siegebody.lua) ----------------
@@ -1094,6 +1180,332 @@ export function siegeBurnPhase(age: number, charred: boolean): 'burning' | 'char
   return 'burning'
 }
 
+// ---------------- 抖音版稻草人回填（TAPTAP_RULES；1:1 移植 LUA/game/siegehay.lua） ----------------
+/** 回填游标：index 是按距离排好的列序号（从 1 起，同 Lua），round 是第几轮（每轮每列堆一格）。 */
+export interface SiegeDelivery {
+  index: number
+  round: number
+  player: { x: number; z: number }
+  crates: { x: number; z: number }[]
+}
+
+/** 回填来源存档（siegehay.lua:153-178）：packed 是有回填的格子（delta 变长整数 + base64，格号从 1 起，同 Lua）。 */
+export interface SiegeHaySnapshot {
+  encoding: 'delta'
+  packed: string
+  original: number
+  live: number
+  delivered: number
+  removed: number
+  rewardCarry: number
+}
+
+interface SiegeHayColumn { i: number; k: number; x: number; z: number; col: number; base: number }
+
+/** 每批访问的列数（siege.lua:119）与每个逻辑步的回填时间预算（saveflow.lua:42 的 1.5 ms）。 */
+const SIEGE_DEPOSIT_COLUMNS = 128
+const SIEGE_DEPOSIT_BUDGET_MS = 1.5
+const siegeClock = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now())
+
+const SIEGE_B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+const SIEGE_B64_INDEX = new Int16Array(128).fill(-1)
+for (let i = 0; i < 64; i++) SIEGE_B64_INDEX[SIEGE_B64.charCodeAt(i)] = i
+
+function siegeB64Encode(bytes: number[]): string {
+  const parts: string[] = []
+  for (let i = 0; i < bytes.length; i += 3) {
+    const n = (bytes[i] << 16) | ((bytes[i + 1] || 0) << 8) | (bytes[i + 2] || 0)
+    parts.push(SIEGE_B64[(n >>> 18) & 63] + SIEGE_B64[(n >>> 12) & 63] +
+      (i + 1 < bytes.length ? SIEGE_B64[(n >>> 6) & 63] : '=') + (i + 2 < bytes.length ? SIEGE_B64[n & 63] : '='))
+  }
+  return parts.join('')
+}
+
+function siegeB64Decode(s: string): Uint8Array | null {
+  if (s.length % 4 !== 0) return null
+  const pad = s.endsWith('==') ? 2 : s.endsWith('=') ? 1 : 0
+  const out = new Uint8Array((s.length / 4) * 3 - pad)
+  let o = 0
+  for (let i = 0; i < s.length; i += 4) {
+    let n = 0
+    for (let c = 0; c < 4; c++) {
+      const code = s.charCodeAt(i + c)
+      const v = code === 61 && i + c >= s.length - pad ? 0 : code < 128 ? SIEGE_B64_INDEX[code] : -1
+      if (v < 0) return null
+      n = (n << 6) | v
+    }
+    if (o < out.length) out[o++] = (n >>> 16) & 255
+    if (o < out.length) out[o++] = (n >>> 8) & 255
+    if (o < out.length) out[o++] = n & 255
+  }
+  return out
+}
+
+// siegehay.lua:148-152
+function siegeVarint(out: number[], n: number) {
+  do {
+    const b = n & 127
+    n = Math.floor(n / 128)
+    out.push(n > 0 ? b | 128 : b)
+  } while (n > 0)
+}
+
+/**
+ * 围攻主草堆的回填与来源记账（抖音版，LUA/game/siegehay.lua）。挂在 grid.provenance 上（GridProvenance）：
+ * 清掉回填草只给 1/5 金币，余数按 rewardCarry 结转；清理进度只算原始草（original）。
+ */
+export class SiegeHay {
+  original: number
+  live = 0
+  delivered = 0
+  removed = 0
+  rewardCarry = 0
+  /** 每格的回填刻度（Lua added[id]），0 表示没有。 */
+  readonly added: Uint8Array
+  /** 有回填来源的行（j + ny * k），存档只扫这些行（siegehay.lua:162-164）。 */
+  readonly addedRows: Uint8Array
+  private readonly columns: SiegeHayColumn[] = []
+  private readonly orders = new Map<string, Int32Array>()
+  // 列顶缓存（Lua 的 g.colH）：-1 表示要重扫；清草时作废、回填后更新。只给回填用，不动 grid.colH。
+  private readonly tops: Int16Array
+  private readonly blockedPlans = new WeakMap<SiegeDelivery, Set<number>>()
+  private packed: string | null = null
+
+  constructor(private readonly s: GameSession) {
+    const g = s.grid
+    this.original = g.remaining
+    this.added = new Uint8Array(g.count)
+    this.addedRows = new Uint8Array(g.ny * g.nz)
+    this.tops = new Int16Array(g.nx * g.nz).fill(-1)
+    g.provenance = this
+    // siegehay.lua:31-37：只在中央草堆（area 各边内缩 0.5 米）回填。
+    const area = s.level.area ?? SIEGE_DATA.area
+    for (let k = 8; k <= g.nz - 9; k++) {
+      for (let i = 8; i <= g.nx - 9; i++) {
+        const [x, , z] = g.center(i, 0, k)
+        if (x > area.x0 + 0.5 && x < area.x1 - 0.5 && z > area.z0 + 0.5 && z < area.z1 - 0.5) {
+          this.columns.push({ i, k, x, z, col: i + g.nx * k, base: i + g.nx * g.ny * k })
+        }
+      }
+    }
+    // siegehay.lua:38-41：入场目标固定，加载关卡时就排好顺序（第 5 轮北路两只左右各偏 2 米）。
+    for (const lane of SIEGE_DATA.lanes) this.order(lane.tx, lane.tz)
+    const north = SIEGE_DATA.lanes[0]
+    this.order(north.tx - 2, north.tz)
+    this.order(north.tx + 2, north.tz)
+  }
+
+  /** siegehay.lua:43-50：全部列按到 (tx, tz) 的距离排序，同距按列序号。 */
+  order(tx: number, tz: number): Int32Array {
+    const key = `${tx},${tz}`
+    let ids = this.orders.get(key)
+    if (ids) return ids
+    const n = this.columns.length
+    const dist = new Float64Array(n)
+    ids = new Int32Array(n)
+    for (let i = 0; i < n; i++) {
+      const c = this.columns[i]
+      dist[i] = (c.x - tx) ** 2 + (c.z - tz) ** 2
+      ids[i] = i
+    }
+    ids.sort((a, b) => dist[a] - dist[b] || a - b)
+    this.orders.set(key, ids)
+    return ids
+  }
+
+  /** siegehay.lua:51-61（GridProvenance.remove）：先扣回填草；原始草全额、回填草 1/5 计奖励，余数结转。 */
+  remove(id: number, take: number): number {
+    const g = this.s.grid
+    this.tops[(id % g.nx) + g.nx * Math.floor(id / (g.nx * g.ny))] = -1
+    const added = Math.min(take, this.added[id])
+    if (added > 0) {
+      this.packed = null
+      this.added[id] -= added
+    }
+    this.live -= added
+    this.removed += added
+    this.original -= take - added
+    const reward = added + this.rewardCarry
+    this.rewardCarry = reward % 5
+    return take - added + Math.floor(reward / 5)
+  }
+
+  /** siegehay.lua:73-98：避开玩家 2 米、箱子 1 米，以及玩家通往最近外侧的 1.8 米通道。 */
+  blockedColumns(plan: SiegeDelivery): Set<number> {
+    const g = this.s.grid, p = plan.player
+    const blocked = new Set<number>()
+    const iHi = g.nx - 9, kHi = g.nz - 9
+    const disc = (x: number, z: number, r: number) => {
+      const [i0, , k0] = g.cellOf(x - r, 0, z - r)
+      const [i1, , k1] = g.cellOf(x + r, 0, z + r)
+      for (let k = Math.max(8, k0); k <= Math.min(kHi, k1); k++) {
+        for (let i = Math.max(8, i0); i <= Math.min(iHi, i1); i++) {
+          const [cx, , cz] = g.center(i, 0, k)
+          const dx = cx - x, dz = cz - z
+          if (dx * dx + dz * dz < r * r) blocked.add(i + g.nx * k)
+        }
+      }
+    }
+    disc(p.x, p.z, 2)
+    for (const c of plan.crates) disc(c.x, c.z, 1)
+    const area = this.s.level.area ?? SIEGE_DATA.area
+    const [i0, , k0] = g.cellOf(p.x - 0.9, 0, p.z - 0.9)
+    const [i1, , k1] = g.cellOf(p.x + 0.9, 0, p.z + 0.9)
+    if (area.x1 - Math.abs(p.x) < area.z1 - Math.abs(p.z)) {
+      for (let k = Math.max(8, k0); k <= Math.min(kHi, k1); k++) {
+        for (let i = 8; i <= iHi; i++) {
+          const [x, , z] = g.center(i, 0, k)
+          if (Math.abs(z - p.z) < 0.9 && ((p.x >= 0 && x >= p.x) || (p.x < 0 && x <= p.x))) blocked.add(i + g.nx * k)
+        }
+      }
+    } else {
+      for (let i = Math.max(8, i0); i <= Math.min(iHi, i1); i++) {
+        for (let k = 8; k <= kHi; k++) {
+          const [x, , z] = g.center(i, 0, k)
+          if (Math.abs(x - p.x) < 0.9 && ((p.z >= 0 && z >= p.z) || (p.z < 0 && z <= p.z))) blocked.add(i + g.nx * k)
+        }
+      }
+    }
+    return blocked
+  }
+
+  /**
+   * siegehay.lua:100-140：按距离顺序访问至多 limit 列，每列往柱顶加一格（顶格满了加在上一格，最上一层不填）；
+   * 全部列访问一遍算一轮，再从最近的列堆下一层，直到 ny 轮。返回实际入草量，done 表示已无处可填。
+   */
+  depositBatch(amount: number, tx: number, tz: number, plan: SiegeDelivery, limit = SIEGE_DEPOSIT_COLUMNS): { actual: number; done: boolean } {
+    const g = this.s.grid, D = g.D, nx = g.nx
+    const order = this.order(tx, tz)
+    let blocked = this.blockedPlans.get(plan)
+    if (!blocked) {
+      blocked = this.blockedColumns(plan)
+      this.blockedPlans.set(plan, blocked)
+    }
+    let left = amount
+    const blocks = new Map<number, number[]>()
+    for (let n = 0; n < limit; n++) {
+      if (left === 0 || plan.round > g.ny) break
+      const c = this.columns[order[plan.index - 1]]
+      if (!c) { plan.round = g.ny + 1; break }
+      if (!blocked.has(c.col)) {
+        let top = this.tops[c.col]
+        if (top < 0) {
+          top = 0
+          for (let j = g.ny - 1; j >= 0; j--) if (D[c.base + nx * j] > 0) { top = j + 1; break }
+        }
+        let j = Math.max(0, top - 1)
+        let id = c.base + nx * j
+        if (D[id] >= g.dmax) { j++; id += nx }
+        if (j < g.ny - 1) {
+          const take = Math.min(left, g.dmax - D[id])
+          if (take > 0) {
+            D[id] += take
+            this.added[id] += take
+            this.addedRows[Math.floor(id / nx)] = 1
+            this.tops[c.col] = j + 1
+            left -= take
+            const key = Math.floor(c.i / g.chunk) + g.chunksX * Math.floor(c.k / g.chunk)
+            const b = blocks.get(key)
+            if (!b) blocks.set(key, [c.i, j, c.k, c.i, j, c.k])
+            else {
+              b[0] = Math.min(b[0], c.i); b[1] = Math.min(b[1], j); b[2] = Math.min(b[2], c.k)
+              b[3] = Math.max(b[3], c.i); b[4] = Math.max(b[4], j); b[5] = Math.max(b[5], c.k)
+            }
+          }
+        }
+      }
+      plan.index++
+      if (plan.index > order.length) { plan.index = 1; plan.round++ }
+    }
+    blocks.forEach(b => g.markDirtyBox(b[0], b[1], b[2], b[3], b[4], b[5]))
+    const actual = amount - left
+    if (actual > 0) this.packed = null
+    this.live += actual
+    this.delivered += actual
+    g.remaining += actual
+    return { actual, done: plan.round > g.ny }
+  }
+
+  /** siegehay.lua:153-178：只扫有回填的行，按格号做游程；与上一游程的间距和密度合并成一个变长整数。 */
+  snapshot(): SiegeHaySnapshot {
+    if (this.packed === null) {
+      const g = this.s.grid, nx = g.nx
+      const out: number[] = []
+      let first = -1, prev = -1, value = 0, length = 0, last = 0
+      const emit = () => {
+        if (first < 0) return
+        siegeVarint(out, (first - last - 1) * 16 + (value - 1))
+        siegeVarint(out, length)
+        last = first + length - 1
+      }
+      for (let row = 0; row < g.ny * g.nz; row++) {
+        if (!this.addedRows[row]) continue
+        for (let id = row * nx; id < (row + 1) * nx; id++) {
+          const n = this.added[id]
+          if (!n) continue
+          const lid = id + 1 // Lua 格号从 1 起，存档字节与 TapTap 相同
+          if (prev >= 0 && lid === prev + 1 && n === value) length++
+          else { emit(); first = lid; value = n; length = 1 }
+          prev = lid
+        }
+      }
+      emit()
+      this.packed = siegeB64Encode(out)
+    }
+    return {
+      encoding: 'delta', packed: this.packed, original: this.original, live: this.live,
+      delivered: this.delivered, removed: this.removed, rewardCarry: this.rewardCarry,
+    }
+  }
+
+  /** siegehay.lua:206-216。没有回填记录的旧存档（233 规则时回填草直接写进网格）：全部按原始草计。 */
+  restore(t?: any) {
+    const g = this.s.grid
+    this.packed = null
+    this.added.fill(0)
+    this.addedRows.fill(0)
+    this.tops.fill(-1)
+    const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0)
+    const bytes = t && typeof t.packed === 'string' && (t.encoding === undefined || t.encoding === 'delta') ? siegeB64Decode(t.packed) : null
+    let ok = Boolean(bytes)
+    if (bytes) {
+      let at = 0, prev = 0
+      const readVar = (): number => {
+        let value = 0, mul = 1
+        for (;;) {
+          const b = bytes[at++]
+          if (b === undefined || mul > 2 ** 28) return -1
+          value += (b & 127) * mul
+          if (b < 128) return value
+          mul *= 128
+        }
+      }
+      while (ok && at < bytes.length) {
+        const v = readVar(), len = readVar()
+        const id = prev + 1 + Math.floor(v / 16), n = (v % 16) + 1
+        if (v < 0 || len <= 0 || id + len - 1 > g.count) { ok = false; break }
+        for (let cell = id - 1; cell < id - 1 + len; cell++) {
+          this.added[cell] = n
+          this.addedRows[Math.floor(cell / g.nx)] = 1
+        }
+        prev = id + len - 1
+      }
+    }
+    if (!ok) {
+      this.added.fill(0)
+      this.addedRows.fill(0)
+      this.original = g.remaining
+      this.live = this.delivered = this.removed = this.rewardCarry = 0
+      return
+    }
+    this.live = num(t.live)
+    this.original = typeof t.original === 'number' ? num(t.original) : Math.max(0, g.remaining - this.live)
+    this.delivered = num(t.delivered)
+    this.removed = num(t.removed)
+    this.rewardCarry = num(t.rewardCarry) % 5
+  }
+}
+
 function normalizeRunner(r: any): SiegeRunner {
   const a = { ...r } as SiegeRunner
   a.left = Math.max(0, Math.min(SIEGE_DATA.bodyTicks, Math.floor(a.left || 0)))
@@ -1117,6 +1529,8 @@ export class SiegeController {
   // Render-only burn marks per runner/bundle; not saved and never deal damage.
   readonly scorch = new Map<number, Map<number, SiegeBurnMark>>()
   private readonly rng: RNG
+  /** 抖音版（TAPTAP_RULES）回填与来源记账，挂在 grid.provenance 上；233 规则下为 null。 */
+  readonly hay: SiegeHay | null
 
   constructor(private readonly s: GameSession, restore = false) {
     this.rng = new RNG(deriveSeed(s.seed, 'siege'))
@@ -1126,11 +1540,12 @@ export class SiegeController {
       s.eco.equip(cfg.tool)
       s.tools.sync()
     }
+    this.hay = TAPTAP_RULES ? new SiegeHay(s) : null // LUA/game/siege.lua:14
   }
 
   private notice(text: string) {
     this.message = text
-    this.messageUntil = (this.s.countdown?.elapsed || 0) + 120
+    this.messageUntil = (this.s.countdown?.elapsed || 0) + (TAPTAP_RULES ? 100 : 120) // 抖音版 100 tick（siege.lua:25）
     this.s.events.push({ type: 'SiegeNotice', text })
     this.s.wantSave = true
   }
@@ -1140,11 +1555,17 @@ export class SiegeController {
     const form = SIEGE_DATA.formations[w - 1] || [1]
     form.forEach((laneIdx, slot) => {
       const ln = SIEGE_DATA.lanes[laneIdx - 1]
-      const offset = w === 5 && laneIdx === 1 ? (slot === 0 ? -2.2 : 2.2) : 0
-      const x = ln.x + (ln.x === 0 ? offset : 0)
-      const z = ln.z + (ln.z === 0 ? offset : 0)
-      const tx = ln.tx + (ln.x === 0 ? offset : 0)
-      const tz = ln.tz + (ln.z === 0 ? offset : 0)
+      const offset = w === 5 && laneIdx === 1 ? (slot === 0 ? -1 : 1) * (TAPTAP_RULES ? 2 : 2.2) : 0
+      let x = ln.x + (ln.x === 0 ? offset : 0)
+      let z = ln.z + (ln.z === 0 ? offset : 0)
+      let tx = ln.tx + (ln.x === 0 ? offset : 0)
+      let tz = ln.tz + (ln.z === 0 ? offset : 0)
+      if (TAPTAP_RULES) {
+        // 抖音版照 LUA/game/siegebody.lua:19-22：沿来路的垂直方向偏移 ±2 米（siege.lua:31）。
+        const ldx = ln.tx - ln.x, ldz = ln.tz - ln.z, len = Math.hypot(ldx, ldz)
+        x = ln.x + (ldz / len) * offset; z = ln.z - (ldx / len) * offset
+        tx = ln.tx + (ldz / len) * offset; tz = ln.tz - (ldx / len) * offset
+      }
       const d = Math.hypot(tx - x, tz - z) || 1
       this.runners.push({
         id: this.runners.length + 1,
@@ -1166,7 +1587,8 @@ export class SiegeController {
   }
 
   private bodyRay(a: SiegeRunner, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, range: number): RayHit | null {
-    if (a.state === 'merged' || a.left <= 0) return null
+    // 'arriving' 只在抖音版出现：回填中的稻草人不能被命中（siegebody.lua:54）。
+    if (a.state === 'merged' || a.state === 'arriving' || a.left <= 0) return null
     if (siegeBoxRay(ox, oy, oz, dx, dy, dz, range, a.x, 2, a.z, 2.5, 2.5, 2.5) === null) return null
     let bestT = Infinity, bestCell = -1
     for (let i = 0; i < a.cells.length; i++) {
@@ -1189,7 +1611,8 @@ export class SiegeController {
       if (h && (!hit || h.t < hit.t)) hit = h
     }
     // Fences/supports between the player and the target block the shot.
-    if (hit && hit.runnerId !== undefined) {
+    // 抖音版对所有命中（含主草堆）都检查（LUA/game/siege.lua:42-46），233 只检查稻草人。
+    if (hit && (TAPTAP_RULES || hit.runnerId !== undefined)) {
       for (const b of this.s.grid.supportBoxes) {
         const t = siegeBoxRay(ox, oy, oz, dx, dy, dz, hit.t,
           (b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2,
@@ -1227,7 +1650,7 @@ export class SiegeController {
     let removed = 0
     for (const a of this.runners) {
       if (left <= 0) break
-      if (a.state === 'merged' || a.left <= 0) continue
+      if (a.state === 'merged' || a.state === 'arriving' || a.left <= 0) continue // siege.lua:68
       if ((a.x - x) ** 2 + (a.z - z) ** 2 >= (r + 3) ** 2) continue
       const cands: { id: number; d: number }[] = []
       for (let i = 0; i < a.cells.length; i++) {
@@ -1272,22 +1695,36 @@ export class SiegeController {
   private moveNeedle(): boolean {
     const g = this.s.grid, n = this.s.needle
     if (n.state === 'picked' || n.state === 'placed') return false
-    const choices: [number, number, number, number][] = []
+    let choices: [number, number, number, number][] = []
+    const far: [number, number, number, number][] = []
     for (let k = 12; k < g.nz - 12; k += 3) {
       for (let i = 12; i < g.nx - 12; i += 3) {
         const [x, y, z] = g.center(i, 1, k)
         const d2 = (x - n.x) ** 2 + (z - n.z) ** 2
-        if (d2 >= 9 && d2 <= 81 && (x - this.s.player.x) ** 2 + (z - this.s.player.z) ** 2 > 4 && g.get(i, 1, k) > g.solidMin) {
+        if (TAPTAP_RULES) {
+          // 抖音版照 LUA/game/siege.lua:99-108：离原针 3～8 米、离玩家 2 米以上；没有就退到任意 ≥3 米的位置。
+          if (d2 >= 9 && (x - this.s.player.x) ** 2 + (z - this.s.player.z) ** 2 > 4 && g.get(i, 1, k) > g.solidMin) {
+            far.push([x, y, z, i])
+            if (d2 <= 64) choices.push([x, y, z, i])
+          }
+        } else if (d2 >= 9 && d2 <= 81 && (x - this.s.player.x) ** 2 + (z - this.s.player.z) ** 2 > 4 && g.get(i, 1, k) > g.solidMin) {
           choices.push([x, y, z, i])
         }
       }
     }
+    if (TAPTAP_RULES && !choices.length) choices = far
     if (!choices.length) return false
     const [cx, cy, cz] = choices[this.rng.int(0, choices.length - 1)]
     n.x = cx; n.y = cy; n.z = cz
     n.state = 'buried'
     n.initialSum = Math.max(1, g.sumInSphere(cx, cy, cz, 0.25, n.coverMinY()))
     this.moves += 1
+    if (TAPTAP_RULES) {
+      // siege.lua:113：移针后清空探测器，拿针判定下一步重算。
+      this.s.detTimer = 0
+      this.s.detector = null
+      this.s.canPickNeedle = false
+    }
     this.s.events.push({ type: 'NeedleMoved', x: cx, y: cy, z: cz })
     return true
   }
@@ -1331,9 +1768,65 @@ export class SiegeController {
     this.notice('稻草人撞入 · ' + (moved ? '针被撞走了！' : '针的位置保持不变'))
   }
 
+  /** 抖音版撞入（LUA/game/siege.lua:133-139 impact(a, staged)）：记下撞入当刻玩家和箱子的位置，之后分批回填。 */
+  private arrive(a: SiegeRunner) {
+    if (a.state !== 'walking') return
+    const p = this.s.player
+    a.state = 'arriving'
+    a.slow = 0
+    a.delivery = { index: 1, round: 1, player: { x: p.x, z: p.z }, crates: this.s.crates.list.map(c => ({ x: c.x, z: c.z })) }
+  }
+
+  /**
+   * siege.lua:118-132：回填一批（128 列），从草身里扣掉同样的量。第一次真正入草（> 0）才算撞入并移针；
+   * 草身填完或场上已无处可填时结束（填不下的草身散落在地，仍可烧掉）。
+   */
+  private depositStep(a: SiegeRunner) {
+    const plan = a.delivery || (a.delivery = { index: 1, round: 1, player: { x: this.s.player.x, z: this.s.player.z }, crates: [] })
+    const { actual: amount, done } = this.hay!.depositBatch(a.left, a.tx, a.tz, plan, SIEGE_DEPOSIT_COLUMNS)
+    const first = a.delivered === 0
+    let left = amount
+    for (let i = 0; i < a.cells.length; i++) {
+      const take = Math.min(left, a.cells[i])
+      a.cells[i] -= take
+      left -= take
+    }
+    a.left -= amount
+    a.delivered += amount
+    if (first && amount > 0) {
+      this.impacts += 1
+      const moved = this.moveNeedle()
+      this.notice('稻草人撞入 · ' + (moved ? '针被撞走了！' : '针的位置保持不变'))
+    }
+    if (a.left === 0 || done) {
+      a.state = a.left > 0 ? 'fallen' : 'merged'
+      delete a.delivery
+      this.s.wantSave = true
+    }
+  }
+
+  /** siege.lua:140-147：依次推进回填中的稻草人；不给 deadline 时只做一批。 */
+  workDeposits(deadline?: number) {
+    for (const a of this.runners) {
+      while (a.state === 'arriving') {
+        this.depositStep(a)
+        if (deadline === undefined || siegeClock() >= deadline) return
+      }
+    }
+  }
+
+  /** siege.lua:148：一次填完所有回填中的稻草人。 */
+  finishDeposits() {
+    this.workDeposits(Infinity)
+  }
+
   advance(dt: number) {
-    if (!this.s.timerRunning() || this.s.state !== 'playing' || !this.s.countdown) return
-    const ticks = this.s.countdown.elapsed
+    if (!this.s.timerRunning() || this.s.state !== 'playing' || !this.s.countdown) {
+      // 抖音版：停表后（已拿到针）回填仍按帧预算推进（LUA/game/saveflow.lua:42）。
+      if (this.hay && this.s.state === 'playing') this.workDeposits(siegeClock() + SIEGE_DEPOSIT_BUDGET_MS)
+      return
+    }
+    const ticks = this.s.countdown.elapsed + (TAPTAP_RULES ? 1 : 0) // 抖音版按 elapsed + 1（siege.lua:153）
     const waves = (this.s.level.siege === 'boom' ? SIEGE_DATA.boom : SIEGE_DATA.classic).waves
     const nextWave = this.wave + 1
     if (waves[nextWave - 1] !== undefined && ticks >= waves[nextWave - 1] * 20 - 60 && this.warned < nextWave) {
@@ -1352,7 +1845,8 @@ export class SiegeController {
       const dist = Math.hypot(dx, dz)
       if (dist <= speed * dt) {
         a.x = a.tx; a.z = a.tz
-        this.impact(a)
+        if (this.hay) this.arrive(a) // 抖音版：分批回填（siege.lua:165）
+        else this.impact(a)
       } else {
         const vx = dx / dist, vz = dz / dist
         const p = this.s.player
@@ -1366,6 +1860,8 @@ export class SiegeController {
         a.dx = vx; a.dz = vz
       }
     }
+    // 抖音版：每步至少回填一批（siege.lua:178），并给 1.5 ms 预算（saveflow.lua:42）。
+    if (this.hay) this.workDeposits(siegeClock() + SIEGE_DEPOSIT_BUDGET_MS)
   }
 
   needleHint() {
@@ -1386,7 +1882,12 @@ export class SiegeController {
     return {
       wave: this.wave, warned: this.warned, intercepted: this.intercepted,
       impacts: this.impacts, moves: this.moves, rewardCarry: this.rewardCarry,
-      runners: this.runners.map(r => ({ ...r, cells: r.cells.slice() })),
+      runners: this.runners.map(r => ({
+        ...r, cells: r.cells.slice(),
+        ...(r.delivery ? { delivery: { ...r.delivery, player: { ...r.delivery.player }, crates: r.delivery.crates.map(c => ({ ...c })) } } : {}),
+      })),
+      // 抖音版照 LUA/game/siege.lua:186-188 另存移针随机数状态和回填来源（回填游标随 runners 保存）。
+      ...(this.hay ? { rng: this.rng.s, hay: this.hay.snapshot() } : {}),
     }
   }
 
@@ -1401,6 +1902,18 @@ export class SiegeController {
     // Saves from before the straw-bundle body only stored `left`; spread it over the bundles.
     this.runners = (snap.runners || []).map(normalizeRunner)
     this.scorch.clear()
+    if (this.hay) {
+      // 抖音版（siege.lua:190-194）：旧存档没有 rng / hay 字段时保持种子初值、回填全部按原始草计。
+      if (typeof snap.rng === 'number' && snap.rng >>> 0) this.rng.s = snap.rng >>> 0
+      this.hay.restore(snap.hay)
+      for (const a of this.runners) {
+        const d = a.delivery
+        if (a.state !== 'arriving') delete a.delivery
+        else if (!d || !(d.index >= 1) || !(d.round >= 1) || !d.player || !Array.isArray(d.crates)) {
+          a.delivery = { index: 1, round: 1, player: { x: this.s.player.x, z: this.s.player.z }, crates: [] }
+        }
+      }
+    }
   }
 }
 
