@@ -57,4 +57,4 @@ export const SHOW_START_NOTICE = IS_DOUYIN
  * 抖音激励视频广告位 ID（流量主开通后在「流量主 → 广告管理」创建激励视频广告位，把 ID 填在这里）。
  * 为空时游戏按“广告暂不可用”处理，所有看视频入口会显示提示并可直接继续游玩。
  */
-export const DOUYIN_REWARDED_AD_UNIT_ID = ''
+export const DOUYIN_REWARDED_AD_UNIT_ID = '1b8m9qnh9e35ida5dg'
