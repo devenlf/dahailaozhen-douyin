@@ -1,0 +1,20 @@
+{
+  "deviceOrientation": "landscape",
+  "showStatusBar": false,
+  "networkTimeout": {
+    "request": 5000,
+    "connectSocket": 5000,
+    "uploadFile": 5000,
+    "downloadFile": 500000
+  },
+  "subpackages": [
+    {
+      "name": "resources",
+      "root": "subpackages/resources/"
+    },
+    {
+      "name": "grand",
+      "root": "subpackages/grand/"
+    }
+  ]
+}
