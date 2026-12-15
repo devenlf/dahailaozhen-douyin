@@ -199,12 +199,12 @@ export function timeToPriority(ms: number): number {
   return TIME_PRIORITY_BASE - cs
 }
 
-/** 将无尽挑战成绩换算为降序权重（先比过关数 1..7，再比总用时越短越大；拒绝 <=0 用时）。 */
+/** 将无尽挑战成绩换算为降序权重（先比过关数 1..7，再比总用时越短越大；拒绝非法关数与 <=0 用时）。 */
 export function endlessToPriority(cleared: number, ms: number): number {
-  const stages = Math.min(7, Math.max(0, Math.floor(cleared)))
+  if (typeof cleared !== 'number' || !Number.isFinite(cleared) || !Number.isInteger(cleared) || cleared < 1 || cleared > 7) return 0
   const cs = quantizeTimeCs(ms)
-  if (stages <= 0 || cs <= 0) return 0
-  return stages * TIME_PRIORITY_BASE + (TIME_PRIORITY_BASE - cs)
+  if (cs <= 0) return 0
+  return cleared * TIME_PRIORITY_BASE + (TIME_PRIORITY_BASE - cs)
 }
 
 export function buildRoguePayload(floor: number): RankPayload | null {
@@ -251,13 +251,13 @@ export function buildTimePayload(
 }
 
 export function buildEndlessPayload(cleared: number, ms: number): RankPayload | null {
-  const stages = Math.min(7, Math.max(0, Math.floor(cleared)))
+  if (typeof cleared !== 'number' || !Number.isFinite(cleared) || !Number.isInteger(cleared) || cleared < 1 || cleared > 7) return null
   const cs = quantizeTimeCs(ms)
-  if (stages <= 0 || cs <= 0) return null
+  if (cs <= 0) return null
   const b = BOARD_BY_ID.endless
-  const priority = stages * TIME_PRIORITY_BASE + (TIME_PRIORITY_BASE - cs)
+  const priority = cleared * TIME_PRIORITY_BASE + (TIME_PRIORITY_BASE - cs)
   const timeText = formatCsDuration(cs)
-  const value = stages >= 7 ? `通关 ${timeText}` : `第${stages}关 ${timeText}`
+  const value = cleared >= 7 ? `通关 ${timeText}` : `第${cleared}关 ${timeText}`
   return {
     boardId: b.id,
     zoneId: b.zoneId,

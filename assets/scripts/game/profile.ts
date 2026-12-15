@@ -295,10 +295,10 @@ function normalize(raw: any): ProfileData {
       if (!b || typeof b !== 'object') continue
       p.best[m.id] = {
         clears: Math.max(0, num(b.clears)),
-        bestMs: typeof b.bestMs === 'number' && b.bestMs > 0 ? b.bestMs : null,
-        ...(typeof b.bestNoAidMs === 'number' && b.bestNoAidMs > 0 ? { bestNoAidMs: b.bestNoAidMs } : {}),
-        lastAt: typeof b.lastAt === 'number' ? b.lastAt : null,
-        ...(b.bestStages !== undefined ? { bestStages: num(b.bestStages) } : {}),
+        bestMs: typeof b.bestMs === 'number' && isFinite(b.bestMs) && b.bestMs > 0 ? b.bestMs : null,
+        ...(typeof b.bestNoAidMs === 'number' && isFinite(b.bestNoAidMs) && b.bestNoAidMs > 0 ? { bestNoAidMs: b.bestNoAidMs } : {}),
+        lastAt: typeof b.lastAt === 'number' && isFinite(b.lastAt) ? b.lastAt : null,
+        ...(b.bestStages !== undefined ? { bestStages: Math.min(7, Math.max(0, Math.floor(num(b.bestStages)))) } : {}),
         ...(typeof b.bestStageMs === 'number' && isFinite(b.bestStageMs) && b.bestStageMs > 0 ? { bestStageMs: b.bestStageMs } : {}),
         ...(typeof b.dailyBestKey === 'number' && isFinite(b.dailyBestKey) && b.dailyBestKey > 0 ? { dailyBestKey: Math.floor(b.dailyBestKey) } : {}),
         ...(typeof b.dailyBestMs === 'number' && isFinite(b.dailyBestMs) && b.dailyBestMs > 0 ? { dailyBestMs: b.dailyBestMs } : {}),
@@ -510,33 +510,34 @@ export class ProfileStore {
   /** Endless run result; recorded once per (run, stage count). */
   recordEndless(runId: string, stages: number, ms: number, revived: boolean, ranked: boolean, at = Date.now()): ClearOutcome {
     const prevFull = this.data.best.endless?.bestMs ?? null
-    if (!ranked || stages <= 0 || !this.rememberRun(`${runId}:${stages}`)) {
+    const validStages = typeof stages === 'number' && Number.isFinite(stages) && Number.isInteger(stages) && stages >= 1 && stages <= 7
+    const validMs = typeof ms === 'number' && Number.isFinite(ms) && ms > 0
+    if (!ranked || !validStages || !validMs || !this.rememberRun(`${runId}:${stages}`)) {
       return { recorded: false, mode: 'endless', ms, pb: false, prevBestMs: prevFull, titles: [] }
     }
+    const safeAt = typeof at === 'number' && Number.isFinite(at) ? at : Date.now()
     const b = this.ensureBest('endless')
-    const capped = Math.min(7, Math.floor(stages))
-    const validMs = typeof ms === 'number' && isFinite(ms) && ms > 0
     const prevStages = b.bestStages || 0
-    let pb = capped > prevStages
-    if (capped > prevStages) {
-      b.bestStages = capped
-      b.bestStageMs = validMs ? ms : null
-    } else if (capped === prevStages && validMs && (!(typeof b.bestStageMs === 'number' && b.bestStageMs > 0) || ms < b.bestStageMs)) {
+    let pb = stages > prevStages
+    if (stages > prevStages) {
+      b.bestStages = stages
+      b.bestStageMs = ms
+    } else if (stages === prevStages && (!(typeof b.bestStageMs === 'number' && b.bestStageMs > 0) || ms < b.bestStageMs)) {
       b.bestStageMs = ms
       pb = true
     }
-    b.lastAt = at
-    if (capped >= 7) {
+    b.lastAt = safeAt
+    if (stages >= 7) {
       b.clears += 1
-      if (validMs && (b.bestMs === null || ms < b.bestMs)) {
+      if (b.bestMs === null || ms < b.bestMs) {
         pb = true
         b.bestMs = ms
       }
       if (!revived) this.data.flags.endless_norevive = true
     }
-    this.pushRecent({ mode: 'endless', ms, at, pb, detail: stages >= 7 ? (revived ? '七关全通' : '七关全通 · 未复活') : `闯过 ${stages} 关` })
+    this.pushRecent({ mode: 'endless', ms, at: safeAt, pb, detail: stages >= 7 ? (revived ? '七关全通' : '七关全通 · 未复活') : `闯过 ${stages} 关` })
     this.touch()
-    return { recorded: true, mode: 'endless', ms, pb, prevBestMs: prevFull, titles: this.checkTitles(at) }
+    return { recorded: true, mode: 'endless', ms, pb, prevBestMs: prevFull, titles: this.checkTitles(safeAt) }
   }
 
   titleProgress(def: TitleDef): [number, number] {

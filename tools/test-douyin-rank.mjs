@@ -90,10 +90,17 @@ const memStorage = () => {
 
   assert.ok(timeToPriority(60_000) > timeToPriority(60_010))
 
-  // 无尽挑战：拒绝 <=0 用时；先比关数再比总用时（同为百分秒精度）
+  // 无尽挑战：拒绝非法关数与 <=0 用时；先比关数再比总用时（同为百分秒精度）
   assert.equal(buildEndlessPayload(5, 0), null)
   assert.equal(buildEndlessPayload(5, -50), null)
+  assert.equal(buildEndlessPayload(0, 100_000), null)
+  assert.equal(buildEndlessPayload(8, 100_000), null)
+  assert.equal(buildEndlessPayload(5.5, 100_000), null)
+  assert.equal(buildEndlessPayload(Number.NaN, 100_000), null)
+  assert.equal(buildEndlessPayload(Number.POSITIVE_INFINITY, 100_000), null)
   assert.equal(endlessToPriority(5, 0), 0)
+  assert.equal(endlessToPriority(8, 100_000), 0)
+  assert.equal(endlessToPriority(Number.POSITIVE_INFINITY, 100_000), 0)
   const e4 = buildEndlessPayload(4, 300_000)
   const e5Slow = buildEndlessPayload(5, 600_140)
   const e5Fast = buildEndlessPayload(5, 600_110)
@@ -150,6 +157,29 @@ const memStorage = () => {
   const legacyProfile = emptyProfile()
   legacyProfile.best.endless = { clears: 0, bestMs: null, bestStages: 5, lastAt: 1_800_000_000_000 }
   assert.equal(extractProfilePayloads(legacyProfile).endless, undefined)
+
+  // 回归 #1 补充：真实 ProfileStore(null) 存档层在 rememberRun 前拒绝无效用时/关数，不破坏原有 5 关 10 分钟、不误解锁称号且不占去重槽
+  const strictProfile = new ProfileStore(null)
+  assert.equal(strictProfile.recordEndless('a', 5, 600_000, false, true, 1_800_000_000_000).recorded, true)
+  assert.equal(extractProfilePayloads(strictProfile.data).endless.value, '第5关 10:00.00')
+  const snap = JSON.stringify(strictProfile.data)
+  for (const [st, ms] of [
+    [7, 0], [7, -1], [7, Number.NaN], [7, Number.POSITIVE_INFINITY],
+    [0, 600_000], [-2, 600_000], [8, 600_000], [4.5, 600_000], [Number.NaN, 600_000], [Number.POSITIVE_INFINITY, 600_000],
+  ]) {
+    const res = strictProfile.recordEndless('c', st, ms, false, true, 1_800_000_001_000)
+    assert.equal(res.recorded, false, `ProfileStore.recordEndless must reject stages=${st}, ms=${ms}`)
+    assert.deepEqual(res.titles, [])
+    assert.equal(JSON.stringify(strictProfile.data), snap)
+    assert.equal(extractProfilePayloads(strictProfile.data).endless.value, '第5关 10:00.00')
+  }
+  const retried = strictProfile.recordEndless('c', 7, 700_000, false, true, 1_800_000_002_000)
+  assert.equal(retried.recorded, true, 'retrying runId c with valid 7 stages 700000ms must succeed')
+  assert.equal(strictProfile.data.best.endless.clears, 1)
+  assert.equal(strictProfile.data.best.endless.bestStages, 7)
+  assert.equal(strictProfile.data.best.endless.bestStageMs, 700_000)
+  assert.equal(strictProfile.data.best.endless.bestMs, 700_000)
+  assert.equal(extractProfilePayloads(strictProfile.data).endless.value, '通关 11:40.00')
 }
 
 // 4. 回归 #2：每日一针按北京时间关卡日期保存当日最快，挤掉 recent 不串昨日最佳，旧图跨零点绝不直报/补报今日日榜

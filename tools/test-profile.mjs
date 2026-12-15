@@ -138,6 +138,31 @@ const clear = (store, over = {}) => store.recordClear({
   const r = new ProfileStore(memStorage())
   r.recordEndless('e3', 7, 30 * 60 * 1000, true, true)
   assert.ok(r.isUnlocked('M12') && !r.isUnlocked('M13') && !r.isUnlocked('V08'), 'revived/slow full clears')
+
+  // Invalid ms or stage counts are rejected BEFORE rememberRun without mutating best/titles/recent/dedupe.
+  const g = new ProfileStore(null)
+  const ok5 = g.recordEndless('a', 5, 600_000, false, true, 1_800_000_000_000)
+  assert.equal(ok5.recorded, true)
+  const snapBefore = JSON.stringify(g.data)
+  const verBefore = g.version
+  for (const [st, ms] of [
+    [7, 0], [7, -100], [7, Number.NaN], [7, Number.POSITIVE_INFINITY], [7, Number.NEGATIVE_INFINITY],
+    [0, 100_000], [-1, 100_000], [8, 100_000], [5.5, 100_000], [Number.NaN, 100_000], [Number.POSITIVE_INFINITY, 100_000],
+  ]) {
+    const bad = g.recordEndless('c', st, ms, false, true, 1_800_000_001_000)
+    assert.equal(bad.recorded, false, `must reject stages=${st}, ms=${ms}`)
+    assert.deepEqual(bad.titles, [])
+    assert.equal(JSON.stringify(g.data), snapBefore, `must not mutate state for stages=${st}, ms=${ms}`)
+    assert.equal(g.version, verBefore)
+  }
+  const retry = g.recordEndless('c', 7, 700_000, false, true, 1_800_000_002_000)
+  assert.equal(retry.recorded, true, 'same runId c must still succeed after invalid attempt was rejected')
+  assert.equal(retry.pb, true)
+  assert.equal(g.data.best.endless.clears, 1)
+  assert.equal(g.data.best.endless.bestStages, 7)
+  assert.equal(g.data.best.endless.bestStageMs, 700_000)
+  assert.equal(g.data.best.endless.bestMs, 700_000)
+  assert.equal(g.recordEndless('c', 7, 700_000, false, true).recorded, false, 'dedupe still blocks valid repeat')
 }
 
 // 5. One-time import of the old local leaderboard and cleared saves.
