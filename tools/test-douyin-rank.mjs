@@ -24,6 +24,8 @@ const {
   buildEndlessPayload,
   buildRoguePayload,
   buildTimePayload,
+  compareSemver,
+  detectDouyinRankHostEnv,
   endlessToPriority,
   extractProfilePayloads,
   formatRankDuration,
@@ -333,26 +335,160 @@ const memStorage = () => {
     assert.equal(pendingReqs[0].value, '02:00.00')
     pendingReqs.shift().success({})
 
-    // 拉起全服榜与好友榜
+    // 拉起全服榜与好友榜，核对官方 getImRankList 参数（不传 pageNum/pageSize，保留独立 zoneId）
     p.counters.rogueBestFloor = 6
     svc.openBoard('rogue', 'all', p)
     assert.equal(pendingReqs.length, 1)
     assert.equal(pendingReqs[0].value, '6')
+    assert.equal(pendingReqs[0].zoneId, 'rogue_floor')
+    assert.equal(pendingReqs[0].dataType, 0)
     pendingReqs.shift().success({})
     assert.equal(listCalls.length, 1)
     assert.equal(listCalls[0].relationType, 'all')
     assert.equal(listCalls[0].zoneId, 'rogue_floor')
+    assert.equal(listCalls[0].dataType, 0)
+    assert.equal(listCalls[0].rankType, 'all')
+    assert.equal('pageNum' in listCalls[0], false, 'getImRankList must not pass getImRankData-only pageNum')
+    assert.equal('pageSize' in listCalls[0], false, 'getImRankList must not pass getImRankData-only pageSize')
 
     svc.openBoard('classic', 'friend', p)
     assert.equal(listCalls.length, 2)
     assert.equal(listCalls[1].relationType, 'friend')
     assert.equal(listCalls[1].zoneId, 'classic_time')
+    assert.equal(listCalls[1].dataType, 1)
+    assert.equal(listCalls[1].rankType, 'all')
   } finally {
     globalThis.tt = savedTt
   }
 }
 
-// 6. 233 / 非抖音环境下完全静默降级，不暴露排行榜入口
+// 6. 模拟器限制（devtools SDK 4.33.0, errNo=21102）、真机状态、旧基础库（<3.5.0）与六榜读写分区一致性
+{
+  // 六榜均使用各自独立自定义分区，且不与 default/test 混用
+  for (const b of DOUYIN_RANK_BOARDS) {
+    assert.ok(b.zoneId && b.zoneId !== 'default' && b.zoneId !== 'test', `${b.id} must use isolated custom zoneId`)
+  }
+  assert.equal(compareSemver('4.33.0', '3.5.0'), 1)
+  assert.equal(compareSemver('3.5.0', '3.5.0'), 0)
+  assert.equal(compareSemver('3.4.9', '3.5.0'), -1)
+  assert.equal(compareSemver('2.70.0', '2.70.0'), 0)
+
+  const savedTt = globalThis.tt
+  try {
+    // 6a. 抖音 IDE 模拟器：platform='devtools', SDKVersion='4.33.0'，自定义 zoneId 报 21102，绝不能显示绿字“抖音排行榜已就绪”
+    const ideListCalls = []
+    const ideWriteCalls = []
+    globalThis.tt = {
+      getSystemInfoSync() { return { platform: 'devtools', SDKVersion: '4.33.0', appName: 'Douyin' } },
+      login(opts) { opts.success({ isLogin: true }) },
+      setImRankData(opts) {
+        ideWriteCalls.push(opts)
+        opts.fail({ errNo: 21102, errMsg: 'setImRankData:fail invalid params' })
+      },
+      getImRankList(opts) {
+        ideListCalls.push(opts)
+        if (opts.zoneId && opts.zoneId !== 'default' && opts.zoneId !== 'test') {
+          opts.fail({ errNo: 21102, errMsg: 'getImRankList:fail invalid params' })
+          return
+        }
+        opts.success({ errMsg: 'getImRankList:ok' })
+      },
+    }
+    const env = detectDouyinRankHostEnv(globalThis.tt)
+    assert.equal(env.isDevtools, true)
+    assert.equal(env.sdkVersion, '4.33.0')
+    assert.equal(env.customZoneSupported, true)
+
+    const p = emptyProfile()
+    const svc = new DouyinRankService(memStorage(), () => {}, { douyinMode: true })
+    const v0 = svc.view(p)
+    assert.equal(v0.readiness, 'devtools')
+    assert.equal(v0.nativeReady, false, 'devtools must NOT report nativeReady=true')
+    assert.equal(v0.badgeTone, 'warn')
+    assert.ok(!v0.badgeText.includes('已就绪'), 'devtools must not claim 已就绪')
+
+    // 点击围攻爆爽全服榜与海草塔好友榜：保持各自独立 zoneId，不混入 default/test，也不伪造成功
+    svc.openBoard('siege_boom', 'all', p)
+    svc.openBoard('rogue', 'friend', p)
+    assert.equal(ideListCalls.length, 2)
+    assert.equal(ideListCalls[0].zoneId, 'siege_boom')
+    assert.equal(ideListCalls[1].zoneId, 'rogue_floor')
+    const vErr = svc.view(p)
+    assert.equal(vErr.readiness, 'error')
+    assert.equal(vErr.nativeReady, false)
+    assert.equal(vErr.badgeTone, 'error')
+    assert.ok(vErr.badgeText.includes('21102'))
+    assert.ok(vErr.statusText.includes('rogue_floor') && vErr.statusText.includes('21102') && vErr.statusText.includes('devtools'))
+    const diag = svc.getDiagnostics()
+    assert.equal(diag.lastError.api, 'getImRankList')
+    assert.equal(diag.lastError.zoneId, 'rogue_floor')
+    assert.equal(diag.lastError.errNo, 21102)
+    assert.equal(diag.lastError.isDevtools, true)
+
+    // 写入遇到 21102 时同样不标记已同步，并记录诊断
+    svc.submitRogueFloor(8)
+    assert.equal(ideWriteCalls.length, 1)
+    assert.equal(ideWriteCalls[0].zoneId, 'rogue_floor')
+    assert.equal(svc.getDiagnostics().lastWriteError.errNo, 21102)
+    p.counters.rogueBestFloor = 8
+    assert.equal(svc.view(p).boards.find(b => b.board.id === 'rogue').synced, false)
+
+    // 6b. 真机（android, SDK 4.33.0）：区分初始可用 -> 失败转 error -> 成功转已就绪；cancel 不标 error
+    let failNext = true
+    globalThis.tt = {
+      getSystemInfoSync() { return { platform: 'android', SDKVersion: '4.33.0', appName: 'Douyin' } },
+      login(opts) { opts.success({ isLogin: true }) },
+      setImRankData(opts) { opts.success({ errMsg: 'setImRankData:ok' }) },
+      getImRankList(opts) {
+        if (failNext === 'cancel') { opts.fail({ errMsg: 'getImRankList:fail cancel' }); return }
+        if (failNext) { opts.fail({ errNo: 21102, errMsg: 'getImRankList:fail invalid params' }); return }
+        opts.success({ errMsg: 'getImRankList:ok' })
+      },
+    }
+    const realSvc = new DouyinRankService(memStorage(), () => {}, { douyinMode: true })
+    assert.equal(realSvc.view(p).readiness, 'ready')
+    assert.equal(realSvc.view(p).badgeText, '抖音客户端可用')
+    realSvc.openBoard('siege_boom', 'all')
+    assert.equal(realSvc.view(p).readiness, 'error')
+    assert.equal(realSvc.view(p).nativeReady, false)
+    assert.ok(!realSvc.view(p).statusText.includes('devtools'), 'real device 21102 must not blame devtools')
+    assert.ok(realSvc.view(p).statusText.includes('siege_boom') && realSvc.view(p).statusText.includes('21102'))
+
+    failNext = false
+    realSvc.openBoard('siege_boom', 'all')
+    assert.equal(realSvc.view(p).readiness, 'ready')
+    assert.equal(realSvc.view(p).nativeReady, true)
+    assert.equal(realSvc.view(p).badgeTone, 'ok')
+    assert.equal(realSvc.view(p).badgeText, '抖音排行榜已就绪')
+    assert.equal(realSvc.getDiagnostics().verifiedOpen, true)
+
+    failNext = 'cancel'
+    realSvc.openBoard('siege_boom', 'all')
+    assert.equal(realSvc.view(p).readiness, 'ready', 'user cancel must not turn readiness into error')
+
+    // 6c. 旧基础库（< 3.5.0）：禁止静默降级写入 default 导致六榜混区
+    let oldCalls = 0
+    globalThis.tt = {
+      getSystemInfoSync() { return { platform: 'ios', SDKVersion: '3.4.9', appName: 'Douyin' } },
+      login(opts) { oldCalls++; opts.success({ isLogin: true }) },
+      setImRankData(opts) { oldCalls++; opts.success({}) },
+      getImRankList(opts) { oldCalls++; opts.success({}) },
+    }
+    const oldSvc = new DouyinRankService(memStorage(), () => {}, { douyinMode: true })
+    assert.equal(oldSvc.view(p).readiness, 'sdk_too_old')
+    assert.equal(oldSvc.view(p).nativeReady, false)
+    oldSvc.init()
+    oldSvc.syncProfile(p)
+    oldSvc.submitRogueFloor(10)
+    oldSvc.openBoard('rogue', 'all', p)
+    assert.equal(oldCalls, 0, 'SDK < 3.5.0 must block custom-zone read/write to prevent mixing into default')
+    assert.ok(oldSvc.view(p).statusText.includes('3.5.0'))
+  } finally {
+    globalThis.tt = savedTt
+  }
+}
+
+// 7. 233 / 非抖音环境下完全静默降级，不暴露排行榜入口
 {
   const savedTt = globalThis.tt
   globalThis.tt = undefined

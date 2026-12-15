@@ -2486,19 +2486,30 @@ export class DomUi {
     const headInfo = document.createElement('div')
     headInfo.className = 'hay-glass'
     headInfo.style.cssText = 'padding:8px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-shrink:0;flex-wrap:wrap;'
+    const badgeColor = rankView.badgeTone === 'ok' ? '#96be68' : rankView.badgeTone === 'error' ? '#ff8e80' : '#e8c474'
     headInfo.innerHTML = `
       <div>
         <div style="font-size:15px;font-weight:800;color:#ffe9b3;">🏆 抖音全服榜 &amp; 好友榜</div>
         <div style="font-size:11.5px;color:#cec0a2;">通关或打破纪录自动同步至抖音原生榜单；点击下方卡片直接查看全服总榜或抖音好友排行。</div>
       </div>
-      <div style="font-size:11.5px;font-weight:700;color:${rankView.nativeReady ? '#96be68' : '#e8c474'};">${rankView.nativeReady ? '抖音排行榜已就绪' : '需在抖音客户端查看'}</div>
+      <div style="font-size:11.5px;font-weight:700;color:${badgeColor};">${esc(rankView.badgeText)}</div>
     `
     wrap.appendChild(headInfo)
 
-    if (rankView.statusText) {
+    const bannerText = rankView.statusText || (
+      rankView.readiness === 'devtools'
+        ? `当前为抖音开发者工具模拟器（SDK ${rankView.env.sdkVersion || '未知'}），自定义分区（zoneId）受模拟器限制可能返回 errNo=21102，六榜独立分区请以抖音真机扫码预览为准。`
+        : rankView.readiness === 'sdk_too_old'
+          ? `当前抖音基础库版本（${rankView.env.sdkVersion || '未知'}）低于 3.5.0，暂不支持多榜独立分区，请更新抖音后查看。`
+          : ''
+    )
+    if (bannerText) {
+      const isErr = rankView.readiness === 'error' || Boolean(rankView.lastError)
       const tip = document.createElement('div')
-      tip.style.cssText = 'padding:6px 10px;border-radius:6px;background:rgba(196,138,44,0.18);border:1px solid rgba(232,196,116,0.45);color:#ffe9b3;font-size:12px;flex-shrink:0;'
-      tip.textContent = rankView.statusText
+      tip.style.cssText = isErr
+        ? 'padding:6px 10px;border-radius:6px;background:rgba(204,68,56,0.22);border:1px solid rgba(255,142,128,0.55);color:#ffd6d1;font-size:12px;flex-shrink:0;'
+        : 'padding:6px 10px;border-radius:6px;background:rgba(196,138,44,0.18);border:1px solid rgba(232,196,116,0.45);color:#ffe9b3;font-size:12px;flex-shrink:0;'
+      tip.textContent = bannerText
       wrap.appendChild(tip)
     }
 

@@ -112,7 +112,9 @@ const SYNC_SCHEMA_VERSION = 3
 /** 0.01 秒（10ms）步长上限 9,999,999（约 27.77 小时），确保 priority 远小于 32 位有符号整数上限。 */
 export const MAX_TIME_CS = 9_999_999
 const TIME_PRIORITY_BASE = MAX_TIME_CS + 1 // 10,000,000
-const RANK_PAGE_SIZE = 20
+/** 官方文档要求：getImRankList / setImRankData 最低基础库 2.70.0，自定义 zoneId 最低基础库 3.5.0。 */
+export const MIN_RANK_SDK_VERSION = '2.70.0'
+export const MIN_ZONE_SDK_VERSION = '3.5.0'
 
 export interface RankPayload {
   boardId: DouyinRankBoardId
@@ -151,12 +153,52 @@ export interface DouyinRankBoardStatus {
   synced: boolean
 }
 
+export type DouyinRankReadiness = 'ready' | 'devtools' | 'sdk_too_old' | 'unavailable' | 'error'
+export type DouyinRankBadgeTone = 'ok' | 'warn' | 'error'
+
+export interface DouyinRankHostEnv {
+  isDevtools: boolean
+  platform: string
+  sdkVersion: string | null
+  appName: string | null
+  rankSdkSupported: boolean
+  customZoneSupported: boolean
+}
+
+export interface DouyinRankErrorInfo {
+  api: 'getImRankList' | 'setImRankData' | 'login'
+  boardId: DouyinRankBoardId
+  zoneId: string
+  relation?: DouyinRankRelation
+  dataType: 0 | 1
+  rankType?: 'all' | 'day'
+  errNo?: number
+  errMsg: string
+  isDevtools: boolean
+  platform: string
+  sdkVersion: string | null
+  at: number
+}
+
+export interface DouyinRankDiagnostics {
+  env: DouyinRankHostEnv
+  readiness: DouyinRankReadiness
+  verifiedOpen: boolean
+  lastError: DouyinRankErrorInfo | null
+  lastWriteError: DouyinRankErrorInfo | null
+}
+
 export interface DouyinRankView {
   /** 是否展示抖音排行榜入口（仅抖音小游戏及 ?platform=douyin 预览启用，233/虎扑隐藏）。 */
   supported: boolean
-  /** 当前宿主是否支持 tt.getImRankList / tt.setImRankData 原生接口。 */
+  /** 仅当宿主 API 存在、基础库支持自定义分区、非模拟器受限且无近期调用失败时为 true。 */
   nativeReady: boolean
+  readiness: DouyinRankReadiness
+  badgeText: string
+  badgeTone: DouyinRankBadgeTone
+  env: DouyinRankHostEnv
   statusText: string
+  lastError: DouyinRankErrorInfo | null
   boards: DouyinRankBoardStatus[]
 }
 
@@ -168,6 +210,67 @@ interface Store {
 
 function pad2(n: number): string {
   return n < 10 ? `0${n}` : String(n)
+}
+
+/** 比较三位语义化版本号（如 "4.33.0" vs "3.5.0"），返回 -1 / 0 / 1；无法解析返回 null。 */
+export function compareSemver(version: string | null | undefined, target: string): number | null {
+  if (!version || typeof version !== 'string') return null
+  const mA = version.trim().match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?/)
+  const mB = target.trim().match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?/)
+  if (!mA || !mB) return null
+  const a = [Number(mA[1] || 0), Number(mA[2] || 0), Number(mA[3] || 0)]
+  const b = [Number(mB[1] || 0), Number(mB[2] || 0), Number(mB[3] || 0)]
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1
+  }
+  return 0
+}
+
+/** 读取抖音宿主环境信息（区分 devtools 模拟器、真机平台与基础库版本）。 */
+export function detectDouyinRankHostEnv(ttObj?: any): DouyinRankHostEnv {
+  let platform = ''
+  let sdkVersion: string | null = null
+  let appName: string | null = null
+  try {
+    if (ttObj && typeof ttObj.getSystemInfoSync === 'function') {
+      const info = ttObj.getSystemInfoSync()
+      if (info && typeof info === 'object') {
+        if (typeof info.platform === 'string') platform = info.platform.trim()
+        if (typeof info.SDKVersion === 'string' && info.SDKVersion.trim()) sdkVersion = info.SDKVersion.trim()
+        if (typeof info.appName === 'string' && info.appName.trim()) appName = info.appName.trim()
+      }
+    }
+  } catch {}
+  const isDevtools = platform.toLowerCase() === 'devtools'
+  const cmpRank = compareSemver(sdkVersion, MIN_RANK_SDK_VERSION)
+  const cmpZone = compareSemver(sdkVersion, MIN_ZONE_SDK_VERSION)
+  return {
+    isDevtools,
+    platform,
+    sdkVersion,
+    appName,
+    rankSdkSupported: cmpRank === null ? true : cmpRank >= 0,
+    customZoneSupported: cmpZone === null ? true : cmpZone >= 0,
+  }
+}
+
+function extractErrNo(err: any): number | undefined {
+  if (!err || typeof err !== 'object') return undefined
+  const raw = err.errNo ?? err.errno ?? err.errCode
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const n = Number(raw)
+    if (Number.isFinite(n)) return n
+  }
+  return undefined
+}
+
+function extractErrMsg(err: any): string {
+  if (!err) return ''
+  if (typeof err === 'string') return err
+  if (typeof err.errMsg === 'string') return err.errMsg
+  if (typeof err.message === 'string') return err.message
+  return ''
 }
 
 /** 统一量化毫秒到百分秒（10ms，范围 1..MAX_TIME_CS）；非正数或非法值返回 0。 */
@@ -377,6 +480,9 @@ export class DouyinRankService {
   private queued: Partial<Record<DouyinRankBoardId, QueuedJob>> = {}
   private loggedIn = false
   private loginInFlight: Array<(ok: boolean) => void> | null = null
+  private verifiedOpen = false
+  private lastError: DouyinRankErrorInfo | null = null
+  private lastWriteError: DouyinRankErrorInfo | null = null
   private statusText = ''
   private readonly douyinMode: boolean
   private readonly now: () => number
@@ -412,6 +518,81 @@ export class DouyinRankService {
     )
   }
 
+  /** 读取当前抖音宿主环境（模拟器 / 真机 / 基础库版本）。 */
+  getHostEnv(): DouyinRankHostEnv {
+    return detectDouyinRankHostEnv(this.tt)
+  }
+
+  /** 返回当前排行榜运行诊断信息，用于排障与区分模拟器限制。 */
+  getDiagnostics(): DouyinRankDiagnostics {
+    const env = this.getHostEnv()
+    const { readiness } = this.computeReadiness(env)
+    return {
+      env,
+      readiness,
+      verifiedOpen: this.verifiedOpen,
+      lastError: this.lastError ? { ...this.lastError } : null,
+      lastWriteError: this.lastWriteError ? { ...this.lastWriteError } : null,
+    }
+  }
+
+  private computeReadiness(env: DouyinRankHostEnv): {
+    readiness: DouyinRankReadiness
+    badgeText: string
+    badgeTone: DouyinRankBadgeTone
+    nativeReady: boolean
+  } {
+    if (!this.hasNativeApi()) {
+      return {
+        readiness: 'unavailable',
+        badgeText: '需在抖音客户端查看',
+        badgeTone: 'warn',
+        nativeReady: false,
+      }
+    }
+    if (!env.rankSdkSupported || !env.customZoneSupported) {
+      return {
+        readiness: 'sdk_too_old',
+        badgeText: env.sdkVersion
+          ? `基础库 ${env.sdkVersion} 低于 ${MIN_ZONE_SDK_VERSION}`
+          : `需更新抖音（基础库 ${MIN_ZONE_SDK_VERSION}+）`,
+        badgeTone: 'warn',
+        nativeReady: false,
+      }
+    }
+    if (this.lastError) {
+      const errNo = this.lastError.errNo
+      if (env.isDevtools && errNo === 21102) {
+        return {
+          readiness: 'error',
+          badgeText: '模拟器暂不支持自定义分区（21102）',
+          badgeTone: 'error',
+          nativeReady: false,
+        }
+      }
+      return {
+        readiness: 'error',
+        badgeText: errNo !== undefined ? `排行榜调用失败（errNo ${errNo}）` : '排行榜暂不可用',
+        badgeTone: 'error',
+        nativeReady: false,
+      }
+    }
+    if (env.isDevtools) {
+      return {
+        readiness: 'devtools',
+        badgeText: '模拟器预览（自定义分区需真机验证）',
+        badgeTone: 'warn',
+        nativeReady: false,
+      }
+    }
+    return {
+      readiness: 'ready',
+      badgeText: this.verifiedOpen ? '抖音排行榜已就绪' : '抖音客户端可用',
+      badgeTone: 'ok',
+      nativeReady: true,
+    }
+  }
+
   /** 是否在 UI 中露出抖音排行榜能力。 */
   isSupported(): boolean {
     return this.douyinMode || this.hasNativeApi()
@@ -420,13 +601,16 @@ export class DouyinRankService {
   /** 启动时静默探测登录态（绝不弹授权框打扰玩家）。 */
   init() {
     if (!this.hasNativeApi()) return
+    const env = this.getHostEnv()
+    if (!env.rankSdkSupported || !env.customZoneSupported) return
     this.ensureLogin(false, () => {})
   }
 
   /** 按当前 Profile 生成排行榜面板视图数据。 */
   view(profile: ProfileData, nowMs = this.now()): DouyinRankView {
     const supported = this.isSupported()
-    const nativeReady = this.hasNativeApi()
+    const env = this.getHostEnv()
+    const state = this.computeReadiness(env)
     const payloads = extractProfilePayloads(profile, nowMs)
     const todayKey = dailyDateKey(nowMs)
     const boards: DouyinRankBoardStatus[] = DOUYIN_RANK_BOARDS.map(board => {
@@ -447,8 +631,13 @@ export class DouyinRankService {
     })
     return {
       supported,
-      nativeReady,
+      nativeReady: state.nativeReady,
+      readiness: state.readiness,
+      badgeText: state.badgeText,
+      badgeTone: state.badgeTone,
+      env,
       statusText: this.statusText,
+      lastError: this.lastError ? { ...this.lastError } : null,
       boards,
     }
   }
@@ -468,6 +657,12 @@ export class DouyinRankService {
       return
     }
     if (!this.hasNativeApi()) {
+      onDone?.(false)
+      return
+    }
+    const env = this.getHostEnv()
+    if (!env.rankSdkSupported || !env.customZoneSupported) {
+      // 基础库低于 3.5.0 不支持自定义 zoneId，禁止静默降级写入 default 导致六榜混区。
       onDone?.(false)
       return
     }
@@ -572,10 +767,35 @@ export class DouyinRankService {
           priority: payload.dataType === 1 ? payload.priority : 0,
           zoneId: payload.zoneId,
           success: () => {
+            this.lastWriteError = null
+            if (this.lastError && this.lastError.api === 'setImRankData' && this.lastError.boardId === payload.boardId) {
+              this.lastError = null
+            }
             this.recordSynced(payload, getNow())
             finishJob(true)
           },
-          fail: () => {
+          fail: (err: any) => {
+            const env = this.getHostEnv()
+            const errNo = extractErrNo(err)
+            const errMsg = extractErrMsg(err)
+            const info: DouyinRankErrorInfo = {
+              api: 'setImRankData',
+              boardId: payload.boardId,
+              zoneId: payload.zoneId,
+              dataType: payload.dataType,
+              errNo,
+              errMsg,
+              isDevtools: env.isDevtools,
+              platform: env.platform,
+              sdkVersion: env.sdkVersion,
+              at: getNow(),
+            }
+            this.lastWriteError = info
+            if (errNo === 21102 || errNo === 21104 || errNo === 20001 || errNo === 10301 || errNo === 20000) {
+              this.lastError = info
+              this.onChange()
+            }
+            try { console.warn('[DouyinRank] setImRankData fail', info) } catch {}
             finishJob(false)
           },
         })
@@ -605,6 +825,11 @@ export class DouyinRankService {
   /** 批量补同步本地 Profile 中的所有历史最佳成绩（未同步或破纪录的才会发请求）。 */
   syncProfile(profile: ProfileData, opts?: { forceLogin?: boolean; nowMs?: number; onDone?: () => void }) {
     if (!this.hasNativeApi()) {
+      opts?.onDone?.()
+      return
+    }
+    const env = this.getHostEnv()
+    if (!env.rankSdkSupported || !env.customZoneSupported) {
       opts?.onDone?.()
       return
     }
@@ -671,7 +896,13 @@ export class DouyinRankService {
       onFeedback?.(msg)
     }
     if (!this.hasNativeApi()) {
-      notify('请在抖音小游戏客户端（基础库 2.70.0+）内查看实时排行榜。')
+      notify(`请在抖音小游戏客户端（基础库 ${MIN_ZONE_SDK_VERSION}+）内查看实时排行榜。`)
+      return
+    }
+    const env = this.getHostEnv()
+    if (!env.rankSdkSupported || !env.customZoneSupported) {
+      const sdkDesc = env.sdkVersion ? `（当前基础库 ${env.sdkVersion}）` : ''
+      notify(`当前抖音版本不支持多榜独立分区${sdkDesc}，请更新抖音至基础库 ${MIN_ZONE_SDK_VERSION}+ 后重试。`)
       return
     }
 
@@ -682,6 +913,8 @@ export class DouyinRankService {
         return
       }
       try {
+        // 严格按官方 tt.getImRankList 文档传参（不含仅限 getImRankData 的 pageNum/pageSize），
+        // 且始终保留各榜独立 zoneId，不因模拟器限制混入 default/test 或伪造成功。
         tt.getImRankList({
           relationType: relation,
           dataType: board.dataType,
@@ -689,33 +922,114 @@ export class DouyinRankService {
           zoneId: board.zoneId,
           rankTitle: `${board.name} · ${label}`,
           suffix: board.suffix,
-          pageNum: 1,
-          pageSize: RANK_PAGE_SIZE,
           success: () => {
+            this.verifiedOpen = true
+            this.lastError = null
             this.statusText = ''
             this.onChange()
           },
           fail: (err: any) => {
-            const raw = err && typeof err.errMsg === 'string' ? err.errMsg : ''
-            if (raw.toLowerCase().indexOf('cancel') >= 0) {
+            const curEnv = this.getHostEnv()
+            const errNo = extractErrNo(err)
+            const raw = extractErrMsg(err)
+            const lower = raw.toLowerCase()
+            if (lower.indexOf('cancel') >= 0) {
+              this.lastError = null
               this.statusText = ''
               this.onChange()
               return
             }
-            if (relation === 'friend' && (raw.toLowerCase().indexOf('auth') >= 0 || raw.toLowerCase().indexOf('deny') >= 0)) {
+            const info: DouyinRankErrorInfo = {
+              api: 'getImRankList',
+              boardId: board.id,
+              zoneId: board.zoneId,
+              relation,
+              dataType: board.dataType,
+              rankType: board.rankType,
+              errNo,
+              errMsg: raw,
+              isDevtools: curEnv.isDevtools,
+              platform: curEnv.platform,
+              sdkVersion: curEnv.sdkVersion,
+              at: this.now(),
+            }
+            this.lastError = info
+            try { console.warn('[DouyinRank] getImRankList fail', info) } catch {}
+            if (relation === 'friend' && (lower.indexOf('auth') >= 0 || lower.indexOf('deny') >= 0)) {
               notify('需要授权抖音好友关系后才能查看好友榜。')
               return
             }
-            notify(`暂时无法打开${board.name}（${label}），请稍后重试。`)
+            const sdkTag = curEnv.sdkVersion ? ` SDK ${curEnv.sdkVersion}` : ''
+            const msgTag = raw ? `（${raw}）` : ''
+            if (errNo === 21102) {
+              if (curEnv.isDevtools) {
+                notify(`开发者工具模拟器（devtools${sdkTag}）暂不支持自定义分区 zoneId="${board.zoneId}"（errNo=21102）${msgTag}；请使用抖音真机扫码预览验证六榜独立分区。`)
+                return
+              }
+              notify(`无法打开${board.name}（${label}，zoneId="${board.zoneId}"，errNo=21102）${msgTag}：该自定义分区可能尚未写入首条成绩或受宿主限制，请在真机完成一局后复核。`)
+              return
+            }
+            if (errNo === 21104) {
+              notify(`自定义排行榜分区数超出平台上限（errNo=21104，zoneId="${board.zoneId}"）。`)
+              return
+            }
+            if (errNo === 21101 || errNo === 10601) {
+              notify(`请先登录抖音账号后再查看${board.name}（errNo=${errNo}）。`)
+              return
+            }
+            if (errNo === 21105) {
+              notify('排行榜正在展示中，请稍候。')
+              return
+            }
+            if (errNo === 10301 || errNo === 20000) {
+              notify(`当前抖音客户端暂不支持该排行榜能力（errNo=${errNo}），请更新抖音后重试。`)
+              return
+            }
+            if (errNo === 20001) {
+              notify(`排行榜请求参数校验失败（errNo=20001，zoneId="${board.zoneId}"）${msgTag}。`)
+              return
+            }
+            const codeTag = errNo !== undefined ? `，errNo=${errNo}` : ''
+            notify(`暂时无法打开${board.name}（${label}，zoneId="${board.zoneId}"${codeTag}）${msgTag}，请稍后重试。`)
           },
         })
-      } catch {
-        notify(`暂时无法打开${board.name}（${label}），请更新抖音后重试。`)
+      } catch (e: any) {
+        const curEnv = this.getHostEnv()
+        const raw = extractErrMsg(e)
+        this.lastError = {
+          api: 'getImRankList',
+          boardId: board.id,
+          zoneId: board.zoneId,
+          relation,
+          dataType: board.dataType,
+          rankType: board.rankType,
+          errMsg: raw || 'throw',
+          isDevtools: curEnv.isDevtools,
+          platform: curEnv.platform,
+          sdkVersion: curEnv.sdkVersion,
+          at: this.now(),
+        }
+        try { console.warn('[DouyinRank] getImRankList throw', this.lastError) } catch {}
+        notify(`暂时无法打开${board.name}（${label}，zoneId="${board.zoneId}"），请更新抖音后重试。`)
       }
     }
 
     this.ensureLogin(true, ok => {
       if (!ok) {
+        const curEnv = this.getHostEnv()
+        this.lastError = {
+          api: 'login',
+          boardId: board.id,
+          zoneId: board.zoneId,
+          relation,
+          dataType: board.dataType,
+          rankType: board.rankType,
+          errMsg: 'login failed or cancelled',
+          isDevtools: curEnv.isDevtools,
+          platform: curEnv.platform,
+          sdkVersion: curEnv.sdkVersion,
+          at: this.now(),
+        }
         notify('请先登录抖音账号后再查看排行榜。')
         return
       }

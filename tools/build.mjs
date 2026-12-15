@@ -49,13 +49,18 @@ async function dirSize(dir) {
 
 const args = process.argv.slice(2)
 const targets = args.length ? args : ['web-mobile']
+const rawOutputOverride = (process.env.BUILD_OUTPUT_NAME || '').trim()
+if (rawOutputOverride && !/^[a-zA-Z0-9._-]+$/.test(rawOutputOverride)) {
+  throw new Error('BUILD_OUTPUT_NAME 仅允许字母、数字、点、下划线和连字符: ' + rawOutputOverride)
+}
 const configDir = join(root, 'local/build-config')
 await mkdir(configDir, { recursive: true })
 for (const platform of targets) {
   if (!Object.prototype.hasOwnProperty.call(platforms, platform)) throw new Error('未知平台 ' + platform)
-  const path = join(configDir, platform + '.json')
+  const outputName = rawOutputOverride && targets.length === 1 ? rawOutputOverride : platform
+  const path = join(configDir, outputName + '.json')
   await writeFile(path, JSON.stringify({
-    name: '大海捞针：清草计划', platform, buildPath: 'project://build', outputName: platform, taskName: platform,
+    name: '大海捞针：清草计划', platform, buildPath: 'project://build', outputName, taskName: outputName,
     startScene: scene, scenes: [{ url: 'db://assets/scene/Main.scene', uuid: scene }],
     debug: false, md5Cache: false, sourceMaps: false, mangleProperties: false,
     engineModulesConfigKey: 'defaultConfig',
@@ -67,9 +72,9 @@ for (const platform of targets) {
     // Agent 后台直接起 Cocos 时资源导入器注册不全，会把 .meta 改成 importer "*" 并写坏 library 缓存，打出空脚本包；
     // 走 open 启动则与手动打开一样正常。open 拿不到 Cocos 的退出码，改为检查产物。
     const app = executable.replace(/\/Contents\/MacOS\/[^/]+$/, '')
-    const outDir = join(root, 'build', platform)
+    const outDir = join(root, 'build', outputName)
     await rm(outDir, { recursive: true, force: true })
-    const realConfig = join(realRoot, 'local/build-config', platform + '.json')
+    const realConfig = join(realRoot, 'local/build-config', outputName + '.json')
     const result = spawnSync('open', ['-W', '-n', '-a', app, '--args', '--project', realRoot, '--build', 'configPath=' + realConfig], { stdio: 'inherit' })
     if (result.error) throw result.error
     if (result.status !== 0) throw new Error(`open 启动 Cocos 失败，状态 ${result.status}`)
@@ -132,7 +137,7 @@ for (const platform of targets) {
     }
   }
   if (MINI_GAMES.has(platform)) {
-    const outDir = join(root, 'build', platform)
+    const outDir = join(root, 'build', outputName)
     // minidom 画 UI 用到的静态图（./ui/*.png）放进主包
     if (process.env.DOUYIN_AUTOTEST === '1') {
       // 自动化冒烟测试包（见 assets/scripts/dev/AutoTest.ts），不要拿来提审
@@ -184,5 +189,5 @@ for (const platform of targets) {
       if (escaped !== content) await writeFile(file, escaped)
     }
   }
-  console.log(`PASS ${platform}: ${join(root, 'build', platform)}`)
+  console.log(`PASS ${platform}: ${join(root, 'build', outputName)}`)
 }
