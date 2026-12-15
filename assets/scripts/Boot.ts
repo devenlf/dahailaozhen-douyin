@@ -627,12 +627,13 @@ export class Boot extends Component {
       failures: run.disaster?.result ? run.disaster.result.failures : undefined,
       interrupts: run.monster ? this.runTracker.interrupts : undefined,
       aided: run.chestBonus.count > 0,
+      dailyDateKey: run.daily?.dateKey,
     })
     trackClearTime(run.levelId, sec, run.chestBonus.count > 0)
     if (out.recorded) this.lastClear = { ...out, runId: run.runId }
     this.announceTitles(out.titles)
     this.saveProfile()
-    this.douyinRank?.submitModeClear(mode, Math.round(sec * 1000), run.daily?.dateKey)
+    if (out.recorded) this.douyinRank?.submitModeClear(mode, Math.round(sec * 1000), run.daily?.dateKey)
   }
 
   private recordProfileEndless() {
@@ -643,7 +644,7 @@ export class Boot extends Component {
     if (out.recorded) this.lastClear = { ...out, runId: er.runId }
     this.announceTitles(out.titles)
     this.saveProfile()
-    if (er.ranks() && r.cleared > 0) this.douyinRank?.submitEndless(r.cleared, r.ms)
+    if (out.recorded && er.ranks() && r.cleared > 0) this.douyinRank?.submitEndless(r.cleared, r.ms)
   }
 
   private persistSettings() {

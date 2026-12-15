@@ -2,6 +2,7 @@
 // 233 H5 has no cloud save / leaderboard, so everything here lives in local storage.
 // All texts are preset (no player input), so there is nothing to run through a sensitive-word check.
 import { HAY_CFG, LOGIC_HZ, SKILL_TREE } from './config'
+import { dailyDateKey } from './storm_season'
 import type { Economy } from './systems'
 import type { GameSession } from './session'
 
@@ -84,6 +85,12 @@ export interface ModeBest {
   bestNoAidMs?: number | null
   lastAt: number | null
   bestStages?: number
+  /** Fastest total ms from the same ranked endless run that achieved bestStages (> 0). */
+  bestStageMs?: number | null
+  /** Beijing YYYYMMDD dateKey of the latest ranked daily_challenge best. */
+  dailyBestKey?: number | null
+  /** Fastest ms for dailyBestKey (> 0). */
+  dailyBestMs?: number | null
   maxIntercept?: number
   minFailures?: number | null
   maxInterrupts?: number
@@ -292,6 +299,9 @@ function normalize(raw: any): ProfileData {
         ...(typeof b.bestNoAidMs === 'number' && b.bestNoAidMs > 0 ? { bestNoAidMs: b.bestNoAidMs } : {}),
         lastAt: typeof b.lastAt === 'number' ? b.lastAt : null,
         ...(b.bestStages !== undefined ? { bestStages: num(b.bestStages) } : {}),
+        ...(typeof b.bestStageMs === 'number' && isFinite(b.bestStageMs) && b.bestStageMs > 0 ? { bestStageMs: b.bestStageMs } : {}),
+        ...(typeof b.dailyBestKey === 'number' && isFinite(b.dailyBestKey) && b.dailyBestKey > 0 ? { dailyBestKey: Math.floor(b.dailyBestKey) } : {}),
+        ...(typeof b.dailyBestMs === 'number' && isFinite(b.dailyBestMs) && b.dailyBestMs > 0 ? { dailyBestMs: b.dailyBestMs } : {}),
         ...(b.maxIntercept !== undefined ? { maxIntercept: num(b.maxIntercept) } : {}),
         ...(b.minFailures !== undefined ? { minFailures: typeof b.minFailures === 'number' ? b.minFailures : null } : {}),
         ...(b.maxInterrupts !== undefined ? { maxInterrupts: num(b.maxInterrupts) } : {}),
@@ -338,6 +348,8 @@ export interface ClearInput {
   interrupts?: number
   /** 金币支援 was used in this run (ad reward / ad-free card coins). */
   aided?: boolean
+  /** 每日一针关卡所属的北京时间日期 YYYYMMDD（用于按关卡日期保存当日最快）。 */
+  dailyDateKey?: number
 }
 
 export interface ClearOutcome {
@@ -443,6 +455,18 @@ export class ProfileStore {
     b.clears += 1
     b.lastAt = c.at
     if (pb) b.bestMs = c.ms
+    if (c.mode === 'daily_challenge' && isFinite(c.ms) && c.ms > 0) {
+      const dk = typeof c.dailyDateKey === 'number' && isFinite(c.dailyDateKey) && c.dailyDateKey > 0
+        ? Math.floor(c.dailyDateKey)
+        : dailyDateKey(c.at)
+      const prevDk = typeof b.dailyBestKey === 'number' ? b.dailyBestKey : 0
+      if (dk > prevDk) {
+        b.dailyBestKey = dk
+        b.dailyBestMs = c.ms
+      } else if (dk === prevDk && (!(typeof b.dailyBestMs === 'number' && b.dailyBestMs > 0) || c.ms < b.dailyBestMs)) {
+        b.dailyBestMs = c.ms
+      }
+    }
     if (!c.aided && c.ms > 0 && (b.bestNoAidMs == null || c.ms < b.bestNoAidMs)) b.bestNoAidMs = c.ms
     if (c.intercepted !== undefined) b.maxIntercept = Math.max(b.maxIntercept || 0, c.intercepted)
     if (c.failures !== undefined && c.failures !== null) b.minFailures = b.minFailures == null ? c.failures : Math.min(b.minFailures, c.failures)
@@ -490,13 +514,21 @@ export class ProfileStore {
       return { recorded: false, mode: 'endless', ms, pb: false, prevBestMs: prevFull, titles: [] }
     }
     const b = this.ensureBest('endless')
+    const capped = Math.min(7, Math.floor(stages))
+    const validMs = typeof ms === 'number' && isFinite(ms) && ms > 0
     const prevStages = b.bestStages || 0
-    let pb = stages > prevStages
-    b.bestStages = Math.max(prevStages, stages)
+    let pb = capped > prevStages
+    if (capped > prevStages) {
+      b.bestStages = capped
+      b.bestStageMs = validMs ? ms : null
+    } else if (capped === prevStages && validMs && (!(typeof b.bestStageMs === 'number' && b.bestStageMs > 0) || ms < b.bestStageMs)) {
+      b.bestStageMs = ms
+      pb = true
+    }
     b.lastAt = at
-    if (stages >= 7) {
+    if (capped >= 7) {
       b.clears += 1
-      if (b.bestMs === null || ms < b.bestMs) {
+      if (validMs && (b.bestMs === null || ms < b.bestMs)) {
         pb = true
         b.bestMs = ms
       }
@@ -601,8 +633,14 @@ export class ProfileStore {
     const endless = (Array.isArray(lb.endless) ? lb.endless : []).filter((e: any) => e && typeof e.stages === 'number' && e.stages > 0)
     if (endless.length) {
       const b = this.ensureBest('endless')
-      b.bestStages = Math.max(b.bestStages || 0, ...endless.map((e: any) => Math.min(7, e.stages)))
-      const full = endless.filter((e: any) => e.stages >= 7 && typeof e.ms === 'number' && e.ms > 0)
+      const topStages = Math.max(b.bestStages || 0, ...endless.map((e: any) => Math.min(7, Math.floor(e.stages))))
+      b.bestStages = topStages
+      const sameTop = endless.filter((e: any) => Math.min(7, Math.floor(e.stages)) === topStages && typeof e.ms === 'number' && isFinite(e.ms) && e.ms > 0)
+      if (sameTop.length) {
+        const fastestTop = Math.min(...sameTop.map((e: any) => e.ms))
+        if (!(typeof b.bestStageMs === 'number' && b.bestStageMs > 0) || fastestTop < b.bestStageMs) b.bestStageMs = fastestTop
+      }
+      const full = endless.filter((e: any) => e.stages >= 7 && typeof e.ms === 'number' && isFinite(e.ms) && e.ms > 0)
       if (full.length) {
         b.clears = Math.max(b.clears, full.length)
         const fastest = Math.min(...full.map((e: any) => e.ms))
