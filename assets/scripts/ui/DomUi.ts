@@ -21,6 +21,7 @@ import { ROGUE_AFFIX_META, type RogueTowerRun } from '../game/rogue_tower'
 import { AD_FREE_PRODUCT, MECHA_SKIN_PRODUCT, STORM_VACUUM_PRODUCT, type IapReadyStatus } from '../Iap'
 import { trackUiFunnel, type UiFunnelSource } from '../Analytics'
 import type { SidebarView } from '../Sidebar'
+import type { DouyinRankBoardId, DouyinRankRelation, DouyinRankView } from '../DouyinRank'
 import { SkillTreeCanvas } from './SkillTreeCanvas'
 import { uiDocument, uiWindow } from './dom-env'
 import {
@@ -162,6 +163,8 @@ export interface UiCallbacks {
   /** 抖音侧边栏礼包：去侧边栏 / 领奖（其他平台不传）。 */
   onSidebarGo?: () => void
   onSidebarClaim?: () => void
+  /** 抖音原生排行榜：打开指定榜单的全服榜或好友榜。 */
+  onOpenDouyinRank?: (boardId: DouyinRankBoardId, relation: DouyinRankRelation) => void
   onUiClickSfx: () => void
 }
 
@@ -1008,7 +1011,7 @@ export class DomUi {
   private sceneMode: 'classic' | 'boom' = 'classic'
   private scenesPage = 0
   private pauseSubSettings = false
-  private recTab: 'records' | 'titles' | 'relics' = 'records'
+  private recTab: 'records' | 'rank' | 'titles' | 'relics' = 'records'
   private titleCat: TitleCategory | 'all' = 'all'
   private titleDetail: string | null = null
   /** Titles that were new when the wall was opened; keep their NEW badge for this visit. */
@@ -1025,6 +1028,7 @@ export class DomUi {
   private funnelPage: UiPage | null = null
   private iapEntrySeen = false
   private sidebarView: SidebarView | null = null
+  private douyinRankView: DouyinRankView | null = null
 
   private safeInsets: SafeInsets = { top: 10, right: 50, bottom: 22, left: 50 }
   private viewW = 852
@@ -1276,8 +1280,10 @@ export class DomUi {
     worldTags: WorldProjectedTag[]
     dt: number
     sidebar?: SidebarView | null
+    douyinRank?: DouyinRankView | null
   }) {
     this.sidebarView = state.sidebar ?? null
+    this.douyinRankView = state.douyinRank ?? null
     const {
       page, mobile, settings, notice, adAvailable, adWaiting,
       adFreeOwned, iapStatus, iapPending, iapNotice,
@@ -1353,6 +1359,7 @@ export class DomUi {
       iapNotice,
       iapRecovery: this.iapRecovery,
       sidebar: this.sidebarView,
+      douyinRank: page === 'home' || page === 'leaderboard' ? this.douyinRankView : null,
       selSkill: page === 'shop' ? this.skillTree.selectedId : '',
       bal: run?.eco.balance ?? 0,
       eq: run?.eco.equipped ?? '',
@@ -1561,6 +1568,12 @@ export class DomUi {
       const giftBtn = this.btn('🎁 侧边栏礼包', () => this.setHomeModal('sidebar'), sb.fromSidebar && !sb.claimedToday ? 'primary' : 'warm')
       if (sb.fromSidebar && !sb.claimedToday) this.addDot(giftBtn)
       header.appendChild(giftBtn)
+    }
+    if (this.douyinRankView?.supported) {
+      header.appendChild(this.btn('🏆 排行', () => {
+        this.showRecordsTab('rank')
+        this.cb.onOpenLeaderboard()
+      }, 'warm'))
     }
     header.appendChild(recordsBtn)
     header.appendChild(this.btn('玩法', () => { this.setHomeModal('help') }))
@@ -2408,7 +2421,7 @@ export class DomUi {
 
   // ==================== My Records + Title Wall (replaces the old local leaderboard) ====================
   /** Opens the records page on a tab; the caller switches the page. */
-  showRecordsTab(tab: 'records' | 'titles' | 'relics') {
+  showRecordsTab(tab: 'records' | 'rank' | 'titles' | 'relics') {
     if (tab === 'titles') this.openTitleWall()
     else {
       this.recTab = tab
@@ -2446,9 +2459,13 @@ export class DomUi {
     const title = document.createElement('div')
     title.className = 'hay-rec-title'
     title.style.cssText = 'flex:1;min-width:0;font-size:19px;font-weight:800;color:#e8c474;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'
-    title.textContent = '成绩 · 称号 · 奇物馆'
+    const rankSupported = Boolean(this.douyinRankView?.supported)
+    title.textContent = rankSupported ? '成绩 · 排行 · 称号' : '成绩 · 称号 · 奇物馆'
     head.appendChild(title)
     head.appendChild(this.btn('我的成绩', () => this.showRecordsTab('records'), this.recTab === 'records' ? 'selected' : 'default'))
+    if (rankSupported) {
+      head.appendChild(this.btn('🏆 排行榜', () => this.showRecordsTab('rank'), this.recTab === 'rank' ? 'selected' : 'default'))
+    }
     const wallBtn = this.btn('称号墙', () => this.openTitleWall(), this.recTab === 'titles' ? 'selected' : 'default')
     if (this.recTab !== 'titles' && profile.unseenCount() > 0) this.addDot(wallBtn)
     head.appendChild(wallBtn)
@@ -2459,9 +2476,68 @@ export class DomUi {
 
     if (this.recTab === 'titles') this.buildTitleWall(wrap, profile)
     else if (this.recTab === 'relics') this.buildRelicsTab(wrap)
+    else if (this.recTab === 'rank' && this.douyinRankView?.supported) this.buildDouyinRankTab(wrap, this.douyinRankView)
     else this.buildRecordsTab(wrap, profile)
     this.safeBox.appendChild(wrap)
     if (this.recTab === 'titles' && this.titleDetail) this.buildTitleDetail(profile, this.titleDetail)
+  }
+
+  private buildDouyinRankTab(wrap: HTMLElement, rankView: DouyinRankView) {
+    const headInfo = document.createElement('div')
+    headInfo.className = 'hay-glass'
+    headInfo.style.cssText = 'padding:8px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-shrink:0;flex-wrap:wrap;'
+    headInfo.innerHTML = `
+      <div>
+        <div style="font-size:15px;font-weight:800;color:#ffe9b3;">🏆 抖音全服榜 &amp; 好友榜</div>
+        <div style="font-size:11.5px;color:#cec0a2;">通关或打破纪录自动同步至抖音原生榜单；点击下方卡片直接查看全服总榜或抖音好友排行。</div>
+      </div>
+      <div style="font-size:11.5px;font-weight:700;color:${rankView.nativeReady ? '#96be68' : '#e8c474'};">${rankView.nativeReady ? '抖音排行榜已就绪' : '需在抖音客户端查看'}</div>
+    `
+    wrap.appendChild(headInfo)
+
+    if (rankView.statusText) {
+      const tip = document.createElement('div')
+      tip.style.cssText = 'padding:6px 10px;border-radius:6px;background:rgba(196,138,44,0.18);border:1px solid rgba(232,196,116,0.45);color:#ffe9b3;font-size:12px;flex-shrink:0;'
+      tip.textContent = rankView.statusText
+      wrap.appendChild(tip)
+    }
+
+    const scroll = document.createElement('div')
+    scroll.className = 'hay-scroll'
+    scroll.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;padding-right:4px;'
+
+    const grid = document.createElement('div')
+    grid.className = 'hay-rec-grid'
+    for (const item of rankView.boards) {
+      const card = document.createElement('div')
+      card.className = 'hay-rec-card' + (item.myValue ? ' done' : '')
+      const badge = item.myValue
+        ? (item.synced ? '<span style="color:#96be68;">已同步</span>' : '<span style="color:#e8c474;">打开时自动同步</span>')
+        : '<span style="color:#8f7f66;">尚未上榜</span>'
+      card.innerHTML =
+        `<div class="rc-name">${esc(item.board.icon)} ${esc(item.board.name)}</div>` +
+        `<div class="rc-main">${item.myValue ? `我的纪录：${esc(item.myValue)}` : '暂无纪录'}</div>` +
+        `<div class="rc-sub">${esc(item.board.desc)} · ${badge}</div>`
+      const actions = document.createElement('div')
+      actions.style.cssText = 'display:flex;gap:6px;margin-top:4px;'
+      const allBtn = this.btn('全服榜', () => this.cb.onOpenDouyinRank?.(item.board.id, 'all'), 'primary')
+      allBtn.classList.add('hay-btn-mini')
+      allBtn.style.flex = '1'
+      const friendBtn = this.btn('好友榜', () => this.cb.onOpenDouyinRank?.(item.board.id, 'friend'), 'warm')
+      friendBtn.classList.add('hay-btn-mini')
+      friendBtn.style.flex = '1'
+      actions.appendChild(allBtn)
+      actions.appendChild(friendBtn)
+      card.appendChild(actions)
+      grid.appendChild(card)
+    }
+    scroll.appendChild(grid)
+
+    const note = document.createElement('div')
+    note.style.cssText = 'text-align:center;color:#8f7f66;font-size:11px;padding:2px 0 4px;'
+    note.textContent = '全服榜与好友榜数据由抖音平台托管；「我的成绩」与 70 个「称号墙」仍完整保留在本机。'
+    scroll.appendChild(note)
+    wrap.appendChild(scroll)
   }
 
   private buildRelicsTab(wrap: HTMLElement) {
@@ -2611,7 +2687,9 @@ export class DomUi {
     }
     const note = document.createElement('div')
     note.style.cssText = 'text-align:center;color:#8f7f66;font-size:11px;padding:2px 0 4px;'
-    note.textContent = '成绩和称号只保存在本机，清除游戏数据或更换设备后不会保留。'
+    note.textContent = this.douyinRankView?.supported
+      ? '本地成绩与称号保存在本机；已支持同步至抖音「排行榜」（全服榜 / 好友榜）。'
+      : '成绩和称号只保存在本机，清除游戏数据或更换设备后不会保留。'
     scroll.appendChild(note)
     wrap.appendChild(scroll)
   }

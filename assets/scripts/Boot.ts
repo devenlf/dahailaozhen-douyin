@@ -33,6 +33,7 @@ import { DomUi, type GameSettings, type UiPage, type WorldProjectedTag } from '.
 import { getMiniDom, useMiniDom } from './ui/dom-env'
 import { MiniDomLayer } from './ui/MiniDomLayer'
 import { IAP_ENABLED, IS_DOUYIN, MIN_SPLASH_MS, TAPTAP_RULES } from './platform'
+import { DouyinRankService, type DouyinRankBoardId, type DouyinRankRelation } from './DouyinRank'
 import { SidebarGift } from './Sidebar'
 import { runAutoTest } from './dev/AutoTest'
 import { World } from './World'
@@ -169,6 +170,8 @@ export class Boot extends Component {
   private miniLayer: MiniDomLayer | null = null
   /** 抖音首页侧边栏复访礼包（必接能力）。 */
   private sidebar: SidebarGift | null = null
+  /** 抖音小游戏原生排行榜（全服榜 / 好友榜）。 */
+  private douyinRank: DouyinRankService | null = null
 
   start() {
     this.funnel.start(sys.localStorage)
@@ -339,10 +342,16 @@ export class Boot extends Component {
         this.notice = n > 0 ? `侧边栏礼包已领取：下一局开局 +${n} 金币` : '请从抖音首页侧边栏进入游戏后再领取'
         this.domUi.invalidate()
       },
+      onOpenDouyinRank: (boardId: DouyinRankBoardId, relation: DouyinRankRelation) => {
+        this.douyinRank?.openBoard(boardId, relation, this.profile.data)
+      },
     })
     if (IS_DOUYIN) {
       this.sidebar = new SidebarGift(sys.localStorage, () => this.domUi?.invalidate())
       this.sidebar.init()
+      this.douyinRank = new DouyinRankService(sys.localStorage, () => this.domUi?.invalidate())
+      this.douyinRank.init()
+      this.douyinRank.syncProfile(this.profile.data)
     }
     if (useMiniDom) {
       const mini = getMiniDom()
@@ -623,6 +632,7 @@ export class Boot extends Component {
     if (out.recorded) this.lastClear = { ...out, runId: run.runId }
     this.announceTitles(out.titles)
     this.saveProfile()
+    this.douyinRank?.submitModeClear(mode, Math.round(sec * 1000), run.daily?.dateKey)
   }
 
   private recordProfileEndless() {
@@ -633,6 +643,7 @@ export class Boot extends Component {
     if (out.recorded) this.lastClear = { ...out, runId: er.runId }
     this.announceTitles(out.titles)
     this.saveProfile()
+    if (er.ranks() && r.cleared > 0) this.douyinRank?.submitEndless(r.cleared, r.ms)
   }
 
   private persistSettings() {
@@ -1584,6 +1595,7 @@ export class Boot extends Component {
     if (this.rogueRun && this.rogueRun.clearedFloors > 0) {
       this.profile.recordRogueFloor(this.rogueRun.clearedFloors)
       this.saveProfile()
+      this.douyinRank?.submitRogueFloor(this.rogueRun.clearedFloors)
     }
     this.clearRogueStorage()
     this.rogueRun = null
@@ -2772,6 +2784,7 @@ export class Boot extends Component {
       worldTags: this.page === 'playing' && this.run ? this.buildWorldTags(this.run, guideCard) : this.emptyWorldTags,
       dt,
       sidebar: this.sidebar ? this.sidebar.view() : null,
+      douyinRank: this.douyinRank ? this.douyinRank.view(this.profile.data) : null,
     }
   }
 
@@ -3040,6 +3053,7 @@ export class Boot extends Component {
             this.profile.recordRogueFloor(this.rogueRun.floor)
             this.announceTitles(this.profile.checkTitles())
             this.saveProfile()
+            this.douyinRank?.submitRogueFloor(this.rogueRun.floor)
             trackEndlessStageClear(this.rogueRun.floor, `rogue_f${this.rogueRun.floor}`)
             const { bossReward } = this.rogueRun.onFloorClear(run.playTime, run.eco.balance)
             this.run = null
