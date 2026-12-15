@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { transform } from 'esbuild'
 import { baiduBootstrap } from './analytics-bootstrap.mjs'
+import { assertSafeBuildOutputName, assertStrictChildPath, resolveBuildPaths } from './build-output-dir.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const scene = JSON.parse(await readFile(join(root, 'assets/scene/Main.scene.meta'), 'utf8')).uuid
@@ -50,15 +51,25 @@ async function dirSize(dir) {
 const args = process.argv.slice(2)
 const targets = args.length ? args : ['web-mobile']
 const rawOutputOverride = (process.env.BUILD_OUTPUT_NAME || '').trim()
-if (rawOutputOverride && !/^[a-zA-Z0-9._-]+$/.test(rawOutputOverride)) {
-  throw new Error('BUILD_OUTPUT_NAME 仅允许字母、数字、点、下划线和连字符: ' + rawOutputOverride)
+// 在任何目录创建、写文件或清理操作前，先完成全部平台名与输出目录名校验。
+if (rawOutputOverride) {
+  assertSafeBuildOutputName(rawOutputOverride, 'BUILD_OUTPUT_NAME')
 }
-const configDir = join(root, 'local/build-config')
-await mkdir(configDir, { recursive: true })
-for (const platform of targets) {
+const plan = targets.map(platform => {
   if (!Object.prototype.hasOwnProperty.call(platforms, platform)) throw new Error('未知平台 ' + platform)
-  const outputName = rawOutputOverride && targets.length === 1 ? rawOutputOverride : platform
-  const path = join(configDir, outputName + '.json')
+  return {
+    platform,
+    ...resolveBuildPaths({
+      root,
+      platform,
+      rawOutputOverride,
+      multiTarget: targets.length > 1,
+    }),
+  }
+})
+const configDir = resolve(root, 'local/build-config')
+await mkdir(configDir, { recursive: true })
+for (const { platform, outputName, buildRoot, outDir, subpackagesDir, configPath: path } of plan) {
   await writeFile(path, JSON.stringify({
     name: '大海捞针：清草计划', platform, buildPath: 'project://build', outputName, taskName: outputName,
     startScene: scene, scenes: [{ url: 'db://assets/scene/Main.scene', uuid: scene }],
@@ -72,13 +83,17 @@ for (const platform of targets) {
     // Agent 后台直接起 Cocos 时资源导入器注册不全，会把 .meta 改成 importer "*" 并写坏 library 缓存，打出空脚本包；
     // 走 open 启动则与手动打开一样正常。open 拿不到 Cocos 的退出码，改为检查产物。
     const app = executable.replace(/\/Contents\/MacOS\/[^/]+$/, '')
-    const outDir = join(root, 'build', outputName)
-    await rm(outDir, { recursive: true, force: true })
-    const realConfig = join(realRoot, 'local/build-config', outputName + '.json')
+    const safeOutDir = assertStrictChildPath(buildRoot, outDir, { directChild: true, label: '清理目标目录' })
+    await rm(safeOutDir, { recursive: true, force: true })
+    const realConfig = assertStrictChildPath(
+      resolve(realRoot, 'local/build-config'),
+      resolve(realRoot, 'local/build-config', outputName + '.json'),
+      { directChild: true, label: 'realRoot 构建配置' },
+    )
     const result = spawnSync('open', ['-W', '-n', '-a', app, '--args', '--project', realRoot, '--build', 'configPath=' + realConfig], { stdio: 'inherit' })
     if (result.error) throw result.error
     if (result.status !== 0) throw new Error(`open 启动 Cocos 失败，状态 ${result.status}`)
-    const mainJs = join(outDir, 'assets/main/index.js')
+    const mainJs = join(safeOutDir, 'assets/main/index.js')
     const size = await stat(mainJs).then(s => s.size, () => 0)
     if (size < 500 * 1024) throw new Error(`Cocos 构建 ${platform} 的脚本包只有 ${size} 字节，资源导入失败（检查 git status 里的 .meta 并还原）`)
   } else {
@@ -88,7 +103,7 @@ for (const platform of targets) {
     if (result.status !== 36) throw new Error(`Cocos 构建 ${platform} 退出状态 ${result.status ?? result.signal}`)
   }
   if (platform === 'web-mobile') {
-    const webDir = join(root, 'build/web-mobile')
+    const webDir = outDir
     const entry = join(webDir, 'index.html')
     let html = await readFile(entry, 'utf8')
     if (!html.includes('</head>')) throw new Error('H5 页面缺少 </head>，无法加载 233 广告 SDK')
@@ -137,7 +152,7 @@ for (const platform of targets) {
     }
   }
   if (MINI_GAMES.has(platform)) {
-    const outDir = join(root, 'build', outputName)
+    assertStrictChildPath(buildRoot, outDir, { directChild: true, label: '小游戏构建目录' })
     // minidom 画 UI 用到的静态图（./ui/*.png）放进主包
     if (process.env.DOUYIN_AUTOTEST === '1') {
       // 自动化冒烟测试包（见 assets/scripts/dev/AutoTest.ts），不要拿来提审
@@ -151,8 +166,9 @@ for (const platform of targets) {
     // 分包：单个包不能超过 4MB，把 resources（模型/贴图/音效）和 grand（大谷仓）挪成小游戏分包。
     // 引擎在小游戏里按 settings.assets.subpackages 找 subpackages/<名字>/config.json，并先 loadSubpackage。
     const SPLIT = ['resources', 'grand']
-    await rm(join(outDir, 'subpackages'), { recursive: true, force: true })
-    await mkdir(join(outDir, 'subpackages'), { recursive: true })
+    const safeSubpackagesDir = assertStrictChildPath(outDir, subpackagesDir, { directChild: true, label: '分包清理目录' })
+    await rm(safeSubpackagesDir, { recursive: true, force: true })
+    await mkdir(safeSubpackagesDir, { recursive: true })
     for (const name of SPLIT) {
       await rename(join(outDir, 'assets', name), join(outDir, 'subpackages', name))
       await writeFile(join(outDir, 'subpackages', name, 'game.js'), "require('./index.js');\n")
@@ -181,7 +197,7 @@ for (const platform of targets) {
     if (main > MINI_PACKAGE_LIMIT) throw new Error('主包超过 4MB')
   }
   if (platform === 'android') {
-    const project = join(root, 'build/android/proj')
+    const project = join(outDir, 'proj')
     for (const name of ['gradle.properties', 'local.properties']) {
       const file = join(project, name)
       const content = await readFile(file, 'utf8')
@@ -189,5 +205,5 @@ for (const platform of targets) {
       if (escaped !== content) await writeFile(file, escaped)
     }
   }
-  console.log(`PASS ${platform}: ${join(root, 'build', outputName)}`)
+  console.log(`PASS ${platform}: ${outDir}`)
 }
